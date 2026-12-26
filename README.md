@@ -1,0 +1,157 @@
+# Pi Roam on your iPhone
+
+A native iPhone app for your own [Pi Roam](https://pi.dev/roam). Your agents keep running on your Mac; you start,
+follow and steer them from your phone.
+
+<img src="docs/app.png" width="100%" alt="Four screens: Today with recent sessions and the message box, a session's answer, a goal with steps to check off, and all sessions by space">
+
+- **Ask Pi** by typing or talking, from Today, a space, Siri or the Action button
+- **Follow answers live**, reply, or stop a run
+- **Send screenshots**, photos and files
+- **Pick the model** and how hard it thinks, per session
+- **Goals** that you and your agents check off together
+- Rename, pin, move and archive sessions; an inbox of what waits for you
+
+Unofficial and early. It is not made by Earendil, and Pi Roam itself is an alpha.
+
+## Set it up
+
+**You need**
+
+- A Mac running [Pi Roam](https://pi.dev/download) 1.10 or newer
+- [Xcode](https://apps.apple.com/app/xcode/id497799835) 26 or newer, opened once
+- An iPhone with iOS 26 or newer, and a cable
+- [Tailscale](https://tailscale.com/download), free, on both the Mac and the iPhone, signed in to the same account
+
+### 1. Add the plugin to Pi
+
+In Pi Roam, open **Plugins**, press **Add plugin** and paste:
+
+```
+https://github.com/gvkhosla/pi-roam-ios
+```
+
+### 2. Let your phone reach your Mac
+
+In Terminal:
+
+```sh
+git clone https://github.com/gvkhosla/pi-roam-ios
+cd pi-roam-ios
+./connect.sh
+```
+
+It prints a private address. In Pi Roam, open Global's **Settings**, **This Pi**, **Public address**, and add it there.
+Only devices on your own Tailscale network can open it.
+
+The first time, Tailscale may show a link to turn on HTTPS. Open it, agree, and run `./connect.sh` again.
+
+### 3. Put the app on your iPhone
+
+1. In Xcode, open **Settings**, **Accounts** and add your Apple account. A free one works.
+2. On the iPhone, turn on **Settings**, **Privacy & Security**, **Developer Mode**. If it isn't there, connect the
+   phone to the Mac with Xcode open first.
+3. Connect the iPhone, unlock it, and run:
+
+```sh
+./app/install.sh
+```
+
+If the iPhone says the developer isn't trusted, open **Settings**, **General**, **VPN & Device Management**, tap your
+account and trust it.
+
+### 4. Sign in
+
+1. On the Mac, in Pi Roam: **Your settings**, **Sign-ins and security**, **Sign in another device**. A code appears.
+2. On the iPhone, open **Pi Roam** and tap **Scan code**. Use the button in the app, not the Camera app: the code works
+   once, and Camera would spend it on Safari.
+
+That's it. Ask Pi something.
+
+### Or let Pi do it
+
+Paste this into a Pi Roam session on your Mac:
+
+> Set up https://github.com/gvkhosla/pi-roam-ios on this Mac and my iPhone. Read its README and scripts first, tell me
+> what you will change, and ask me for the steps only I can do.
+
+## Good to know
+
+- **Every 7 days** an app signed with a free Apple account stops opening. Run `./app/install.sh` again; you stay signed
+  in. With a paid Apple Developer account it lasts a year.
+- **Your Mac has to be awake.** Asleep, it can't be reached.
+- **Alerts may come late.** Without a push server, iOS decides when the app may look for answers.
+- **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
+
+## Is it safe?
+
+- Nothing is put on the public internet. The address works only on your Tailscale network, over https.
+- Everybody still has to sign in. The app uses Pi's own sign-in, kept in the iPhone's keychain, and can do what you can
+  do in Pi, nothing more.
+- Lost your phone? In Pi: **Your settings**, **Sign-ins and security**, **Sign-ins**, and sign it out. Remove it from
+  Tailscale too.
+- What you ask goes from your Mac to the model provider you chose, as always with Pi. Dictation stays on the phone where
+  your language allows it; otherwise Apple handles the audio.
+- The app collects nothing. A Pi plugin can reach everything in your Pi, so read this one before you install it.
+
+To undo it all: `./connect.sh off`, remove the address and the plugin in Pi, and delete the app.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| Could not connect to the server | Turn Tailscale on on the phone; wake the Mac |
+| "This link was used or has expired" | Make a new code; each works once, for 10 minutes |
+| "This Pi doesn't have the iOS app plugin" | Step 1, and check that it is on |
+| Pi answers with 403 in Safari | Add the address under Public address (step 2) |
+| The build stops at signing | Open Xcode, Settings, Accounts, and sign in again |
+| Wrong iPhone or account | Delete `app/Local.xcconfig` and run `./app/install.sh` again |
+
+## How it works
+
+<img src="docs/more.png" width="100%" alt="Four screens: a screenshot sent to a session, the session menu, the model picker, and the spaces">
+
+The root of the repository is the plugin, [`app/`](app) the SwiftUI app. The plugin serves JSON under
+`/x/khosla.ios/`; every request is signed in and acts as that person through the objects Pi's own pages use, so Pi's
+roles decide what it may see and do. Spaces are Pi's projects. A goal is a Pi document with checkboxes. Files travel over
+Pi's own upload and download.
+
+<details>
+<summary>Routes</summary>
+
+| Route | Does |
+| --- | --- |
+| `GET home` | spaces and sessions |
+| `POST sessions` `{ place?, text?, name?, model?, requestId }` | starts a session |
+| `GET sessions/:id?items=&live=` | the transcript; with the versions seen, waits for a change |
+| `POST sessions/:id/messages` `{ text, files?, requestId }` | sends; a repeated `requestId` is taken once |
+| `POST sessions/:id/files` `{ name }` | where to upload a file for the next message |
+| `POST sessions/:id/stop`, `read`, `name`, `pin`, `move`, `archive`, `restore`, `model` | changes a session |
+| `GET sessions/:id/models`, `GET models?place=` | the models offered |
+| `GET archived` | archived sessions |
+| `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
+| `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
+
+</details>
+
+### Develop
+
+The server tests start a real, temporary Pi. They need Pi Roam's packages in a `node_modules` folder above the
+repository, and Node 26.15.1: `npm test`. `test/demo.ts <file>` keeps such a Pi running with sample sessions and writes a
+sign-in link to the file; the app's tests use it:
+
+```sh
+cd app && xcodegen generate
+TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj -scheme Roam \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+```
+
+Not there yet: push notifications, widgets, a share sheet, and scrolling back past the newest messages. Issues and pull
+requests are welcome.
+
+## Thanks
+
+To [Earendil](https://earendil.com) for Pi Roam, and to [Ali Madad](https://x.com/amadad/status/2136579239147082049),
+whose unofficial iOS app this one is inspired by.
+
+[MIT licensed](LICENSE). The Pi mark and name belong to Earendil.

@@ -1,0 +1,11 @@
+{
+	"name": "pi-roam-ios",
+	"version": "0.5.0",
+	"type": "module",
+	"private": true,
+	"license": "MIT",
+	"repository": "github:gvkhosla/pi-roam-ios",
+	"engines": { "node": ">=26.15.1" },
+	"scripts": { "test": "node --import @earendil-works/pi-roam/v1/testing/register --test \"test/*.test.ts\"" },
+	"peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" }
+}

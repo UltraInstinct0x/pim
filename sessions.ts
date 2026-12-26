@@ -1,0 +1,244 @@
+// What the iOS app reads and does of a person's sessions, each as that person (`ctx.principal`).
+
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import {
+	type ChildRow,
+	type Context,
+	type Ctx,
+	type EpochMs,
+	forbidden,
+	idOf,
+	invalid,
+	isChordError,
+	MyMarks,
+	PI_WORKSPACE,
+	type PiRoamPrincipal,
+	type SessionId,
+	sessionOf,
+	ThingsList,
+	until,
+	Workspace,
+	type WorkspaceId,
+	withAbortSignal,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
+import { Project } from "@earendil-works/pi-roam/v1/coding";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { AgentConversation, AgentKind, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { type Attached, filePart } from "./attachments.ts";
+import { PINNED } from "./manage.ts";
+import { type Item, itemsOf, liveOf } from "./transcript.ts";
+
+type Caller = Ctx<PiRoamPrincipal>;
+
+/** How many entries before the view's window a session's screen reads at most. */
+const ENTRIES = 100;
+
+/** How long a session's worker may take to start and answer before the request gives up. */
+const START_MS = 20_000;
+
+/** How long a read waits for a change: below the app's and proxies' timeouts. */
+const WAIT_MS = 20_000;
+
+/** The folder of the home folder that spaces made in the app get theirs in. */
+const SPACES = "Pi Spaces";
+
+/** A place that holds sessions (a project, a team), as the app lists it. */
+export type Place = { readonly id: string; readonly name: string };
+
+/** A session's row, as the app lists it. */
+type SessionRow = {
+	readonly id: string;
+	readonly name: string;
+	/** The place it is in; none: right below Pi. */
+	readonly place: Place | null;
+	readonly touchedAt: number;
+	readonly state: "idle" | "working" | "needs-you" | "failed";
+	readonly unread: boolean;
+	readonly pinned: boolean;
+};
+
+/** Everything the app's lists show: the places and the sessions the person is present in, the newest first. */
+export async function home(ctx: Caller): Promise<{ places: Place[]; sessions: SessionRow[] }> {
+	const places: Place[] = [];
+	const sessions: SessionRow[] = [];
+	const walk = async (workspace: WorkspaceId, place: Place | null): Promise<void> => {
+		const ref = await ctx.get(Workspace, { workspace });
+		const below: Promise<void>[] = [];
+		// The children are there only while followed: waited for, not read.
+		for (const row of (await until(ref.children, () => true, ctx)).rows) {
+			if (row.kind === SessionWorkspace.name) {
+				const shown = sessionRow(row, place);
+				if (shown !== undefined) sessions.push(shown);
+			} else if (!row.leaf) {
+				const here = { id: row.workspace, name: row.name };
+				// An inert place (only on the way to one the person is in) is walked, not offered.
+				if (row.presence.kind === "present") places.push(here);
+				below.push(walk(row.workspace, here));
+			}
+		}
+		await Promise.all(below);
+	};
+	await walk(PI_WORKSPACE, null);
+	places.sort((a, b) => a.name.localeCompare(b.name));
+	sessions.sort((a, b) => b.touchedAt - a.touchedAt);
+	return { places, sessions };
+}
+
+function sessionRow(row: ChildRow, place: Place | null): SessionRow | undefined {
+	if (row.presence.kind !== "present") return undefined;
+	const { touchedAt, attention, summary, marks } = row.presence;
+	const answeredAt = typeof summary?.answeredAt === "number" ? summary.answeredAt : 0;
+	const readAt = marks[ReadAt.name];
+	return {
+		id: row.workspace,
+		name: row.name,
+		place,
+		touchedAt,
+		state: attention === "none" ? "idle" : attention,
+		// A session never marked is not unread, as everywhere in Pi.
+		unread: typeof readAt === "number" && answeredAt > readAt,
+		pinned: marks[PINNED] === true,
+	};
+}
+
+/** What the app has of a session already: the versions its last read answered. */
+export type Seen = { readonly items: string; readonly live: string };
+
+/**
+ * Session `session`'s screen: its name, its main conversation's newest messages, what its agent does now. With `seen`
+ * it answers once something differs from it, or after `WAIT_MS` as it is, and leaves out the messages (`items: null`)
+ * while they are the ones seen: an answer being written travels alone.
+ */
+export async function readSession(session: string, seen: Seen | undefined, ctx: Caller) {
+	const { info } = await ctx.get(Workspace, { workspace: session as WorkspaceId });
+	const feed = await mainFeed(session, ctx);
+	const read = withTicks(feed, "read");
+	if (read === undefined) throw forbidden("ios: you may not read this session");
+	let view = (await until(read.view, (value) => value !== null, startWithin(ctx))) as ConversationView;
+	if (seen !== undefined && itemsVersion(view) === seen.items && liveVersion(view) === seen.live) {
+		const wait = AbortSignal.timeout(WAIT_MS);
+		const changed = (value: unknown) => {
+			const now = value as ConversationView | null;
+			return now !== null && (itemsVersion(now) !== seen.items || liveVersion(now) !== seen.live);
+		};
+		try {
+			view = (await until(read.view, changed, withAbortSignal(wait, ctx))) as ConversationView;
+		} catch (error) {
+			// Nothing changed in time: the answer says so, and the app asks again.
+			if (!wait.aborted) throw error;
+		}
+	}
+	const versions = { items: itemsVersion(view), live: liveVersion(view) };
+	const base = { id: session, name: info.value.name, versions, ...liveOf(view) };
+	if (seen?.items === versions.items) return { ...base, items: null, more: false };
+	const first = view.entries[0]?.id;
+	// The view holds the newest entries; a page before them fills the screen.
+	const before =
+		first === undefined || first <= 1
+			? { items: [], more: false }
+			: await read.entries({ maxEntry: (first - 1) as typeof first, order: "descending", limit: ENTRIES }, ctx);
+	const earlier = (before.items as EntryRecord[]).toSorted((a, b) => a.id - b.id);
+	const items: Item[] = itemsOf([...earlier, ...view.entries]);
+	return { ...base, items, more: before.more };
+}
+
+/** A view's committed entries' version: entries never change, so which ones it holds says it all. */
+function itemsVersion({ entries }: ConversationView): string {
+	return `${entries[0]?.id ?? 0}-${entries.at(-1)?.id ?? 0}-${entries.length}`;
+}
+
+/** What a view's agent does now, as a version. */
+function liveVersion(view: ConversationView): string {
+	return createHash("sha1").update(JSON.stringify(liveOf(view))).digest("base64url");
+}
+
+/** Sends `text` with `files` to session `session`'s agent as the person; a retry with the same `requestId` is taken once. */
+export async function sendTo(
+	session: string,
+	{ text, files, requestId }: { text: string; files: readonly Attached[]; requestId: string },
+	ctx: Caller,
+): Promise<void> {
+	const send = withTicks(await mainFeed(session, ctx), "send");
+	if (send === undefined) throw forbidden("ios: you may not write to this session");
+	const parts = [text, ...files.flatMap((file) => ["\n", filePart(file)])].filter((part) => part !== "");
+	await send.submit({ parts, whenBusy: "steer", requestId }, ctx);
+}
+
+/** Stops what session `session`'s agent does now. */
+export async function stopSession(session: string, ctx: Caller): Promise<void> {
+	const stop = withTicks(await mainFeed(session, ctx), "stop");
+	if (stop === undefined) throw forbidden("ios: you may not stop this session");
+	await stop.abort(ctx);
+}
+
+/** A new session in `place` (`""`: right below Pi) with the place's defaults (its model `model` when given), named by its first message `text`; without one it waits for it (its files land first), named `name` then: the files' names would be part of the message's. */
+export async function startSession(
+	{ place, name, text, requestId, model }: { place: string; name?: string; text?: string; requestId: string; model?: ModelChoice },
+	ctx: Caller,
+) {
+	const workspace = place === "" ? PI_WORKSPACE : (place as WorkspaceId);
+	const make = withTicks(await ctx.get(Workspace, { workspace }), "make");
+	if (make === undefined) throw forbidden("ios: you may not start sessions here");
+	const made = await make.makeWorkspace(
+		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(model === undefined ? {} : { model }) } },
+		ctx,
+	);
+	const session = sessionOf(made.workspace);
+	if (text !== undefined) await sendTo(session, { text, files: [], requestId }, ctx);
+	return { id: session };
+}
+
+/** Archives session `session`: out of the lists, until a person restores it in Pi. */
+export async function archiveSession(session: string, ctx: Caller): Promise<void> {
+	const workspace = session as WorkspaceId;
+	const { parent } = (await ctx.get(Workspace, { workspace })).info.value;
+	const move = parent === null ? undefined : withTicks(await ctx.get(Workspace, { workspace: parent }), "move");
+	if (move === undefined) throw forbidden("ios: you may not archive this session");
+	await move.archiveWorkspace({ workspace, archived: true }, ctx);
+}
+
+/** A new space `name` right below Pi: a project whose sessions work in a folder of its own in `homeFolder`. */
+export async function makeSpace(name: string, homeFolder: string, ctx: Caller) {
+	const make = withTicks(await ctx.get(Workspace, { workspace: PI_WORKSPACE }), "make");
+	if (make === undefined) throw forbidden("ios: you may not make spaces here");
+	// One path part, never hidden and never a way up.
+	const part = name.replace(/[/\\:\0]/g, "-").replace(/^[.\s]+/, "").trim();
+	if (part === "") throw invalid("args", "Give the space a name with letters or digits.");
+	const folder = join(homeFolder, SPACES, part);
+	await mkdir(folder, { recursive: true });
+	const { workspace } = await make.makeWorkspace({ kind: Project.name, name, input: { folder } }, ctx);
+	return { id: workspace };
+}
+
+/** Marks session `session` read up to its answer of `at`. */
+export async function markRead(session: string, at: number, ctx: Caller): Promise<void> {
+	const workspace = session as WorkspaceId;
+	try {
+		const marks = await ctx.get(MyMarks, {});
+		await marks.set({ workspace, row: workspace, mark: ReadAt.name, value: at as EpochMs }, ctx);
+	} catch (error) {
+		// Below the stored mark: another device saw further, so this one is done.
+		if (!(isChordError(error, "invalid") && JSON.stringify(error.details ?? "").includes("markBelow"))) throw error;
+	}
+}
+
+/** Session `session`'s main conversation; holding it starts the session's worker. */
+async function mainFeed(session: string, ctx: Caller) {
+	const workspace = session as WorkspaceId;
+	const within = startWithin(ctx);
+	const things = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });
+	const [row] = (await until(things.list, (list) => list.rows.length > 0, within)).rows;
+	const agent = await ctx.get(AgentKind.contract, { workspace, thing: idOf(AgentKind, row!)! });
+	const conversation = (await until(agent.main, (key) => key !== null, within))!;
+	// Cast: a session is a workspace, by the same id.
+	return ctx.get(AgentConversation, { session: session as SessionId, conversation });
+}
+
+/** `ctx`, ended after `START_MS`. */
+function startWithin(ctx: Caller): Context {
+	return withAbortSignal(AbortSignal.timeout(START_MS), ctx);
+}

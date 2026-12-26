@@ -1,0 +1,120 @@
+import SwiftUI
+
+/// The sessions, spaces and documents every list shows, read again while the app is on screen.
+@Observable
+final class SessionsModel {
+    let client: PiClient
+    private(set) var home: Home
+    private(set) var documents: [DocumentRow]
+    private(set) var loaded: Bool
+    private(set) var error: String?
+    private(set) var signedOut = false
+
+    init(client: PiClient) {
+        self.client = client
+        let kept = Cache.read(Home.self, "home")
+        home = kept ?? Home()
+        documents = Cache.read([DocumentRow].self, "documents") ?? []
+        loaded = kept != nil
+    }
+
+    /// What waits for the person: sessions that failed, ask something, or have an answer not read yet.
+    var inbox: [SessionRow] { home.sessions.filter(\.waits) }
+
+    /// Goals with steps left first, each group as Pi lists them: the newest worked on first.
+    var goals: [DocumentRow] {
+        let goals = documents.filter(\.isGoal)
+        return goals.filter { $0.next != nil } + goals.filter { $0.next == nil }
+    }
+
+    /// Whose model is chosen: a session's, or the next one's started in a space (`nil`: in none).
+    enum ModelTarget: Hashable {
+        case session(String)
+        case new(place: String?)
+    }
+
+    /// The models read so far, each with the one in use.
+    private(set) var models: [ModelTarget: SessionModelList] = [:]
+    /// Picked for a session not started yet; without one it starts on its space's default.
+    private(set) var picked: [ModelTarget: ModelChoice] = [:]
+
+    func loadModels(_ target: ModelTarget) async throws {
+        var list = switch target {
+        case .session(let id): try await client.models(for: id)
+        case .new(let place): try await client.models(in: place)
+        }
+        if let choice = picked[target] { list.current = choice }
+        models[target] = list
+    }
+
+    /// Shows the choice at once; a refusal puts the one before back.
+    func choose(_ choice: ModelChoice, for target: ModelTarget) async throws {
+        let before = models[target]?.current
+        models[target]?.current = choice
+        switch target {
+        case .new: picked[target] = choice
+        case .session(let id):
+            do {
+                try await client.setModel(choice, for: id)
+            } catch {
+                models[target]?.current = before
+                throw error
+            }
+        }
+    }
+
+    /// A session started: the next one in that space starts on the default again.
+    func started(in place: String?) {
+        let target = ModelTarget.new(place: place)
+        if picked.removeValue(forKey: target) != nil { models[target] = nil }
+    }
+
+    func sessions(in place: Place) -> [SessionRow] {
+        home.sessions.filter { $0.place?.id == place.id }
+    }
+
+    func follow() async {
+        while !Task.isCancelled {
+            await refresh()
+            let working = home.sessions.contains { $0.state == .working }
+            try? await Task.sleep(for: .seconds(working ? 3 : 10))
+        }
+    }
+
+    func refresh() async {
+        do {
+            async let nextHome = client.home()
+            async let nextDocuments = client.documents()
+            let (home, documents) = try await (nextHome, nextDocuments)
+            if home != self.home {
+                self.home = home
+                Cache.write(home, "home")
+            }
+            if documents != self.documents {
+                self.documents = documents
+                Cache.write(documents, "documents")
+            }
+            error = nil
+            loaded = true
+            Notifier.saw(home)
+        } catch PiError.signedOut {
+            signedOut = true
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    /// Runs a change, then reads the lists again; a refusal shows where every list shows its error.
+    func change(_ run: (PiClient) async throws -> Void) async {
+        do {
+            try await run(client)
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+nonisolated extension SessionRow {
+    var waits: Bool { unread || state == .failed || state == .needsYou }
+}

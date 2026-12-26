@@ -1,0 +1,152 @@
+import SwiftUI
+
+/// What can be done with a session, the same in every list and on its own screen.
+struct SessionActions: View {
+    let session: SessionRow
+    let onRename: () -> Void
+    let onModel: () -> Void
+    @Environment(SessionsModel.self) private var model
+
+    var body: some View {
+        Button("Rename", systemImage: "pencil", action: onRename)
+        PinButton(session: session)
+        if session.unread { MarkRead(session: session) }
+        if !model.home.places.isEmpty {
+            Menu("Move to space", systemImage: "folder") {
+                Picker("Move to space", selection: place) {
+                    ForEach(model.home.places) { Text($0.name).tag(Optional($0.id)) }
+                    Text("No space").tag(String?.none)
+                }
+            }
+        }
+        Button("Model", systemImage: "cpu", action: onModel)
+        // Archived sessions can be restored (All sessions, Archived), so this asks nothing.
+        Button("Archive", systemImage: "archivebox") { Task { await model.change { try await $0.archive(session.id) } } }
+    }
+
+    private var place: Binding<String?> {
+        Binding { session.place?.id } set: { to in Task { await model.change { try await $0.move(session.id, to: to) } } }
+    }
+}
+
+struct PinButton: View {
+    let session: SessionRow
+    @Environment(SessionsModel.self) private var model
+
+    var body: some View {
+        Button(session.isPinned ? "Unpin" : "Pin", systemImage: session.isPinned ? "pin.slash" : "pin") {
+            Task { await model.change { try await $0.pin(session.id, !session.isPinned) } }
+        }
+    }
+}
+
+/// The session screen's menu.
+struct SessionToolbarMenu: View {
+    let session: SessionRow
+    @State private var renames = false
+    @State private var picksModel = false
+
+    var body: some View {
+        Menu("Session", systemImage: "ellipsis") {
+            SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true })
+        }
+        .sessionSheets(session, renames: $renames, picksModel: $picksModel)
+    }
+}
+
+private struct SessionMenu: ViewModifier {
+    let session: SessionRow
+    @State private var renames = false
+    @State private var picksModel = false
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }) }
+            .sessionSheets(session, renames: $renames, picksModel: $picksModel)
+    }
+}
+
+private struct Renaming: ViewModifier {
+    @Binding var isPresented: Bool
+    let title: String
+    let name: String
+    let rename: (PiClient, String) async throws -> Void
+    @Environment(SessionsModel.self) private var model
+    @State private var draft = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented) { _, shown in if shown { draft = name } }
+            .alert(title, isPresented: $isPresented) {
+                TextField("Name", text: $draft)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") {
+                    let next = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !next.isEmpty, next != name else { return }
+                    Task { await model.change { try await rename($0, next) } }
+                }
+            }
+    }
+}
+
+extension View {
+    /// A long press on a session's row or card.
+    func sessionMenu(_ session: SessionRow) -> some View { modifier(SessionMenu(session: session)) }
+
+    func renaming(
+        _ isPresented: Binding<Bool>, _ title: String, _ name: String,
+        rename: @escaping (PiClient, String) async throws -> Void
+    ) -> some View {
+        modifier(Renaming(isPresented: isPresented, title: title, name: name, rename: rename))
+    }
+
+    fileprivate func sessionSheets(_ session: SessionRow, renames: Binding<Bool>, picksModel: Binding<Bool>) -> some View {
+        renaming(renames, "Rename session", session.name) { try await $0.rename(session: session.id, to: $1) }
+            .sheet(isPresented: picksModel) { ModelPicker(target: .session(session.id)) }
+    }
+}
+
+struct ArchivedView: View {
+    @Environment(SessionsModel.self) private var model
+    @State private var sessions: [ArchivedSession]?
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let error { Notice(text: error).listRowSeparator(.hidden) }
+            ForEach(sessions ?? []) { session in
+                HStack(spacing: 14) {
+                    Glyph(session.id)
+                    Text(session.name).lineLimit(1)
+                    Spacer()
+                    Button("Restore") {
+                        Task {
+                            await model.change { try await $0.restore(session) }
+                            await load()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if sessions?.isEmpty == true { ContentUnavailableView("Nothing archived", systemImage: "archivebox") }
+            if sessions == nil, error == nil { ProgressView() }
+        }
+        .navigationTitle("Archived")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        do {
+            sessions = try await model.client.archived()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

@@ -1,0 +1,48 @@
+name: Roam
+options:
+  deploymentTarget: { iOS: "26.0" }
+configFiles: { Debug: Config.xcconfig, Release: Config.xcconfig }
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    MARKETING_VERSION: "0.5.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Roam:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID)
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Pi Roam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSMicrophoneUsageDescription: Turns what you say into a message to Pi.
+        NSSpeechRecognitionUsageDescription: Turns what you say into a message to Pi.
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).refresh]
+        NSCameraUsageDescription: Scans the sign-in code your Pi shows, and takes photos you send to Pi.
+        # Plain http only to this network (the simulator's localhost); anywhere else needs https.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+  RoamUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: Roam }]
+    settings:
+      base: { PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID).uitests, GENERATE_INFOPLIST_FILE: YES, SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated }
+schemes:
+  Roam:
+    build: { targets: { Roam: all } }
+    test: { targets: [RoamUITests] }
