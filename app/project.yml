@@ -14,17 +14,16 @@ targets:
   Roam:
     type: application
     platform: iOS
-    # Personal: a name, icon and mark of your own, which git ignores.
-    sources: [Sources, { path: Personal, optional: true }]
+    sources: [Sources]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1"
-        ASSETCATALOG_COMPILER_APPICON_NAME: $(ROAM_APP_ICON)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: $(ROAM_APP_NAME)
+        CFBundleDisplayName: Pim
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

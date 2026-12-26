@@ -14,7 +14,7 @@ struct SignInView: View {
                 AppMark(size: 64).padding(.top, 72)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Use Pi Roam from your iPhone").font(.largeTitle.weight(.medium))
-                    Text("\(AppMark.name), an unofficial app").foregroundStyle(.secondary)
+                    Text("Pim, an unofficial app").foregroundStyle(.secondary)
                 }
                 Text("To sign in, open Pi Roam on your computer, go to **Your settings**, then **Sign-ins and security**, and choose **Sign in another device**. Scan the code it shows, or paste its link.")
                     .foregroundStyle(.secondary)
@@ -85,7 +85,7 @@ struct AccountView: View {
                         Button("Sign out", role: .destructive) { Task { await model.signOut() } }
                     }
                 Section {} footer: {
-                    Text("\(AppMark.name) is an unofficial app for Pi Roam, which is made by Earendil. It isn’t made or endorsed by them.")
+                    Text("Pim is an unofficial app for Pi Roam, which is made by Earendil. It isn’t made or endorsed by them.")
                 }
             }
             .navigationTitle("Account")

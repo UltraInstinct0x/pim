@@ -3,5 +3,4 @@ node_modules/
 app/Roam.xcodeproj/
 app/Info.plist
 app/Local.xcconfig
-app/Personal/
 app/build/

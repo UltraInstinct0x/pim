@@ -1,5 +1,3 @@
 // What signs the app. install.sh writes yours to Local.xcconfig, which git ignores.
 ROAM_BUNDLE_ID = dev.pim-for-pi-roam.app
-ROAM_APP_NAME = Pim
-ROAM_APP_ICON = AppIcon
 #include? "Local.xcconfig"
