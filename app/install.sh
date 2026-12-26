@@ -64,7 +64,8 @@ P
 	[ -n "$device" ] || stop "No such iPhone."
 fi
 
-printf 'DEVELOPMENT_TEAM = %s\nROAM_BUNDLE_ID = %s\nROAM_DEVICE = %s\n' "$team" "$bundle" "$device" >Local.xcconfig
+kept="$(grep -E '^ROAM_APP_' Local.xcconfig 2>/dev/null || true)"
+printf 'DEVELOPMENT_TEAM = %s\nROAM_BUNDLE_ID = %s\nROAM_DEVICE = %s\n%s\n' "$team" "$bundle" "$device" "$kept" >Local.xcconfig
 
 echo "Building… (a few minutes the first time)"
 build="$(mktemp -d)"
@@ -76,4 +77,4 @@ xcodebuild -project Roam.xcodeproj -scheme Roam -configuration Release -destinat
 echo "Installing…"
 xcrun devicectl device install app --device "$device" "$build/Build/Products/Release-iphoneos/Roam.app" >/dev/null ||
 	stop "The app was built but not installed: unlock the iPhone, turn on Developer Mode (Settings, Privacy & Security), then run this again."
-echo "Done: Pim is on your iPhone."
+echo "Done: the app is on your iPhone."

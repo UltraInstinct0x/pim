@@ -42,6 +42,18 @@ struct AppMark: View {
     var size: CGFloat = 52
 
     var body: some View {
+        // A mark of one's own (`Personal`) takes its place.
+        if let own = UIImage(named: "PersonalMark") {
+            Image(uiImage: own).resizable().interpolation(.none).frame(width: size, height: size).accessibilityHidden(true)
+        } else {
+            drawn
+        }
+    }
+
+    /// The app's name, as the Home Screen has it.
+    static var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "This app" }
+
+    private var drawn: some View {
         Canvas { context, canvas in
             let u = canvas.width / 100
             func circle(_ x: Double, _ y: Double, _ radius: Double) -> Path {
