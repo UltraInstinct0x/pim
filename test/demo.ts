@@ -14,7 +14,7 @@ import { callAnswer, ids, owner as machineOwner, TEST_MODEL_PROVIDER, testModelP
 const src = fileURLToPath(new URL("../", import.meta.url));
 const linkFile = process.argv[2] ?? "link.txt";
 const plugin = await mkdtemp(join(tmpdir(), "ios-demo-"));
-for (const n of await readdir(src)) if (/\.(ts|json)$/.test(n)) await cp(join(src, n), join(plugin, n));
+for (const n of await readdir(src)) if (/\.(tsx?|json|png)$/.test(n) || n === "web") await cp(join(src, n), join(plugin, n), { recursive: true });
 const t = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
 const owner = await machineOwner(t, context);
 const client = await t.client(owner, context);

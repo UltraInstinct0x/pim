@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0]
+
+- Pim is an app inside Pi Roam now, in TypeScript: Home, goals, all sessions, spaces and the chief, with Pi's own chat,
+  message box, files and widgets. Open it from Pi's apps, or put it on a phone's home screen from
+  `/x/khosla.ios/phone`: no Xcode, no signing, and it works on Android too.
+- Alerts on a phone when Pi needs you, is done or failed, encrypted for that phone, ended with its sign-in.
+- The iPhone app in `app/` keeps working.
+
 ## [0.8.0]
 
 - What agents do, step by step: each command, file and edit in its own line, live as it happens. Tap one for its output

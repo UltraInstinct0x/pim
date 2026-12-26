@@ -1,6 +1,9 @@
 // The routes end to end: a real Pi Roam server with this plugin and a faux model, driven over HTTP as the app does.
 
 import assert from "node:assert/strict";
+import { createDecipheriv, createECDH, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { cp, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -33,6 +36,12 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { Alerts } from "../alerts.ts";
+import { type Goal, Pim } from "../contract.ts";
+import { makeKeys, seal, vapid } from "../push-crypto.ts";
+import { linesOf } from "../steps-of.ts";
+
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 let t: TestServer;
@@ -43,7 +52,8 @@ beforeEach(async () => {
 	// A folder of its own: a test server refuses a plugin with Pi Roam's own plugins below it (`node_modules`).
 	plugin = await mkdtemp(join(tmpdir(), "ios-plugin-"));
 	for (const name of await readdir(ROOT))
-		if (/\.(ts|json|md)$/.test(name) && name !== "package-lock.json") await cp(join(ROOT, name), join(plugin, name));
+		if ((/\.(tsx?|json|md|png)$/.test(name) && name !== "package-lock.json") || name === "web")
+			await cp(join(ROOT, name), join(plugin, name), { recursive: true });
 	t = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
 	owner = await machineOwner(t, context);
 	await script(["Hello from Pi.", "Again."]);
@@ -482,3 +492,173 @@ it("refuses a malformed body", async () => {
 	assert.equal((await ask(token, "POST", "sessions", { text: "  ", requestId: "a" })).status, 400);
 	assert.equal((await ask(token, "POST", "sessions", [])).status, 400);
 });
+
+it("answers Pim's page as the person: goals, spaces, the chief, and what is done with a session", async () => {
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Hi", requestId: "a" })).json;
+	await answered(token, id, 1);
+	const pim = <T>(call: (pim: Awaited<ReturnType<typeof held>>, ctx: Ctx<PiRoamPrincipal>) => Promise<T>) =>
+		as(owner, async (ctx) => call(await held(ctx), ctx));
+	const session = id as Goal["session"] & string;
+	await as(owner, async (ctx) => {
+		const make = withTicks(await ctx.get(Workspace, { workspace: id as WorkspaceId }), "make")!;
+		const markdown = "# Beds\n\n- [x] Measure\n- [ ] Order timber\n";
+		await make.makeThing({ kind: DocumentKind.name, name: "Beds", input: { markdown } }, ctx);
+	});
+	const [goal] = await pim((it, ctx) => it.goals(ctx));
+	assert.deepEqual([goal!.name, goal!.done, goal!.total, goal!.next?.text], ["Beds", 1, 2, "Order timber"]);
+	await pim((it, ctx) => it.step({ workspace: goal!.workspace, document: goal!.id, ...goal!.next!, done: true }, ctx));
+	assert.equal((await pim((it, ctx) => it.goals(ctx)))[0]!.next, null);
+
+	const space = await pim((it, ctx) => it.makeSpace({ name: "Boat" }, ctx));
+	await pim((it, ctx) => it.move({ session, to: space }, ctx));
+	await pim((it, ctx) => it.pin({ session, pinned: true }, ctx));
+	const { sessions } = (await ask(token, "GET", "home")).json;
+	assert.deepEqual([sessions[0].place.name, sessions[0].pinned], ["Boat", true]);
+	assert.equal(await pim((it, ctx) => it.chief(ctx)), null);
+	const chief = await pim((it, ctx) => it.setChief({ spaces: [space] }, ctx));
+	assert.equal(await pim((it, ctx) => it.chief(ctx)), chief);
+	await pim((it, ctx) => it.archive({ session }, ctx));
+	const [gone] = await pim((it, ctx) => it.archived(ctx));
+	assert.equal(gone!.id, id);
+	await pim((it, ctx) => it.restore({ session, parent: gone!.parent }, ctx));
+	assert.equal((await pim((it, ctx) => it.archived(ctx))).length, 0);
+
+	const stranger = await person(t, { name: "Stranger" }, context);
+	await as(stranger, async (ctx) => {
+		const it = await held(ctx);
+		await assert.rejects(async () => it.goals(ctx));
+		await assert.rejects(async () => it.archive({ session }, ctx));
+		await assert.rejects(async () => it.stop({ session }, ctx));
+	});
+});
+
+const held = (ctx: Ctx<PiRoamPrincipal>) => ctx.get(Pim, {});
+
+it("serves the home screen page and its worker to anyone, and a sign-in link only to the person signed in", async () => {
+	const get = (path: string) => fetch(`${base()}/x/khosla.ios/${path}`);
+	const page = await get("phone");
+	assert.equal(page.status, 200);
+	assert.match(await page.text(), /Add to Home Screen/);
+	assert.doesNotMatch(page.headers.get("content-security-policy") ?? "", /unsafe/);
+	const manifest = (await (await get("phone/manifest.webmanifest")).json()) as { start_url: string };
+	assert.equal(manifest.start_url, "/x/khosla.ios/phone");
+	assert.match((await get("phone-worker.js")).headers.get("content-type") ?? "", /javascript/);
+	assert.equal((await get("phone/icon.png")).headers.get("content-type"), "image/png");
+	assert.equal((await ask(undefined, "POST", "phone/link", { origin: base() })).status, 401);
+	const { json } = await ask(t.token(owner), "POST", "phone/link", { origin: base() });
+	assert.match(json.url, /sign-in\/link\/#/);
+});
+
+it("alerts a phone when a session answered or needs the person, never one whose sign-in ended", async () => {
+	const phone = newPhone();
+	const got: { title: string; body: string; open: string }[] = [];
+	const service = createServer((request, response) => {
+		const chunks: Buffer[] = [];
+		request.on("data", (chunk) => chunks.push(chunk));
+		request.on("end", () => {
+			got.push(JSON.parse(phone.open(Buffer.concat(chunks))));
+			response.writeHead(201).end();
+		});
+	});
+	await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
+	const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+	process.env.PIM_ALERT_SERVICE = origin;
+	process.env.PIM_ALERT_DELAY_MS = "50";
+	const until = async (what: string, test: () => boolean) => {
+		for (let tries = 0; tries < 100 && !test(); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(test(), `${what}: ${JSON.stringify(got)} ${JSON.stringify(t.errors)}`);
+	};
+	try {
+		// A real sign-in, whose end must end the alerts.
+		const { json } = await ask(t.token(owner), "POST", "phone/link", { origin: base() });
+		const link = new URL(json.url);
+		await fetch(`${base()}${link.pathname}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ token: link.hash.slice(1) }),
+		});
+		const signIns = await t.host.get(SignIns, {}, context);
+		const { items } = await signIns.rows.ofPersonByLastUse.page({ person: owner.person }, 10, context);
+		const { signIn } = items.find((it) => it.provider === "link")!;
+		const endpoint = `${origin}/send/1`;
+		await as(owner, async (ctx) => {
+			const pim = await held(ctx);
+			await assert.rejects(async () => pim.alertsOn({ ...phone.keys, endpoint: "https://example.com/x" }, ctx));
+		});
+		// Past the page's call: a test's client signs in with a sign-in of its own that Pi doesn't keep.
+		const alerts = await t.host.get(Alerts, {}, context);
+		await alerts.put({ ...phone.keys, endpoint, person: owner.person, signIn }, context);
+		await alerts.hello({ endpoint, person: owner.person }, context);
+		await until("the first alert", () => got.length === 1);
+
+		const token = t.token(owner);
+		const { id } = (await ask(token, "POST", "sessions", { text: "Plan", requestId: "a" })).json;
+		await as(owner, async (ctx) => (await held(ctx)).seen({ session: id }, ctx));
+		await until("the answer's alert", () => got.some(({ title, body }) => title === "Plan" && body === "New answer"));
+		assert.ok(got.some(({ open }) => open === `/-/session/${id}?app=khosla.ios.app`));
+
+		const code = 'return await tools.pi__things__workspace__ask({ question: "Larch or oak?", choices: ["Larch", "Oak"], why: "" });';
+		await script([callAnswer("codemode", { code }), "Asked."]);
+		await ask(token, "POST", "sessions", { text: "Choose", requestId: "b" });
+		await until("the question's alert", () => got.some(({ body }) => body === "Larch or oak?\nLarch · Oak"));
+
+		await signIns.revoke({ person: owner.person, signIn }, context);
+		const before = got.length;
+		await script(["Third."]);
+		const third = (await ask(token, "POST", "sessions", { text: "After", requestId: "c" })).json.id;
+		await as(owner, async (ctx) => (await held(ctx)).seen({ session: third }, ctx));
+		await answered(token, third, 1);
+		await new Promise((resolve) => setTimeout(resolve, 1_000));
+		assert.equal(got.length, before);
+	} finally {
+		delete process.env.PIM_ALERT_SERVICE;
+		delete process.env.PIM_ALERT_DELAY_MS;
+		service.close();
+	}
+});
+
+it("seals a push for one phone, and proves who sends it", () => {
+	const phone = newPhone();
+	assert.equal(phone.open(seal("Grüße", { ...phone.keys, endpoint: "" })), "Grüße");
+	const keys = makeKeys();
+	const [, token = "", key = ""] = /^vapid t=(.+), k=(.+)$/.exec(vapid("https://web.push.apple.com/abc", keys, "https://example.com", 9))!;
+	assert.equal(key, keys.publicKey);
+	const [head, claims, proof] = token.split(".") as [string, string, string];
+	assert.deepEqual(JSON.parse(Buffer.from(claims, "base64url").toString()), { aud: "https://web.push.apple.com", exp: 9, sub: "https://example.com" });
+	const point = Buffer.from(key, "base64url");
+	const jwk = { kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url") };
+	const from = createPublicKey({ format: "jwk", key: jwk });
+	assert.ok(verify("sha256", Buffer.from(`${head}.${claims}`), { key: from, dsaEncoding: "ieee-p1363" }, Buffer.from(proof, "base64url")));
+});
+
+it("finds a document's steps, with the headings they stand under", () => {
+	const text = "# A\n\n## Steps\n- [ ] One\n    - [x] Two\n```\n- [ ] no\n```\n## Empty\n";
+	assert.deepEqual(linesOf(text).map((line) => [line.kind, line.line, line.text]), [["heading", 2, "Steps"], ["step", 3, "One"], ["step", 4, "Two"]]);
+});
+
+/** A phone's side of web push, written from RFC 8291 apart from the code it checks. */
+function newPhone() {
+	const own = createECDH("prime256v1");
+	const p256dh = own.generateKeys();
+	const auth = randomBytes(16);
+	const mac = (key: Buffer, data: Buffer) => createHmac("sha256", key).update(data).digest();
+	return {
+		keys: { p256dh: p256dh.toString("base64url"), auth: auth.toString("base64url") },
+		open: (body: Buffer) => {
+			const salt = body.subarray(0, 16);
+			const theirs = body.subarray(21, 21 + body[20]!);
+			const sealed = body.subarray(21 + body[20]!);
+			const info = Buffer.concat([Buffer.from("WebPush: info\0"), p256dh, theirs, Buffer.from([1])]);
+			const secret = mac(mac(auth, own.computeSecret(theirs)), info);
+			const root = mac(salt, secret);
+			const key = mac(root, Buffer.from("Content-Encoding: aes128gcm\0\x01")).subarray(0, 16);
+			const nonce = mac(root, Buffer.from("Content-Encoding: nonce\0\x01")).subarray(0, 12);
+			const cipher = createDecipheriv("aes-128-gcm", key, nonce);
+			cipher.setAuthTag(sealed.subarray(-16));
+			const text = Buffer.concat([cipher.update(sealed.subarray(0, -16)), cipher.final()]);
+			assert.equal(text.at(-1), 2);
+			return text.subarray(0, -1).toString();
+		},
+	};
+}

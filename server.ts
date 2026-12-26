@@ -18,12 +18,15 @@ import { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { checkValue, Http, type HttpRequest, type HttpResponse, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { LocationChoiceInput } from "@earendil-works/pi-roam/v1/sessions";
 import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
+import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
 import { agentsOf, answer, decline, type Waiting, waiting, workOf } from "./board.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
+import { servePhone } from "./phone.ts";
+import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
 
@@ -44,6 +47,9 @@ const TEXT_MAX = 100_000;
 
 export default defineFacet((host) => {
 	serveChiefs(host);
+	serveAlerts(host);
+	servePim(host);
+	servePhone(host);
 	contribute(host, iosPlugin.id("routes"), (self) => {
 		const runtime = self.registry(ServerRuntime);
 		self.contribute(Http, {

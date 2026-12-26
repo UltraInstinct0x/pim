@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { type DocumentId, DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { home, type Place } from "./sessions.ts";
+import { STEP } from "./steps-of.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
 
@@ -103,9 +104,6 @@ function readable(ref: Awaited<ReturnType<typeof held>>) {
 	if (read === undefined) throw forbidden("ios: you may not read this document");
 	return read;
 }
-
-/** A checkbox line: what is before its mark, the mark, what is between, its words. */
-const STEP = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.+?)\s*$/;
 
 /** How far `markdown`'s steps are; checkboxes inside a code block are none. */
 export function progressOf(markdown: string): { done: number; total: number; next: OpenStep | null } {
