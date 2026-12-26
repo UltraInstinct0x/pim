@@ -20,13 +20,18 @@ const owner = await machineOwner(t, context);
 const client = await t.client(owner, context);
 const pi = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
 const md = "The bed plan is ready. Three beds fit along the south wall, with a path between them.\n\n## Order of work\n\n1. **Dig the edges** before the frost\n2. Fill with compost\n3. Plant garlic, then `mulch` it\n\n```sh\nls beds/ && cat plan.md\n```\n\nThe spacing is in the plan. Shall I order the timber?";
-const provider = await testModelProvider(t, { workspace: pi, by: owner, script: [callAnswer("bash", { command: "ls -la ~/garden" }), callAnswer("bash", { command: "echo 'three beds' > plan.md" }), md] }, context);
-const one = await t.host.get(OneThing, { kind: SessionDefaultsKind.name }, context);
-const defaults = await until(one.thing, (id) => id !== "", within("defaults", context));
-await client.root(async (ctx) => {
-	const ref = await ctx.get(SessionDefaultsKind.contract, { workspace: pi, thing: ids.thing(defaults, SessionDefaultsKind) });
-	await withTicks(ref, "edit")!.setFields({ model: { provider, model: ids.model("faux-1"), thinking: "off" } }, ctx);
-}, context);
+/** Sessions made from now on run on a model answering `answers`, one per request, the last again and again. */
+async function script(answers: readonly string[]) {
+	const provider = await testModelProvider(t, { workspace: pi, by: owner, script: answers }, context);
+	const one = await t.host.get(OneThing, { kind: SessionDefaultsKind.name }, context);
+	const defaults = await until(one.thing, (id) => id !== "", within("defaults", context));
+	await client.root(async (ctx) => {
+		const ref = await ctx.get(SessionDefaultsKind.contract, { workspace: pi, thing: ids.thing(defaults, SessionDefaultsKind) });
+		await withTicks(ref, "edit")!.setFields({ model: { provider, model: ids.model("faux-1"), thinking: "off" } }, ctx);
+	}, context);
+}
+const plain = [callAnswer("bash", { command: "ls -la ~/garden" }), callAnswer("bash", { command: "echo 'three beds' > plan.md" }), md];
+await script(plain);
 const token = t.token(owner);
 const post = async (path: string, body: unknown) => { const r = await fetch(`http://127.0.0.1:${t.port}/x/khosla.ios/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) }); if (!r.ok) console.log(path, r.status, await r.text()); return r.json(); };
 const project = (name: string) => t.host.root(async (ctx) => (await makeWorkspace(await ctx.get(Things, {}), Project, { workspace: pi, name, input: { folder: ids.folder(plugin) }, by: { kind: "person", person: owner.person } }, ctx)).workspace, context);
@@ -51,6 +56,18 @@ await document(
 	"Three beds along the south wall, planted by **April**.\n\n## Steps\n\n- [x] Measure the wall\n- [ ] Order the timber\n  - [ ] Pick larch or oak\n- [ ] Fill with compost\n\n## Cost\n\n| Item | Amount | Price |\n| --- | --- | --- |\n| Larch boards | 12 | 180 € |\n| Compost | 1.5 m³ | 95 € |\n",
 );
 await document(garden, "What grows where", "Garlic by the wall, beans on the fence.");
+// A question, a session at work with subagents, and last the plain script again for what the tests start.
+const question = 'return await tools.pi__things__workspace__ask({ question: "Which hotel should I hold?", choices: ["Hotel Altstadt, 140 € (recommended)", "Pension Nossek, 95 €"], why: "Both are free on those dates." });';
+await script([callAnswer("codemode", { code: question }), "I found two hotels and asked you which to hold.", "Held until tomorrow."]);
+await ask(undefined, "A weekend in Vienna");
+const spawn = ["Prices", "Reviews", "Test runs"]
+	.map((name) => `await tools.pi__subagents__tools__spawn({ name: "${name}", task: "Look at the ${name}" });`)
+	.join("\n");
+await script([callAnswer("codemode", { code: spawn }), callAnswer("bash", { command: "sleep 900" })]);
+// A project keeps the model it was made with: this one is made now.
+await ask(await project("Shop"), "Compare three shop systems");
+await new Promise((r) => setTimeout(r, 4000));
+await script(plain);
 const link = async () => (await client.root(async (ctx) => (await ctx.get(MySignIns, {})).linkDevice({ origin: `http://127.0.0.1:${t.port}` }, ctx), context)).url;
 await writeFile(linkFile, await link());
 console.log("ready", t.port, first, t.errors);

@@ -18,8 +18,13 @@ final class SessionsModel {
         loaded = kept != nil
     }
 
-    /// What waits for the person: sessions that failed, ask something, or have an answer not read yet.
-    var inbox: [SessionRow] { home.sessions.filter(\.waits) }
+    var questions: [Question] { home.questions ?? [] }
+    var chief: SessionRow? { home.chief.flatMap { id in home.sessions.first { $0.id == id } } }
+    /// The badge: what stands still until the person does something.
+    var needed: Int { questions.count + home.sessions.count { $0.state == .failed } }
+
+    func session(_ id: String?) -> SessionRow? { home.sessions.first { $0.id == id } }
+    func questions(in session: String) -> [Question] { questions.filter { $0.session == session } }
 
     /// Goals with steps left first, each group as Pi lists them: the newest worked on first.
     var goals: [DocumentRow] {
@@ -69,8 +74,9 @@ final class SessionsModel {
         if picked.removeValue(forKey: target) != nil { models[target] = nil }
     }
 
-    func sessions(in place: Place) -> [SessionRow] {
-        home.sessions.filter { $0.place?.id == place.id }
+    /// The sessions of a space; `nil`: those in none. The chief is neither: it has a place of its own on Home.
+    func sessions(in place: Place?) -> [SessionRow] {
+        home.sessions.filter { $0.place?.id == place?.id && $0.id != home.chief }
     }
 
     func follow() async {
@@ -117,4 +123,18 @@ final class SessionsModel {
 
 nonisolated extension SessionRow {
     var waits: Bool { unread || state == .failed || state == .needsYou }
+
+    /// What it needs from the person, in the order lists show it.
+    enum Group: String, CaseIterable, Identifiable {
+        case needsYou = "Needs you", working = "Working", new = "New answers", earlier = "Earlier"
+        var id: Self { self }
+    }
+
+    var group: Group {
+        switch state {
+        case .needsYou, .failed: .needsYou
+        case .working: .working
+        case .idle: unread ? .new : .earlier
+        }
+    }
 }

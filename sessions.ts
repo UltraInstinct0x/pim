@@ -25,7 +25,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation, AgentKind, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { type Attached, filePart } from "./attachments.ts";
@@ -111,11 +111,11 @@ export type Seen = { readonly items: string; readonly live: string };
 /**
  * Session `session`'s screen: its name, its main conversation's newest messages, what its agent does now. With `seen`
  * it answers once something differs from it, or after `WAIT_MS` as it is, and leaves out the messages (`items: null`)
- * while they are the ones seen: an answer being written travels alone.
+ * while they are the ones seen: an answer being written travels alone. `agent`: a subagent's conversation instead.
  */
-export async function readSession(session: string, seen: Seen | undefined, ctx: Caller) {
+export async function readSession(session: string, agent: string | undefined, seen: Seen | undefined, ctx: Caller) {
 	const { info } = await ctx.get(Workspace, { workspace: session as WorkspaceId });
-	const feed = await mainFeed(session, ctx);
+	const feed = await feedOf(session, agent, ctx);
 	const read = withTicks(feed, "read");
 	if (read === undefined) throw forbidden("ios: you may not read this session");
 	let view = (await until(read.view, (value) => value !== null, startWithin(ctx))) as ConversationView;
@@ -156,23 +156,47 @@ function liveVersion(view: ConversationView): string {
 	return createHash("sha1").update(JSON.stringify(liveOf(view))).digest("base64url");
 }
 
-/** Sends `text` with `files` to session `session`'s agent as the person; a retry with the same `requestId` is taken once. */
+/** A message to send: `agent` the subagent it is for (none: the main agent), `after` once its run ended, not into it. */
+export type Message = {
+	readonly text: string;
+	readonly files: readonly Attached[];
+	readonly requestId: string;
+	readonly agent?: string;
+	readonly after?: boolean;
+};
+
+/** Sends a message to session `session` as the person; a retry with the same `requestId` is taken once. */
 export async function sendTo(
 	session: string,
-	{ text, files, requestId }: { text: string; files: readonly Attached[]; requestId: string },
+	{ text, files, requestId, agent, after }: Message,
 	ctx: Caller,
 ): Promise<void> {
-	const send = withTicks(await mainFeed(session, ctx), "send");
+	const send = withTicks(await feedOf(session, agent, ctx), "send");
 	if (send === undefined) throw forbidden("ios: you may not write to this session");
 	const parts = [text, ...files.flatMap((file) => ["\n", filePart(file)])].filter((part) => part !== "");
-	await send.submit({ parts, whenBusy: "steer", requestId }, ctx);
+	await send.submit({ parts, whenBusy: after ? "followUp" : "steer", requestId }, ctx);
 }
 
-/** Stops what session `session`'s agent does now. */
-export async function stopSession(session: string, ctx: Caller): Promise<void> {
-	const stop = withTicks(await mainFeed(session, ctx), "stop");
-	if (stop === undefined) throw forbidden("ios: you may not stop this session");
-	await stop.abort(ctx);
+/**
+ * Stops what subagent `agent` of session `session` does now, or the whole session: its main agent, every subagent at
+ * work (`working`), and the main agent again, which a stopped subagent's report may have woken.
+ */
+export async function stopSession(
+	session: string,
+	agent: string | undefined,
+	working: () => Promise<readonly string[]>,
+	ctx: Caller,
+): Promise<void> {
+	const stop = async (one: string | undefined) => {
+		const ref = withTicks(await feedOf(session, one, ctx), "stop");
+		if (ref === undefined) throw forbidden("ios: you may not stop this session");
+		await ref.abort(ctx);
+	};
+	await stop(agent);
+	if (agent !== undefined) return;
+	const agents = await working();
+	await Promise.all(agents.map(stop));
+	if (agents.length > 0) await stop(undefined);
 }
 
 /** A new session in `place` (`""`: right below Pi) with the place's defaults (its model `model` when given), named by its first message `text`; without one it waits for it (its files land first), named `name` then: the files' names would be part of the message's. */
@@ -226,8 +250,12 @@ export async function markRead(session: string, at: number, ctx: Caller): Promis
 	}
 }
 
-/** Session `session`'s main conversation; holding it starts the session's worker. */
-async function mainFeed(session: string, ctx: Caller) {
+/** Session `session`'s conversation `asked`, else its main one; holding it starts the session's worker. */
+async function feedOf(session: string, asked: string | undefined, ctx: Caller) {
+	if (asked !== undefined) {
+		const conversation = asked as ConversationKey;
+		return ctx.get(AgentConversation, { session: session as SessionId, conversation });
+	}
 	const workspace = session as WorkspaceId;
 	const within = startWithin(ctx);
 	const things = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });

@@ -11,6 +11,48 @@ nonisolated struct Place: Codable, Hashable, Identifiable, Sendable {
     let name: String
 }
 
+/// What a run does: the tools it uses now (none: it thinks), since when, and how many subagents work beside it.
+nonisolated struct Work: Codable, Hashable, Sendable {
+    let tools: [String]
+    let since: Double
+    var agents: Int?
+
+    var words: String {
+        guard let tool = tools.first else { return "Thinking" }
+        let what = switch tool {
+        case "bash": "Running a command"
+        case "read": "Reading"
+        case "edit", "write": "Editing files"
+        default: "Using its tools"
+        }
+        return tools.count > 1 ? "\(what) and \(tools.count - 1) more" : what
+    }
+
+    var started: Date? { since > 0 ? Date(timeIntervalSince1970: since / 1000) : nil }
+}
+
+/// A question or another request waiting for the person.
+nonisolated struct Question: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let session: String?
+    let place: String
+    let question: String
+    let why: String
+    let choices: [String]?
+    let answerable: Bool
+    let at: Double
+}
+
+/// A session's subagent; its id is its conversation's.
+nonisolated struct Agent: Codable, Hashable, Identifiable, Sendable {
+    enum State: String, Codable, Sendable { case working, failed, stopped, idle }
+    let id: String
+    let name: String
+    let state: State
+    let doing: Work?
+    let touchedAt: Double
+}
+
 nonisolated struct SessionRow: Codable, Hashable, Identifiable, Sendable {
     enum State: String, Codable, Sendable { case idle, working, needsYou = "needs-you", failed }
     let id: String
@@ -21,6 +63,9 @@ nonisolated struct SessionRow: Codable, Hashable, Identifiable, Sendable {
     let unread: Bool
     /// Missing in what an older version of the app or the plugin kept.
     var pinned: Bool?
+
+    /// What it does now, while it works.
+    var work: Work?
 
     var isPinned: Bool { pinned == true }
     var touched: Date { Date(timeIntervalSince1970: touchedAt / 1000) }
@@ -64,6 +109,9 @@ nonisolated struct SessionModelList: Codable, Sendable {
 nonisolated struct Home: Codable, Equatable, Sendable {
     var places: [Place] = []
     var sessions: [SessionRow] = []
+    var questions: [Question]?
+    /// The session that hands work to the others, if the person made one.
+    var chief: String?
 }
 
 nonisolated struct Step: Codable, Hashable, Sendable {
@@ -183,9 +231,30 @@ nonisolated struct PiClient: Sendable {
     func home() async throws -> Home { try await ask("GET", "home") }
 
     /// The session's screen; with `seen`, once something differs from it (or after a while, unchanged).
-    func session(_ id: String, seen: Transcript.Versions? = nil) async throws -> Transcript {
-        let query = seen.map { [URLQueryItem(name: "items", value: $0.items), URLQueryItem(name: "live", value: $0.live)] }
-        return try await ask("GET", "sessions/\(id)", query: query ?? [])
+    func session(_ id: String, agent: String? = nil, seen: Transcript.Versions? = nil) async throws -> Transcript {
+        var query = seen.map { [URLQueryItem(name: "items", value: $0.items), URLQueryItem(name: "live", value: $0.live)] }
+        ?? []
+        if let agent { query.append(URLQueryItem(name: "agent", value: agent)) }
+        return try await ask("GET", "sessions/\(id)", query: query)
+    }
+
+    func agents(of id: String) async throws -> [Agent] {
+        struct Agents: Decodable { let agents: [Agent] }
+        let found: Agents = try await ask("GET", "sessions/\(id)/agents")
+        return found.agents
+    }
+
+    func answer(_ question: Question, _ text: String) async throws {
+        let _: Nothing = try await ask("POST", "questions/\(question.id)/answer", ["text": text])
+    }
+
+    func decline(_ question: Question) async throws {
+        let _: Nothing = try await ask("POST", "questions/\(question.id)/decline", [String: String]())
+    }
+
+    /// Makes the chief, or lets the one there is into more spaces.
+    func setChief(spaces: [String]) async throws {
+        let _: Nothing = try await ask("POST", "chief", ["spaces": spaces])
     }
 
     func documents() async throws -> [DocumentRow] {
@@ -259,9 +328,12 @@ nonisolated struct PiClient: Sendable {
         return made.id
     }
 
-    func send(_ text: String, files: [SentFile] = [], to id: String, requestId: String) async throws {
-        struct Body: Encodable { let text: String; let files: [SentFile]; let requestId: String }
-        let _: Nothing = try await ask("POST", "sessions/\(id)/messages", Body(text: text, files: files, requestId: requestId))
+    /// `after`: once the run under way ended, not into it. `agent`: to that subagent.
+    func send(
+        _ text: String, files: [SentFile] = [], to id: String, agent: String? = nil, after: Bool = false, requestId: String
+    ) async throws {
+        struct Body: Encodable { let text: String; let files: [SentFile]; let requestId: String; let agent: String?; let after: Bool }
+        let _: Nothing = try await ask("POST", "sessions/\(id)/messages", Body(text: text, files: files, requestId: requestId, agent: agent, after: after))
     }
 
     /// Lands a file where session `id`'s agent works, for the next message.
@@ -289,8 +361,8 @@ nonisolated struct PiClient: Sendable {
         return data
     }
 
-    func stop(_ id: String) async throws {
-        let _: Nothing = try await ask("POST", "sessions/\(id)/stop", [String: String]())
+    func stop(_ id: String, agent: String? = nil) async throws {
+        let _: Nothing = try await ask("POST", "sessions/\(id)/stop", agent.map { ["agent": $0] } ?? [:])
     }
 
     func markRead(_ id: String, at: Double) async throws {

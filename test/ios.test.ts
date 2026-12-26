@@ -21,6 +21,7 @@ import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import {
+	callAnswer,
 	ids,
 	owner as machineOwner,
 	type PagePerson,
@@ -45,15 +46,20 @@ beforeEach(async () => {
 		if (/\.(ts|json|md)$/.test(name) && name !== "package-lock.json") await cp(join(ROOT, name), join(plugin, name));
 	t = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
 	owner = await machineOwner(t, context);
+	await script(["Hello from Pi.", "Again."]);
+});
+
+/** New sessions in Pi start on a model answering `answers`, one per request, the last again and again. */
+async function script(answers: readonly string[]): Promise<void> {
 	const pi: WorkspaceId = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
-	const provider = await testModelProvider(t, { workspace: pi, by: owner, script: ["Hello from Pi.", "Again."] }, context);
+	const provider = await testModelProvider(t, { workspace: pi, by: owner, script: answers }, context);
 	const one = await t.host.get(OneThing, { kind: SessionDefaultsKind.name }, context);
 	const defaults = await until(one.thing, (id) => id !== "", within("Pi's session defaults", context));
 	await as(owner, async (ctx) => {
 		const ref = await ctx.get(SessionDefaultsKind.contract, { workspace: pi, thing: ids.thing(defaults, SessionDefaultsKind) });
 		await withTicks(ref, "edit")!.setFields({ model: { provider, model: ids.model("faux-1"), thinking: "off" } }, ctx);
 	});
-});
+}
 
 afterEach(async () => {
 	await t?.close(context);
@@ -324,6 +330,91 @@ it("sends a picture with a message: the agent gets it, and the app can show it",
 	assert.deepEqual([items.at(-2).text, items.at(-2).files.length], ["", 1]);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 403);
+});
+
+it("shows a question, takes its answer, and lists what works", async () => {
+	const ask1 = 'return await tools.pi__things__workspace__ask({ question: "Which wood?", choices: ["Larch", "Oak"], why: "For the beds" });';
+	await script([callAnswer("codemode", { code: ask1 }), "I asked you.", "Larch it is."]);
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Beds", requestId: "a" })).json;
+	await answered(token, id, 1);
+	const { questions, sessions } = (await ask(token, "GET", "home")).json;
+	assert.equal(questions.length, 1, JSON.stringify(t.errors));
+	const { id: question, at: _at, place: _place, ...rest } = questions[0];
+	const expected = { session: id, question: "Which wood?", why: "For the beds", choices: ["Larch", "Oak"], answerable: true };
+	assert.deepEqual(rest, expected);
+	assert.equal(sessions[0].state, "needs-you");
+	const stranger = t.token(await person(t, { name: "Stranger" }, context));
+	assert.equal((await ask(stranger, "POST", `questions/${question}/answer`, { text: "Oak" })).status, 403);
+	assert.equal((await ask(token, "POST", `questions/${question}/answer`, { text: "Pine" })).status, 400);
+	assert.equal((await ask(token, "POST", `questions/${question}/answer`, { text: "Larch" })).status, 200);
+	const { items } = await answered(token, id, 2);
+	assert.equal(items.at(-1).text, "Larch it is.");
+	assert.deepEqual((await ask(token, "GET", "home")).json.questions, []);
+	// Answered already.
+	assert.equal((await ask(token, "POST", `questions/${question}/answer`, { text: "Oak" })).status, 400);
+});
+
+it("lists a session's subagents, and reads and writes to one", async () => {
+	const spawn = 'return await tools.pi__subagents__tools__spawn({ name: "scout", task: "Look around", wait: true });';
+	await script([callAnswer("codemode", { code: spawn }), "Seen it all.", "The scout is back.", "Once more."]);
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Scout", requestId: "a" })).json;
+	await answered(token, id, 1);
+	const { agents } = (await ask(token, "GET", `sessions/${id}/agents`)).json;
+	assert.deepEqual([agents.length, agents[0].name, agents[0].state], [1, "scout", "idle"]);
+	const scout = async () => (await ask(token, "GET", `sessions/${id}?agent=${agents[0].id}`)).json.items;
+	assert.equal((await scout()).at(-1).text, "Seen it all.");
+	const message = { text: "Again", requestId: "b", agent: agents[0].id, after: true };
+	assert.equal((await ask(token, "POST", `sessions/${id}/messages`, message)).status, 200);
+	for (let tries = 0; tries < 50 && (await scout()).length < 4; tries++)
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.deepEqual((await scout()).slice(-2).map((item: { kind: string }) => item.kind), ["input", "answer"]);
+});
+
+it("stops a session with all its subagents, and it stays stopped", async () => {
+	const spawn = 'for (const name of ["a", "b"]) await tools.pi__subagents__tools__spawn({ name, task: "Wait" });';
+	await script([callAnswer("codemode", { code: spawn }), callAnswer("bash", { command: "sleep 60" })]);
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Swarm", requestId: "a" })).json;
+	const row = async () => (await ask(token, "GET", "home")).json.sessions[0];
+	for (let tries = 0; tries < 100 && (await row()).work?.agents !== 2; tries++)
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal((await row()).work?.agents, 2);
+	assert.equal((await ask(token, "POST", `sessions/${id}/stop`, {})).status, 200);
+	await new Promise((resolve) => setTimeout(resolve, 2000));
+	const { agents } = (await ask(token, "GET", `sessions/${id}/agents`)).json;
+	assert.deepEqual(agents.map((it: { state: string }) => it.state), ["stopped", "stopped"]);
+	assert.notEqual((await row()).state, "working");
+});
+
+it("makes a chief that starts a session in a space and hands it work", async () => {
+	// Its script finds the space by name: it is made after the chief, which keeps the model it was made with.
+	const code =
+		"const spaces = await tools.pi__things__workspace__workspaces({});" +
+		'const { workspace } = spaces.find((it) => it.name === "Kitchen");' +
+		'const { session } = await tools.pi__sessions__session__make({ workspace, name: "Menu", shared: true });' +
+		'return await tools.pi__agent_to_agent__messages__send({ session, message: "Plan the menu" });';
+	await script([callAnswer("codemode", { code }), "Done."]);
+	const token = t.token(owner);
+	const space = (await ask(token, "POST", "spaces", { name: "Garden" })).json.id;
+	assert.equal((await ask(token, "GET", "home")).json.chief, null);
+	const made = await ask(token, "POST", "chief", { spaces: [space] });
+	assert.equal(made.status, 200, JSON.stringify([made.json, t.errors]));
+	assert.deepEqual((await ask(token, "POST", "chief", { spaces: [space] })).json, made.json);
+	assert.equal((await ask(token, "GET", "home")).json.chief, made.json.id);
+	// A space made later is the chief's too.
+	const later = (await ask(token, "POST", "spaces", { name: "Kitchen" })).json.id;
+	await script(["The menu is planned."]);
+	await ask(token, "POST", `sessions/${made.json.id}/messages`, { text: "Plan dinner", requestId: "a" });
+	await answered(token, made.json.id, 1);
+	const { sessions } = (await ask(token, "GET", "home")).json;
+	const menu = sessions.find((it: { name: string }) => it.name === "Menu");
+	assert.deepEqual(menu?.place, { id: later, name: "Kitchen" }, JSON.stringify(sessions));
+	const { items } = await answered(token, menu.id, 1);
+	assert.deepEqual([items[0].author, items[0].mine, items[0].text], ["Chief", false, "Plan the menu"]);
+	await ask(token, "POST", `sessions/${made.json.id}/archive`);
+	assert.equal((await ask(token, "GET", "home")).json.chief, null);
 });
 
 it("refuses a malformed body", async () => {

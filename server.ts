@@ -17,6 +17,8 @@ import {
 import { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { checkValue, Http, type HttpRequest, type HttpResponse, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { type Attached, attach } from "./attachments.ts";
+import { agentsOf, answer, decline, type Waiting, waiting, workOf } from "./board.ts";
+import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, setStep } from "./documents.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
 import { iosPlugin } from "./plugin.ts";
@@ -24,6 +26,9 @@ import { archiveSession, home, makeSpace, markRead, readSession, type Seen, send
 
 type Answer = Extract<HttpResponse, { readonly kind: "json" }>["value"];
 type Handler = (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>) => Promise<Answer>;
+
+/** The spaces a chief works in. */
+const Spaces = arr(str({ min: 1, max: 200 }), { max: 100 });
 
 /** The files a message may come with. */
 const FilesSent = arr(
@@ -35,14 +40,19 @@ const FilesSent = arr(
 const TEXT_MAX = 100_000;
 
 export default defineFacet((host) => {
+	serveChiefs(host);
 	contribute(host, iosPlugin.id("routes"), (self) => {
 		const runtime = self.registry(ServerRuntime);
 		self.contribute(Http, {
 			routes: {
-				[`GET ${iosPlugin.route("home")}`]: route((_request, ctx) => home(ctx)),
-				[`POST ${iosPlugin.route("spaces")}`]: route(async (request, ctx) =>
-					makeSpace(text(await fields(request), "name", 60).trim(), runtime.value.home, ctx),
-				),
+				[`GET ${iosPlugin.route("home")}`]: route((_request, ctx) => board(ctx)),
+				[`POST ${iosPlugin.route("spaces")}`]: route(async (request, ctx) => {
+					const made = await makeSpace(text(await fields(request), "name", 60).trim(), runtime.value.home, ctx);
+					// The chief works in every space made in the app, as in those it was let into.
+					const { chief } = await board(ctx);
+					if (chief !== null) await letInto(made.id, chief, ctx);
+					return made;
+				}),
 				[`POST ${iosPlugin.route("spaces/:space/name")}`]: route(async (request, ctx) => {
 					await rename(request.params.space!, text(await fields(request), "name", 200).trim(), ctx);
 					return {};
@@ -68,6 +78,25 @@ export default defineFacet((host) => {
 					await move(request.params.session!, place ?? "", ctx);
 					return {};
 				}),
+				[`POST ${iosPlugin.route("chief")}`]: route(async (request, ctx) => {
+					const { spaces } = await fields(request);
+					const problem = checkValue(Spaces, spaces);
+					if (problem !== undefined) throw invalid("args", `ios: the spaces: ${problem}`);
+					const { sessions } = await home(ctx);
+					// Cast: checked against its schema right above.
+					return setChief(spaces as string[], (session) => sessions.some(({ id }) => id === session), ctx);
+				}),
+				[`POST ${iosPlugin.route("questions/:question/answer")}`]: route(async (request, ctx) => {
+					await answer(request.params.question!, text(await fields(request), "text", 4000), ctx);
+					return {};
+				}),
+				[`POST ${iosPlugin.route("questions/:question/decline")}`]: route(async (request, ctx) => {
+					await decline(request.params.question!, ctx);
+					return {};
+				}),
+				[`GET ${iosPlugin.route("sessions/:session/agents")}`]: route((request, ctx) =>
+					agentsOf(request.params.session!, ctx),
+				),
 				[`GET ${iosPlugin.route("models")}`]: route((request, ctx) =>
 					newModels(request.query.get("place") ?? "", runtime.value, ctx),
 				),
@@ -100,14 +129,20 @@ export default defineFacet((host) => {
 					return startSession({ place, ...said, ...model }, ctx);
 				}),
 				[`GET ${iosPlugin.route("sessions/:session")}`]: route((request, ctx) =>
-					readSession(request.params.session!, seenOf(request), ctx),
+					readSession(request.params.session!, request.query.get("agent") ?? undefined, seenOf(request), ctx),
 				),
 				[`POST ${iosPlugin.route("sessions/:session/messages")}`]: route(async (request, ctx) => {
 					const body = await fields(request);
 					const files = filesOf(body.files);
 					// Files alone are a message too.
 					const said = files.length > 0 && body.text === "" ? "" : text(body, "text", TEXT_MAX);
-					const message = { text: said, files, requestId: text(body, "requestId", 100) };
+					const message = {
+						text: said,
+						files,
+						requestId: text(body, "requestId", 100),
+						...agentOf(body),
+						after: body.after === true,
+					};
 					await sendTo(request.params.session!, message, ctx);
 					return {};
 				}),
@@ -115,7 +150,12 @@ export default defineFacet((host) => {
 					attach(request.params.session!, text(await fields(request), "name", 200), ctx),
 				),
 				[`POST ${iosPlugin.route("sessions/:session/stop")}`]: route(async (request, ctx) => {
-					await stopSession(request.params.session!, ctx);
+					const session = request.params.session!;
+					const working = async () => {
+						const { agents } = await agentsOf(session, ctx);
+						return agents.filter(({ state }) => state === "working").map(({ id }) => id);
+					};
+					await stopSession(session, agentOf(await fields(request)).agent, working, ctx);
 					return {};
 				}),
 				[`POST ${iosPlugin.route("sessions/:session/archive")}`]: route(async (request, ctx) => {
@@ -132,6 +172,28 @@ export default defineFacet((host) => {
 		});
 	});
 });
+
+/** Home: the spaces and sessions, what the working ones do, what waits for the person, and their chief. */
+async function board(ctx: Ctx<PiRoamPrincipal>) {
+	const [{ places, sessions }, questions, made] = await Promise.all([home(ctx), waiting(ctx), chiefOf(ctx)]);
+	const works = await Promise.all(sessions.map(({ id, state }) => (state === "working" ? workOf(id, ctx) : null)));
+	const asking = new Set(questions.map(({ session }: Waiting) => session));
+	return {
+		places,
+		sessions: sessions.map((session, index) => ({
+			...session,
+			state: asking.has(session.id) ? ("needs-you" as const) : session.state,
+			work: works[index] ?? null,
+		})),
+		questions,
+		chief: sessions.some(({ id }) => id === made) ? made : null,
+	};
+}
+
+/** The subagent a body names, if any. */
+function agentOf(body: Readonly<Record<string, unknown>>): { agent?: string } {
+	return body.agent === undefined ? {} : { agent: text(body, "agent", 100) };
+}
 
 /** A route for a signed-in person answering JSON; Pi's refusals become a status and `{ error }` the app can show. */
 function route(handler: Handler): (request: HttpRequest, ctx: Ctx) => Promise<HttpResponse> {

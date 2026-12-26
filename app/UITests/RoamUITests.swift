@@ -1,135 +1,157 @@
 import XCTest
 
-/// Walks the app against a running Pi. The link comes from `TEST_RUNNER_ROAM_LINK`; without one it is skipped.
-/// The Pi needs a project "Garden" with a session "Plan the raised beds" (see README, "Test").
+/// Walks the app against `test/demo.ts`. The link comes from `TEST_RUNNER_ROAM_LINK`; without one it is skipped.
 final class RoamUITests: XCTestCase {
     @MainActor
-    func testReadsAndWritesSessions() throws {
-        continueAfterFailure = false
-        guard let link = ProcessInfo.processInfo.environment["ROAM_LINK"] else { throw XCTSkip("no ROAM_LINK") }
-        let app = XCUIApplication()
-        app.launch()
-        if !app.textFields["Sign-in link"].waitForExistence(timeout: 3) {
-            app.buttons["Account"].tap()
-            app.buttons["Sign out"].firstMatch.tap()
-            // The dialog's button: the row of the same name is covered by it.
-            XCTAssertTrue(app.staticTexts["Sign out of this Pi?"].waitForExistence(timeout: 3))
-            app.buttons.matching(identifier: "Sign out").allElementsBoundByIndex.first { $0.isHittable }!.tap()
-        }
+    func testSignsIn() throws {
+        let app = try launch(signedIn: false)
         let field = app.textFields["Sign-in link"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        shot("1-sign-in")
         field.tap()
         field.typeText("https://example.com/\n")
         XCTAssertTrue(app.staticTexts["That isn’t a Pi sign-in link."].waitForExistence(timeout: 5))
-        field.tap()
-        field.press(forDuration: 1.2)
-        if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
-        field.typeText(XCUIKeyboardKey.delete.rawValue + link + "\n")
+    }
 
-        XCTAssertTrue(app.staticTexts["All sessions"].waitForExistence(timeout: 15))
-        shot("2-home")
+    @MainActor
+    func testRunsManySessions() throws {
+        let app = try launch(signedIn: true)
 
-        app.staticTexts["All sessions"].tap()
-        let garden = app.buttons.matching(NSPredicate(format: "label == 'Garden'")).firstMatch
+        // Home: the question first, answered in place.
+        XCTAssertTrue(app.staticTexts["Which hotel should I hold?"].waitForExistence(timeout: 20))
+        shot("1-home")
+        app.buttons["Pension Nossek, 95 €"].tap()
+        XCTAssertTrue(app.staticTexts["Which hotel should I hold?"].waitForNonExistence(timeout: 10))
+
+        // A session at work, its subagents, and one of them.
+        app.staticTexts["Compare three shop systems"].firstMatch.tap()
+        let bar = app.buttons.matching(NSPredicate(format: "label CONTAINS '3 agents'")).firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 15))
+        shot("2-swarm")
+        bar.tap()
+        XCTAssertTrue(app.staticTexts["Reviews"].waitForExistence(timeout: 5))
+        shot("3-agents")
+        app.staticTexts["Reviews"].tap()
+        XCTAssertTrue(app.navigationBars["Reviews"].waitForExistence(timeout: 5))
+        XCTAssertTrue(field(app, "Message Reviews").waitForExistence(timeout: 10))
+        back(app)
+        XCTAssertTrue(app.buttons["Stop"].waitForExistence(timeout: 10))
+        app.buttons["Stop"].tap()
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 15))
+        back(app)
+
+        // The chief: made in every space, then what is asked goes to it.
+        app.swipeUp()
+        let setUp = app.staticTexts["Set up a chief"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 5))
+        setUp.tap()
+        XCTAssertTrue(app.buttons["Create"].waitForExistence(timeout: 5))
+        shot("4-chief")
+        app.buttons["Create"].tap()
+        XCTAssertTrue(app.staticTexts["Hands out work and keeps track"].waitForExistence(timeout: 20))
+        shot("5-home-spaces")
+        let ask = field(app, "Ask your chief")
+        XCTAssertTrue(ask.waitForExistence(timeout: 5))
+        ask.tap()
+        ask.typeText("Get the beds ready for spring")
+        shot("6-ready")
+        app.buttons["Send"].tap()
+        allowNotifications()
+        XCTAssertTrue(app.navigationBars["Chief"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Order of work"].waitForExistence(timeout: 20))
+        shot("7-chief-chat")
+        back(app)
+
+        // A space: its session, goal and document, and a new session on a model picked for it.
+        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Garden, '")).firstMatch
         XCTAssertTrue(garden.waitForExistence(timeout: 5))
         garden.tap()
-        shot("3-sessions")
-        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Plan the raised beds'")).firstMatch.tap()
-
-        let composer = app.textViews["Message Pi"].exists ? app.textViews["Message Pi"] : app.textFields["Message Pi"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Order of work"].waitForExistence(timeout: 10))
-        shot("4-session")
-        composer.tap()
-        composer.typeText("Yes, order it")
-        shot("4b-ready")
-        app.buttons["Send"].tap()
-        allowNotifications()
-        XCTAssertTrue(app.staticTexts["Yes, order it"].waitForExistence(timeout: 10))
-        shot("5-sent")
-
-        app.navigationBars.buttons.firstMatch.tap()
-        app.navigationBars.buttons.firstMatch.tap()
-        let ask = app.textViews["Ask Pi"].exists ? app.textViews["Ask Pi"] : app.textFields["Ask Pi"]
-        XCTAssertTrue(ask.waitForExistence(timeout: 5))
-        app.buttons["Model"].tap()
-        let next = app.buttons["faux-thinking"]
-        XCTAssertTrue(next.waitForExistence(timeout: 10))
-        next.tap()
+        XCTAssertTrue(app.staticTexts["What grows where"].waitForExistence(timeout: 5))
+        shot("8-space")
+        app.buttons["Model"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["faux-thinking"].firstMatch.waitForExistence(timeout: 10))
+        app.buttons["faux-thinking"].firstMatch.tap()
         app.buttons["Done"].tap()
-        shot("2b-new-model")
-        ask.tap()
-        ask.typeText("Draw the path")
+        let inGarden = field(app, "Ask Pi in Garden")
+        inGarden.tap()
+        inGarden.typeText("Draw the path")
         app.buttons["Send"].tap()
-        allowNotifications()
-        XCTAssertTrue(app.staticTexts["Draw the path"].firstMatch.waitForExistence(timeout: 20))
-        // It runs on the model picked before it started.
+        XCTAssertTrue(app.navigationBars["Draw the path"].waitForExistence(timeout: 20))
         let runsOn = app.buttons.matching(NSPredicate(format: "label == 'Model' AND value == 'faux-thinking'")).firstMatch
         XCTAssertTrue(runsOn.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Order of work"].waitForExistence(timeout: 20))
-        app.navigationBars.buttons.firstMatch.tap()
+    }
 
-        // A step checked off on Today is checked in the goal's document.
-        let timber = app.buttons["Order the timber"].firstMatch
-        XCTAssertTrue(timber.waitForExistence(timeout: 10))
-        timber.tap()
-        XCTAssertTrue(app.staticTexts["Pick larch or oak"].waitForExistence(timeout: 10))
+    @MainActor
+    func testManagesSessionsAndGoals() throws {
+        let app = try launch(signedIn: true)
         app.tabBars.buttons["Goals"].tap()
-        shot("6-goals")
+        XCTAssertTrue(app.staticTexts["Raised beds"].firstMatch.waitForExistence(timeout: 20))
         app.staticTexts["Raised beds"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 of 4 done"].waitForExistence(timeout: 10))
+        app.buttons["Order the timber"].tap()
         XCTAssertTrue(app.staticTexts["2 of 4 done"].waitForExistence(timeout: 10))
-        shot("7-goal")
+        shot("9-goal")
         app.buttons["Order the timber"].tap()
         XCTAssertTrue(app.staticTexts["1 of 4 done"].waitForExistence(timeout: 10))
-        app.buttons["Talk to Pi about this"].tap()
-        XCTAssertTrue(app.textViews["Message Pi"].waitForExistence(timeout: 10) || app.textFields["Message Pi"].exists)
-        app.navigationBars.buttons.firstMatch.tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        back(app)
 
-        app.tabBars.buttons["Spaces"].tap()
-        XCTAssertTrue(app.staticTexts["Garden"].firstMatch.waitForExistence(timeout: 5))
-        shot("8-spaces")
-        app.staticTexts["Garden"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["What grows where"].waitForExistence(timeout: 5))
-        shot("9-space")
-
-        app.staticTexts["Order seeds for spring"].tap()
+        app.tabBars.buttons["All"].tap()
+        let seeds = app.staticTexts["Order seeds for spring"]
+        XCTAssertTrue(seeds.waitForExistence(timeout: 5))
+        seeds.tap()
         app.buttons["Session"].tap()
-        shot("10-menu")
         app.buttons["Rename"].tap()
         let name = app.alerts.textFields.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        XCTAssertEqual(name.value as? String, "Order seeds for spring")
         name.typeText(" and summer")
         app.alerts.buttons["Save"].tap()
         XCTAssertTrue(app.navigationBars["Order seeds for spring and summer"].waitForExistence(timeout: 25))
-        app.buttons["Session"].tap()
-        app.buttons["Pin"].tap()
-        app.buttons["Session"].tap()
-        XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 10))
-        app.buttons.matching(identifier: "Model").allElementsBoundByIndex.first { $0.isHittable }!.tap()
-        XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 5))
-        let thinker = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'thinking'")).firstMatch
-        XCTAssertTrue(thinker.waitForExistence(timeout: 10))
-        thinker.tap()
-        shot("11-model")
-        app.buttons["Done"].tap()
-        XCTAssertTrue(runsOn.waitForExistence(timeout: 10))
-        shot("11b-session-model")
-        app.buttons["Session"].tap()
+        back(app)
+
+        // Two at once: written to, then archived, then restored.
+        app.buttons["Select"].tap()
+        app.staticTexts["Order seeds for spring and summer"].tap()
+        app.staticTexts["Write the launch note"].tap()
+        XCTAssertTrue(app.navigationBars["2 selected"].waitForExistence(timeout: 5))
+        shot("10-select")
+        app.buttons["Message"].tap()
+        let all = field(app, "Message 2 sessions")
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        all.tap()
+        all.typeText("Where do you stand?")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 15))
+        app.staticTexts["Write the launch note"].tap()
+        XCTAssertTrue(app.staticTexts["Where do you stand?"].waitForExistence(timeout: 15))
+        back(app)
+        app.buttons["Select"].tap()
+        app.staticTexts["Order seeds for spring and summer"].tap()
         app.buttons["Archive"].tap()
-        app.navigationBars.buttons.firstMatch.tap()
-        app.navigationBars.buttons.firstMatch.tap()
-        app.staticTexts["All sessions"].tap()
+        XCTAssertTrue(app.staticTexts["Order seeds for spring and summer"].waitForNonExistence(timeout: 15))
         app.buttons["Archived"].tap()
-        XCTAssertTrue(app.staticTexts["Order seeds for spring and summer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Restore"].waitForExistence(timeout: 10))
         app.buttons["Restore"].tap()
         XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Pinned"].waitForExistence(timeout: 10))
-        shot("12-pinned")
     }
+
+    /// The app, signed in with the link or out. A link works once: the sign-in stays for the tests after.
+    @MainActor
+    private func launch(signedIn: Bool) throws -> XCUIApplication {
+        continueAfterFailure = false
+        guard let link = ProcessInfo.processInfo.environment["ROAM_LINK"] else { throw XCTSkip("no ROAM_LINK") }
+        let app = XCUIApplication()
+        app.launchEnvironment["ROAM_LINK"] = signedIn ? link : nil
+        app.launchEnvironment["ROAM_SIGNED_OUT"] = signedIn ? nil : "1"
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func field(_ app: XCUIApplication, _ prompt: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", prompt)).firstMatch
+    }
+
+    @MainActor
+    private func back(_ app: XCUIApplication) { app.navigationBars.buttons.firstMatch.tap() }
 
     /// The system's question, asked once after the first message.
     @MainActor

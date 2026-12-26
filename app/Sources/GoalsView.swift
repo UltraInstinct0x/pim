@@ -37,6 +37,8 @@ struct GoalsView: View {
 /// A document's line: a goal with how far it is and what is next, or a plain document.
 struct DocumentLine: View {
     let document: DocumentRow
+    /// Off in its space's own screen.
+    var showsPlace = true
     @Environment(\.open) private var open
 
     var body: some View {
@@ -56,7 +58,7 @@ struct DocumentLine: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if let place = document.place { Glyph(place.id, size: 20) }
+                if showsPlace, let place = document.place { Glyph(place.id, size: 20) }
             }
             .frame(minHeight: 44)
             .contentShape(.rect)

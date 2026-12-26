@@ -3,6 +3,8 @@ import SwiftUI
 struct SessionView: View {
     let id: String
     let name: String
+    /// A subagent of the session, shown instead of its main agent.
+    var agent: String?
     @Environment(SessionsModel.self) private var model
     @Environment(\.scenePhase) private var phase
     @State private var transcript: Transcript?
@@ -15,7 +17,10 @@ struct SessionView: View {
     @State private var atEnd = true
     @State private var sent = 0
     @State private var finished = 0
+    @State private var agents: [Agent] = []
+    @State private var showsAgents = false
 
+    private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
 
     var body: some View {
@@ -38,7 +43,10 @@ struct SessionView: View {
                     if !transcript.writing.isEmpty { MarkdownText(transcript.writing) }
                     if transcript.working || pending != nil, transcript.writing.isEmpty { Working() }
                     if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
-                    ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
+                    if agent == nil {
+                        ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
+                        ForEach(model.questions(in: id)) { QuestionCard(question: $0, inSession: true) }
+                    }
                 } else if error == nil {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 300)
                 }
@@ -62,31 +70,32 @@ struct SessionView: View {
                         .glassEffect(.regular.interactive(), in: .circle)
                         .transition(.scale.combined(with: .opacity))
                 }
+                if agent == nil, !agents.isEmpty { AgentsBar(agents: agents) { showsAgents = true } }
                 Composer(
-                    prompt: "Message Pi",
+                    prompt: agent == nil ? "Message Pi" : "Message \(name)",
                     working: transcript?.working == true,
-                    onStop: { try await model.client.stop(id) }
-                ) { text, files, requestId in
+                    onStop: { try await model.client.stop(id, agent: agent) }
+                ) { text, files, requestId, after in
                     let before = pending
                     pending = (text, files, inputs(items))
                     sent += 1
                     position.scrollTo(edge: .bottom)
                     do {
                         let landed = try await files.upload(to: id, model.client)
-                        try await model.client.send(text, files: landed, to: id, requestId: requestId)
+                        try await model.client.send(text, files: landed, to: id, agent: agent, after: after, requestId: requestId)
                     } catch {
                         pending = before
                         throw error
                     }
                     await Notifier.askOnce()
-                } controls: { ModelButton(target: .session(id)) }
+                } controls: { if agent == nil { ModelButton(target: .session(id)) } }
             }
             .animation(.snappy, value: atEnd)
         }
-        .navigationTitle(transcript?.name ?? name)
+        .navigationTitle(agent == nil ? transcript?.name ?? name : name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let row = model.home.sessions.first(where: { $0.id == id }) { SessionToolbarMenu(session: row) }
+            if agent == nil, let row = model.session(id) { SessionToolbarMenu(session: row) }
         }
         .toolbarVisibility(.hidden, for: .tabBar)
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
@@ -95,17 +104,25 @@ struct SessionView: View {
             guard phase == .active else { return }
             await follow()
         }
+        .task(id: phase) {
+            // A subagent has none of its own.
+            while phase == .active && agent == nil && !Task.isCancelled {
+                if let now = try? await model.client.agents(of: id), now != agents { withAnimation(.snappy) { agents = now } }
+                try? await Task.sleep(for: .seconds(transcript?.working == true ? 2 : 10))
+            }
+        }
+        .sheet(isPresented: $showsAgents) { AgentsSheet(agents: agents, session: id) }
     }
 
     private func inputs(_ items: [Item]) -> Int { items.count { $0.kind == .input && $0.mine == true } }
 
     /// Shows what was last seen here at once, then each change as it comes.
     private func follow() async {
-        if transcript == nil { transcript = Cache.read(Transcript.self, "session-\(id)") }
+        if transcript == nil { transcript = Cache.read(Transcript.self, cached) }
         var seen: Transcript.Versions?
         while !Task.isCancelled {
             do {
-                var next = try await model.client.session(id, seen: seen)
+                var next = try await model.client.session(id, agent: agent, seen: seen)
                 if next.items == nil {
                     next.items = transcript?.items
                     next.more = transcript?.more ?? false
@@ -116,7 +133,7 @@ struct SessionView: View {
                 seen = next.versions
                 if next != transcript { transcript = next }
                 error = nil
-                if isNew { Cache.write(next, "session-\(id)") }
+                if isNew { Cache.write(next, cached) }
                 await markRead(next)
                 // An answer being written changes many times a second: a few redraws of them are enough.
                 try? await Task.sleep(for: .milliseconds(120))
@@ -132,7 +149,7 @@ struct SessionView: View {
     }
 
     private func markRead(_ transcript: Transcript) async {
-        guard !transcript.working, let at = transcript.items?.last(where: { $0.kind == .answer })?.at, at > readAt else { return }
+        guard agent == nil, !transcript.working, let at = transcript.items?.last(where: { $0.kind == .answer })?.at, at > readAt else { return }
         if (try? await model.client.markRead(id, at: at)) != nil {
             readAt = at
             await model.refresh()

@@ -7,7 +7,8 @@ struct Composer<Controls: View>: View {
     var working = false
     var onStop: (() async throws -> Void)?
     /// Sends the text; the id is the same when the same text is tried again, so Pi takes it once.
-    let onSend: (_ text: String, _ files: [Attachment], _ requestId: String) async throws -> Void
+    /// `after`: once the run under way ended, not into it.
+    let onSend: (_ text: String, _ files: [Attachment], _ requestId: String, _ after: Bool) async throws -> Void
     /// Below the words, on the left: where and on what it runs.
     @ViewBuilder var controls: Controls
 
@@ -61,6 +62,12 @@ struct Composer<Controls: View>: View {
                         action("Stop", "stop.fill") { try await onStop() }
                     } else {
                         action("Send", "arrow.up", enabled: !isEmpty) { try await send() }
+                            .contextMenu {
+                                if working, !isEmpty {
+                                    Button("Send now", systemImage: "arrow.up") { run { try await send() } }
+                                    Button("Send when it’s done", systemImage: "clock.arrow.circlepath") { run { try await send(after: true) } }
+                                }
+                            }
                     }
                 }
             }
@@ -97,18 +104,7 @@ struct Composer<Controls: View>: View {
     }
 
     private func action(_ title: String, _ icon: String, enabled: Bool = true, run: @escaping () async throws -> Void) -> some View {
-        Button {
-            Task {
-                busy = true
-                defer { busy = false }
-                do {
-                    error = nil
-                    try await run()
-                } catch {
-                    self.error = error.localizedDescription
-                }
-            }
-        } label: {
+        Button { self.run(run) } label: {
             Group {
                 if busy { ProgressView().tint(.white) } else { Image(systemName: icon).fontWeight(.semibold) }
             }
@@ -124,7 +120,20 @@ struct Composer<Controls: View>: View {
         .accessibilityLabel(title)
     }
 
-    private func send() async throws {
+    private func run(_ work: @escaping () async throws -> Void) {
+        Task {
+            busy = true
+            defer { busy = false }
+            do {
+                error = nil
+                try await work()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func send(after: Bool = false) async throws {
         dictation.stop(discarding: true)
         let sending = said
         let sent = files
@@ -133,7 +142,7 @@ struct Composer<Controls: View>: View {
         text = ""
         files = []
         do {
-            try await onSend(sending, sent, id)
+            try await onSend(sending, sent, id, after)
         } catch {
             // Not sent: the words come back, before any typed meanwhile.
             files = sent + files
@@ -145,48 +154,84 @@ struct Composer<Controls: View>: View {
     }
 }
 
-/// Starts a session in the place picked: the first message makes and names it.
+/// Writes to the chief, or starts a session in the space picked: its first message makes and names it.
 struct NewSessionComposer: View {
+    /// Where what is written goes.
+    enum Goal: Hashable {
+        case chief
+        case new(Place?)
+    }
+
     @Environment(SessionsModel.self) private var model
-    @State var place: Place?
+    /// Picked by the person; until then the chief, where there is one and it is offered.
+    @State private var picked: Goal?
     /// Made for a message whose files didn't land yet.
     @State private var waiting: (target: SessionsModel.ModelTarget, id: String)?
+    private let place: Place?
     private let prompt: String?
-    private let asks: (String) -> String
+    private let asks: ((String) -> String)?
     let onStarted: (String) -> Void
 
-    private var target: SessionsModel.ModelTarget { .new(place: place?.id) }
-
-    /// `asks` makes the message sent of the words typed.
-    init(place: Place? = nil, prompt: String? = nil, asks: @escaping (String) -> String = { $0 }, onStarted: @escaping (String) -> Void) {
-        (self.prompt, self.asks) = (prompt, asks)
-        _place = State(initialValue: place)
+    /// `asks` makes the message sent of the words typed; such a message starts a session, never goes to the chief.
+    init(place: Place? = nil, prompt: String? = nil, asks: ((String) -> String)? = nil, onStarted: @escaping (String) -> Void) {
+        (self.place, self.prompt, self.asks) = (place, prompt, asks)
         self.onStarted = onStarted
     }
 
+    private var offersChief: Bool { model.chief != nil && asks == nil }
+    private var goal: Goal { picked ?? (offersChief && place == nil ? .chief : .new(place)) }
+    private var target: SessionsModel.ModelTarget {
+        switch goal {
+        case .chief: .session(model.home.chief ?? "")
+        case .new(let place): .new(place: place?.id)
+        }
+    }
+
+    private var words: String {
+        if let prompt { return prompt }
+        return switch goal {
+        case .chief: "Ask your chief"
+        case .new(let place): place.map { "Ask Pi in \($0.name)" } ?? "Ask Pi"
+        }
+    }
+
     var body: some View {
-        Composer(prompt: prompt ?? place.map { "Ask Pi in \($0.name)" } ?? "Ask Pi") { text, files, requestId in
-            let id = try await start(text.isEmpty ? "" : asks(text), files, requestId)
-            waiting = nil
-            model.started(in: place?.id)
+        Composer(prompt: words) { text, files, requestId, _ in
+            let id: String
+            switch goal {
+            case .chief:
+                guard let chief = model.home.chief else { return }
+                id = chief
+                try await model.client.send(text, files: files.upload(to: id, model.client), to: id, requestId: requestId)
+            case .new(let place):
+                id = try await start(text.isEmpty ? "" : asks?(text) ?? text, files, requestId, in: place)
+                waiting = nil
+                model.started(in: place?.id)
+            }
             await Notifier.askOnce()
             Task { await model.refresh() }
             onStarted(id)
         } controls: {
-            if !model.home.places.isEmpty {
+            if offersChief || !model.home.places.isEmpty {
                 Menu {
-                    Picker("Start in", selection: $place) {
-                        Text("No space").tag(Place?.none)
-                        ForEach(model.home.places) { Text($0.name).tag(Optional($0)) }
+                    Picker("Send to", selection: Binding { goal } set: { picked = $0 }) {
+                        if offersChief { Label("Chief", systemImage: "person.crop.square.filled.and.at.rectangle").tag(Goal.chief) }
+                        Label("New session", systemImage: "square.and.pencil").tag(Goal.new(nil))
+                        ForEach(model.home.places) { Text($0.name).tag(Goal.new($0)) }
                     }
                 } label: {
                     Group {
-                        if let place { Glyph(place.id, size: 22) } else { Image(systemName: "folder").font(.body.weight(.medium)) }
+                        switch goal {
+                        case .chief: RoamMark(size: 20)
+                        case .new(let place?): Glyph(place.id, size: 22)
+                        case .new(nil): Image(systemName: "folder").font(.body.weight(.medium))
+                        }
                     }
                     .frame(width: 44, height: 44)
                     .contentShape(.rect)
                 }
-                .accessibilityLabel("Start in \(place?.name ?? "no space")")
+                .accessibilityLabel("Send to")
+                .accessibilityValue(words)
             }
             ModelButton(target: target).id(target)
         }
@@ -194,7 +239,7 @@ struct NewSessionComposer: View {
 
     /// Files land in the session they are for, so with some it is made first and written to once they are there. When
     /// one doesn't land, trying again goes on in the session made.
-    private func start(_ text: String, _ files: [Attachment], _ requestId: String) async throws -> String {
+    private func start(_ text: String, _ files: [Attachment], _ requestId: String, in place: Place?) async throws -> String {
         let client = model.client
         if files.isEmpty {
             return try await client.start(in: place?.id, text: text, requestId: requestId, model: model.picked[target])

@@ -3,14 +3,17 @@
 A native iPhone app for your own [Pi Roam](https://pi.dev/roam). Your agents keep running on your Mac; you start,
 follow and steer them from your phone.
 
-<img src="docs/app.png" width="100%" alt="Four screens: Today with recent sessions and the message box, a session's answer, a goal with steps to check off, and all sessions by space">
+<img src="docs/app.png" width="100%" alt="Four screens: Home with a question to answer and a session at work, the spaces, a session with three agents, and a goal with steps to check off">
 
-- **Ask Pi** by typing or talking, from Today, a space, Siri or the Action button
+- **See what needs you** first: answer your agents' questions right on Home
+- **Run many at once:** what each session does now, its subagents, and one message, stop or move for several
+- **A chief**, if you want one: an agent that hands work to sessions across your spaces and checks what comes back
+- **Ask Pi** by typing or talking, from Home, a space, Siri or the Action button
 - **Follow answers live**, reply, or stop a run
 - **Send screenshots**, photos and files
 - **Pick the model** and how hard it thinks, per session
 - **Goals** that you and your agents check off together
-- Rename, pin, move and archive sessions; an inbox of what waits for you
+- Rename, pin, move and archive sessions
 
 Unofficial and early. It is not made by Earendil, and Pi Roam itself is an alpha.
 
@@ -109,22 +112,30 @@ To undo it all: `./connect.sh off`, remove the address and the plugin in Pi, and
 
 ## How it works
 
-<img src="docs/more.png" width="100%" alt="Four screens: a screenshot sent to a session, the session menu, the model picker, and the spaces">
+<img src="docs/more.png" width="100%" alt="Four screens: a session's agents, setting up a chief, a space, and several sessions selected">
 
 The root of the repository is the plugin, [`app/`](app) the SwiftUI app. The plugin serves JSON under
 `/x/khosla.ios/`; every request is signed in and acts as that person through the objects Pi's own pages use, so Pi's
 roles decide what it may see and do. Spaces are Pi's projects. A goal is a Pi document with checkboxes. Files travel over
 Pi's own upload and download.
 
+The chief is an ordinary session with instructions of its own (change them in its Settings) and the Editor role in the
+spaces you pick, so it can start, write to, move and archive sessions there. It is told to ask before it sends, buys,
+publishes or deletes anything; that is an instruction, not a lock. Archive the session to be rid of it. Several agents at
+once use more of your model budget.
+
 <details>
 <summary>Routes</summary>
 
 | Route | Does |
 | --- | --- |
-| `GET home` | spaces and sessions |
+| `GET home` | spaces and sessions, what the working ones do, open questions, the chief |
+| `POST questions/:id/answer` `{ text }`, `decline` | answers a question |
+| `POST chief` `{ spaces }` | makes the chief, or lets it into more spaces |
+| `GET sessions/:id/agents` | its subagents; `?agent=` on a session reads one |
 | `POST sessions` `{ place?, text?, name?, model?, requestId }` | starts a session |
 | `GET sessions/:id?items=&live=` | the transcript; with the versions seen, waits for a change |
-| `POST sessions/:id/messages` `{ text, files?, requestId }` | sends; a repeated `requestId` is taken once |
+| `POST sessions/:id/messages` `{ text, files?, agent?, after?, requestId }` | sends, into the run or after it; a repeated `requestId` is taken once |
 | `POST sessions/:id/files` `{ name }` | where to upload a file for the next message |
 | `POST sessions/:id/stop`, `read`, `name`, `pin`, `move`, `archive`, `restore`, `model` | changes a session |
 | `GET sessions/:id/models`, `GET models?place=` | the models offered |

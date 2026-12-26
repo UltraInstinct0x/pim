@@ -10,7 +10,7 @@ final class AttachmentUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["ROAM_LINK"] = link
         app.launch()
-        XCTAssertTrue(app.staticTexts["All sessions"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Spaces"].waitForExistence(timeout: 20))
         pickPicture(app)
         shot("a1-picked")
         let ask = app.textViews["Ask Pi"].exists ? app.textViews["Ask Pi"] : app.textFields["Ask Pi"]

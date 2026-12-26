@@ -34,6 +34,10 @@ final class AppModel {
     private(set) var client: PiClient?
 
     init() {
+        #if DEBUG
+        // The sign-in screen's test, which leaves the sign-in there is alone.
+        if ProcessInfo.processInfo.environment["ROAM_SIGNED_OUT"] != nil { return }
+        #endif
         client = AccountStore.load().map(PiClient.init)
     }
 
@@ -72,11 +76,11 @@ struct MainView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
     @State private var sessions: SessionsModel
-    @State private var tab = Tabs.today
-    /// Where a tapped notification leads, in Today's stack.
+    @State private var tab = Tabs.home
+    /// Where a tapped notification leads, in Home's stack.
     @State private var asked: Route?
 
-    enum Tabs { case today, spaces, goals, inbox }
+    enum Tabs { case home, goals, all }
 
     init(client: PiClient) {
         self.client = client
@@ -85,25 +89,22 @@ struct MainView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Today", systemImage: "sun.max", value: .today) {
+            Tab("Home", systemImage: "square.grid.2x2", value: .home) {
                 SessionStack(asked: $asked) { HomeView() }
             }
-            Tab("Spaces", systemImage: "square.grid.2x2", value: .spaces) {
-                SessionStack { SpacesView() }
-            }
+            .badge(sessions.needed)
             Tab("Goals", systemImage: "checklist", value: .goals) {
                 SessionStack { GoalsView() }
             }
-            Tab("Inbox", systemImage: "tray", value: .inbox) {
-                SessionStack { InboxView() }
+            Tab("All", systemImage: "list.bullet", value: .all) {
+                SessionStack { SessionsView() }
             }
-            .badge(sessions.inbox.count)
         }
         .tint(.primary)
         .sensoryFeedback(.selection, trigger: tab)
         .onAppear {
             NotificationTaps.shared.open = { route in
-                tab = .today
+                tab = .home
                 asked = route
             }
         }
@@ -124,9 +125,10 @@ struct MainView: View {
 
 /// Where a tab's stack leads.
 enum Route: Hashable {
-    case allSessions
     case archived
-    case space(Place)
+    /// A space; `nil`: what is in none.
+    case space(Place?)
+    case agent(Agent, session: String)
     case document(DocumentRow)
     case session(id: String, name: String)
 }
@@ -146,9 +148,9 @@ struct SessionStack<Root: View>: View {
         NavigationStack(path: $path) {
             root.navigationDestination(for: Route.self) { route in
                 switch route {
-                case .allSessions: SessionsView()
                 case .archived: ArchivedView()
-                case .space(let place): SpaceView(place: place).navigationTransition(.zoom(sourceID: place.id, in: zoom))
+                case .space(let place): SpaceView(place: place).navigationTransition(.zoom(sourceID: place?.id ?? "unsorted", in: zoom))
+                case .agent(let agent, let session): SessionView(id: session, name: agent.name, agent: agent.id)
                 case .document(let row): DocumentScreen(row: row)
                 case .session(let id, let name):
                     SessionView(id: id, name: name).id(id).navigationTransition(.zoom(sourceID: id, in: zoom))

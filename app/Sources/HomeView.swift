@@ -1,60 +1,197 @@
 import SwiftUI
 
+/// What needs the person, what works, and each space in one card: places, never a pile of chats.
 struct HomeView: View {
     @Environment(SessionsModel.self) private var model
     @Environment(\.open) private var open
     @State private var showsAccount = false
+    @State private var showsChief = false
+    @State private var makesSpace = false
+
+    private static let columns = [GridItem(spacing: 14), GridItem()]
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                HStack(spacing: 18) {
-                    RoamMark()
-                    Text(greeting).font(.largeTitle.weight(.medium))
+            VStack(alignment: .leading, spacing: 30) {
+                HStack(spacing: 16) {
+                    RoamMark(size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(greeting).font(.title.weight(.medium))
+                        if model.loaded { Text(summary).foregroundStyle(.secondary) }
+                    }
                 }
                 if let error = model.error { Notice(text: error) }
-                if model.home.sessions.isEmpty {
-                    if model.loaded {
-                        Text("No sessions yet. Ask Pi something to start one.").foregroundStyle(.secondary)
-                    } else if model.error == nil {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 200)
-                    }
-                } else {
-                    LazyVGrid(columns: [GridItem(spacing: 14), GridItem()], spacing: 14) {
-                        ForEach(cards) { SessionCard(session: $0) }
-                    }
-                    if !steps.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Next up").font(.title3.weight(.medium))
-                            ForEach(steps, id: \.goal.id) { NextStep(document: $0.goal, step: $0.step).padding(.leading, -11) }
-                        }
-                    }
-                    NavigationLink(value: Route.allSessions) { MoreLine(title: "All sessions") }.buttonStyle(.plain)
+                if !model.loaded, model.error == nil {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 200)
                 }
+                needsYou
+                working
+                newAnswers
+                if model.loaded { spaces }
+                nextUp
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
+            .animation(.snappy, value: model.home)
         }
         .refreshable { await model.refresh() }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            NewSessionComposer { open(.session(id: $0, name: "New session")) }
+            NewSessionComposer { open(.session(id: $0, name: $0 == model.home.chief ? "Chief" : "New session")) }
         }
         .toolbar {
             Button("Account", systemImage: "person.crop.circle") { showsAccount = true }
         }
         .sheet(isPresented: $showsAccount) { AccountView() }
+        .sheet(isPresented: $showsChief) { ChiefSheet() }
+        .makingSpace($makesSpace)
     }
 
-    /// The pinned sessions, then the newest others.
-    private var cards: [SessionRow] {
-        let pinned = model.home.sessions.filter(\.isPinned)
-        return pinned + model.home.sessions.filter { !$0.isPinned }.prefix(max(0, 4 - pinned.count))
+    @ViewBuilder
+    private var needsYou: some View {
+        let failed = model.home.sessions.filter { $0.state == .failed }
+        if model.needed > 0 {
+            VStack(alignment: .leading, spacing: 12) {
+                heading("Needs you")
+                ForEach(model.questions) { QuestionCard(question: $0) }
+                ForEach(failed) { SessionLine(session: $0) }
+            }
+        }
     }
 
-    /// The next step of the goals worked on last.
-    private var steps: [(goal: DocumentRow, step: OpenStep)] {
-        model.goals.prefix(4).compactMap { goal in goal.next.map { (goal, $0) } }
+    @ViewBuilder
+    private var working: some View {
+        let sessions = model.home.sessions.filter { $0.state == .working }
+        if !sessions.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    heading("Working")
+                    Spacer()
+                    if sessions.count > 1 {
+                        Button("Stop all") {
+                            Task { await model.change { client in for session in sessions { try await client.stop(session.id) } } }
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 44)
+                    }
+                }
+                ForEach(sessions) { WorkingLine(session: $0) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var newAnswers: some View {
+        let new = model.home.sessions.filter { $0.group == .new }
+        if !new.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    heading("New answers")
+                    Spacer()
+                    Button("Mark all read") {
+                        let now = Date.now.timeIntervalSince1970 * 1000
+                        Task { await model.change { client in for session in new { try await client.markRead(session.id, at: now) } } }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 44)
+                }
+                ForEach(new.prefix(5)) { SessionLine(session: $0) }
+            }
+        }
+    }
+
+    private var spaces: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                heading("Spaces")
+                Spacer()
+                Button("New space", systemImage: "plus") { makesSpace = true }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44, alignment: .trailing)
+            }
+            chief
+            if model.home.places.isEmpty { FirstSpaces() }
+            LazyVGrid(columns: Self.columns, spacing: 14) {
+                ForEach(places) { SpaceCard(place: $0) }
+                if !model.sessions(in: nil).isEmpty { SpaceCard(place: nil) }
+            }
+        }
+    }
+
+    /// The spaces, those with something going on first, then the last used.
+    private var places: [Place] {
+        let rank = { (place: Place) -> (Int, Double) in
+            let sessions = model.sessions(in: place)
+            let group = sessions.map { SessionRow.Group.allCases.firstIndex(of: $0.group)! }.min() ?? 4
+            return (group, -(sessions.map(\.touchedAt).max() ?? 0))
+        }
+        return model.home.places.sorted { rank($0) < rank($1) }
+    }
+
+    @ViewBuilder
+    private var chief: some View {
+        if let chief = model.chief {
+            Button { open(.session(id: chief.id, name: chief.name)) } label: {
+                HStack(spacing: 14) {
+                    RoamMark(size: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(chief.name).font(.body.weight(.semibold))
+                        Text(chief.state == .working ? chief.work?.words ?? "Working" : "Hands out work and keeps track")
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    StateMark(session: chief)
+                }
+                .card()
+            }
+            .buttonStyle(.plain)
+            .zoomSource(chief.id, zoom)
+            .contextMenu {
+                Button("Where it may work", systemImage: "square.grid.2x2") { showsChief = true }
+            }
+        } else if !model.home.places.isEmpty {
+            Button { showsChief = true } label: {
+                HStack(spacing: 14) {
+                    RoamMark(size: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Set up a chief").font(.body.weight(.semibold))
+                        Text("One agent that runs the others for you").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .card()
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @Environment(\.zoom) private var zoom
+
+    @ViewBuilder
+    private var nextUp: some View {
+        let steps = model.goals.prefix(3).compactMap { goal in goal.next.map { (goal: goal, step: $0) } }
+        if !steps.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                heading("Next steps")
+                ForEach(steps, id: \.goal.id) { NextStep(document: $0.goal, step: $0.step).padding(.leading, -11) }
+            }
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    /// The whole state in a line.
+    private var summary: String {
+        let working = model.home.sessions.count { $0.state == .working }
+        let parts = [model.needed > 0 ? "\(model.needed) \(model.needed == 1 ? "needs" : "need") you" : nil, working > 0 ? "\(working) working" : nil]
+        let said = parts.compactMap(\.self)
+        return said.isEmpty ? "Nothing needs you" : said.joined(separator: ", ")
     }
 
     private var greeting: String {
@@ -66,45 +203,14 @@ struct HomeView: View {
     }
 }
 
-struct SessionCard: View {
-    let session: SessionRow
-    @Environment(\.zoom) private var zoom
-
-    var body: some View {
-        NavigationLink(value: Route.session(id: session.id, name: session.name)) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .top) {
-                    Glyph(session.place?.id ?? session.id, size: 44)
-                    Spacer()
-                    StateMark(session: session)
-                }
-                Spacer(minLength: 22)
-                Text(session.place?.name ?? session.name).font(.title3.weight(.semibold)).lineLimit(1)
-                HStack(spacing: 4) {
-                    if session.place != nil {
-                        Text(session.name).lineLimit(1)
-                        Text("·")
-                    }
-                    Text(session.touched.ago).layoutPriority(1)
-                }
-                .foregroundStyle(.secondary)
-            }
-            .card()
-        }
-        .buttonStyle(.plain)
-        .zoomSource(session.id, zoom)
-        .sessionMenu(session)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// Says only what differs from a session at rest and read.
 struct StateMark: View {
     let session: SessionRow
+    var pins = true
 
     var body: some View {
         HStack(spacing: 6) {
-            if session.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
+            if pins, session.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
             state
         }
     }
