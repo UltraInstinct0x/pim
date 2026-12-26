@@ -37,20 +37,23 @@ struct Glyph: View {
     }
 }
 
-/// Strollhand's mark: a winding path, and a dot on its way. Drawn as the app's icon is.
+/// Pim's mark: a little remote control. Drawn as the app's icon is (`pictures/compose.swift` draws it too).
 struct AppMark: View {
     var size: CGFloat = 52
 
     var body: some View {
         Canvas { context, canvas in
             let u = canvas.width / 100
+            func circle(_ x: Double, _ y: Double, _ radius: Double) -> Path {
+                Path(ellipseIn: CGRect(x: (x - radius) * u, y: (y - radius) * u, width: 2 * radius * u, height: 2 * radius * u))
+            }
             context.fill(Path(roundedRect: CGRect(origin: .zero, size: canvas), cornerRadius: 23 * u, style: .continuous), with: .color(Pixel.action))
-            var way = Path()
-            way.move(to: CGPoint(x: 30 * u, y: 76 * u))
-            way.addCurve(to: CGPoint(x: 50 * u, y: 50 * u), control1: CGPoint(x: 82 * u, y: 76 * u), control2: CGPoint(x: 78 * u, y: 50 * u))
-            way.addCurve(to: CGPoint(x: 58 * u, y: 25 * u), control1: CGPoint(x: 22 * u, y: 50 * u), control2: CGPoint(x: 24 * u, y: 25 * u))
-            context.stroke(way, with: .color(.white), style: StrokeStyle(lineWidth: 11 * u, lineCap: .round))
-            context.fill(Path(ellipseIn: CGRect(x: 66 * u, y: 16.5 * u, width: 17 * u, height: 17 * u)), with: .color(Pixel.ember))
+            context.translateBy(x: canvas.width / 2, y: canvas.height / 2)
+            context.rotate(by: .degrees(18))
+            context.translateBy(x: -canvas.width / 2, y: -canvas.height / 2)
+            context.fill(Path(roundedRect: CGRect(x: 32 * u, y: 15 * u, width: 36 * u, height: 70 * u), cornerRadius: 15 * u, style: .continuous), with: .color(.white))
+            context.fill(circle(50, 34, 9), with: .color(Pixel.ember))
+            for (x, y) in [(43.0, 56.0), (57, 56), (43, 70), (57, 70)] { context.fill(circle(x, y, 4), with: .color(Pixel.action)) }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

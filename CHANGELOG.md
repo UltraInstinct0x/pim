@@ -1,8 +1,8 @@
 # Changelog
 
-## [0.7.0]
+## [0.7.1]
 
-- The app is called Strollhand and has an icon of its own: it is an unofficial app for Pi Roam, and no longer looks like
+- The app is called Pim and has an icon of its own: it is an unofficial app for Pi Roam, and no longer looks like
   Pi Roam itself. It was `pi-roam-ios` before.
 
 ## [0.6.0]

@@ -39,7 +39,7 @@ for teams in (prefs.get("IDEProvisioningTeams") or prefs.get("IDEProvisioningTea
 	[ -n "$team" ] || stop "No such team."
 fi
 # An app's id is one team's alone, so yours is its own.
-[ -n "$bundle" ] || bundle="dev.strollhand.$(tr '[:upper:]' '[:lower:]' <<<"$team")"
+[ -n "$bundle" ] || bundle="dev.pim-for-pi-roam.$(tr '[:upper:]' '[:lower:]' <<<"$team")"
 
 if [ -z "$device" ]; then
 	list="$(mktemp)"
@@ -76,4 +76,4 @@ xcodebuild -project Roam.xcodeproj -scheme Roam -configuration Release -destinat
 echo "Installing…"
 xcrun devicectl device install app --device "$device" "$build/Build/Products/Release-iphoneos/Roam.app" >/dev/null ||
 	stop "The app was built but not installed: unlock the iPhone, turn on Developer Mode (Settings, Privacy & Security), then run this again."
-echo "Done: Strollhand is on your iPhone."
+echo "Done: Pim is on your iPhone."

@@ -16,7 +16,7 @@ final class Dictation {
     /// Listens until `stop`; `heard` gets the words so far, whole each time.
     func start(heard: @escaping (String) -> Void) async throws {
         guard await Self.mayListen() else {
-            throw PiError.refused("Allow the microphone and speech recognition for Strollhand in Settings.")
+            throw PiError.refused("Allow the microphone and speech recognition for Pim in Settings.")
         }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
             throw PiError.refused("Speech recognition isn’t available right now.")

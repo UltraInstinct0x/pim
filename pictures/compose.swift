@@ -44,23 +44,31 @@ func draw(_ picture: NSImage, x: Double, y: Double) {
     rounded(NSRect(origin: NSPoint(x: x + (across - island.width) / 2, y: top), size: island), island.height / 2).fill()
 }
 
-/// The app's mark, as `AppMark` draws it.
-func mark(x: Double, top: Double, size: Double) {
+/// The app's mark, as `AppMark` draws it; `tile` its ground, `round` false for the whole square of an icon.
+func mark(x: Double, top: Double, size: Double, tile: NSColor = color(42, 101, 129), round: Bool = true) {
     let u = size / 100
-    func at(_ px: Double, _ py: Double) -> NSPoint { NSPoint(x: x + px * u, y: top - py * u) }
-    color(42, 101, 129).setFill()
-    rounded(NSRect(x: x, y: top - size, width: size, height: size), 23 * u).fill()
-    let way = NSBezierPath()
-    way.move(to: at(30, 76))
-    way.curve(to: at(50, 50), controlPoint1: at(82, 76), controlPoint2: at(78, 50))
-    way.curve(to: at(58, 25), controlPoint1: at(22, 50), controlPoint2: at(24, 25))
-    way.lineWidth = 11 * u
-    way.lineCapStyle = .round
-    NSColor.white.setStroke()
-    way.stroke()
+    context.saveGraphicsState()
+    tile.setFill()
+    rounded(NSRect(x: x, y: top - size, width: size, height: size), round ? 23 * u : 0).fill()
+    let turn = NSAffineTransform()
+    turn.translateX(by: x + size / 2, yBy: top - size / 2)
+    turn.rotate(byDegrees: -18)
+    turn.concat()
+    // From here the middle is the origin, up is up.
+    NSColor.white.setFill()
+    rounded(NSRect(x: -18 * u, y: -35 * u, width: 36 * u, height: 70 * u), 15 * u).fill()
+    func circle(_ px: Double, _ py: Double, _ radius: Double) {
+        NSBezierPath(ovalIn: NSRect(x: (px - 50 - radius) * u, y: (50 - py - radius) * u, width: 2 * radius * u, height: 2 * radius * u)).fill()
+    }
     color(255, 138, 61).setFill()
-    NSBezierPath(ovalIn: NSRect(x: x + 66 * u, y: top - 33.5 * u, width: 17 * u, height: 17 * u)).fill()
+    circle(50, 34, 9)
+    tile.setFill()
+    for (px, py) in [(43.0, 56.0), (57, 56), (43, 70), (57, 70)] { circle(px, py, 4) }
+    context.restoreGraphicsState()
 }
+
+/// Without pictures it is the app's icon.
+if pictures.isEmpty { mark(x: 0, top: height, size: width, tile: isDark ? color(16, 34, 44) : color(42, 101, 129), round: false) }
 
 var left = 0.0
 if hasTitle {
@@ -75,14 +83,14 @@ if hasTitle {
         text.draw(with: NSRect(x: x, y: height * (1 - top) - box.height, width: width * 0.4, height: box.height), options: .usesLineFragmentOrigin)
     }
     mark(x: x, top: height * 0.86, size: height * 0.13)
-    write("Strollhand", 0.04, .semibold, soft, top: 0.32)
+    write("Pim", 0.05, .semibold, soft, top: 0.305)
     write("Use Pi Roam\nfrom your iPhone", 0.078, .semibold, ink, top: 0.375)
     write("An iPhone app and a small Pi plugin.\nYour agents keep running on your Mac.", 0.032, .regular, soft, top: 0.60)
     write("Unofficial. Pi Roam is made by Earendil.", 0.025, .medium, soft, top: 0.76)
     left = width * 0.42
 }
 let count = Double(pictures.count)
-let gap = (width - left - count * across - (hasTitle ? width * 0.045 : 0)) / (hasTitle ? count : count + 1)
+let gap = pictures.isEmpty ? 0 : (width - left - count * across - (hasTitle ? width * 0.045 : 0)) / (hasTitle ? count : count + 1)
 for (index, picture) in pictures.enumerated() {
     draw(picture, x: left + gap * (Double(index) + (hasTitle ? 0.5 : 1)) + Double(index) * across, y: (height - phone) / 2)
 }
