@@ -170,9 +170,12 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
 Not there yet: push notifications, widgets, a share sheet, and scrolling back past the newest messages. Issues and pull
 requests are welcome.
 
-## Thanks
+## Credits
 
-To [Earendil](https://earendil.com) for Pi Roam, and to [Ali Madad](https://x.com/amadad/status/2136579239147082049),
-whose unofficial iOS app this one is inspired by.
+Vibe-slopped by [@geetkhosla](https://x.com/geetkhosla).
 
-[MIT licensed](LICENSE). The Pi mark and name belong to Earendil.
+All credit for [Pi Roam](https://pi.dev/roam), its name and its logo goes to [Earendil](https://earendil.com):
+[@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team. Inspired by
+[@amadad](https://x.com/amadad/status/2136579239147082049)'s iOS app.
+
+[MIT licensed](LICENSE).
