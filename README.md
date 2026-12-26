@@ -1,11 +1,17 @@
-# Pi Roam on your iPhone
+# Unofficial iPhone app for Pi Roam
 
-A native iPhone app for your own [Pi Roam](https://pi.dev/roam). Your agents keep running on your Mac; you start,
+> [!IMPORTANT]
+> **This is an unofficial community project.** It is not made, endorsed or supported by Earendil.
+> [Pi Roam](https://pi.dev/roam) is made by [Earendil](https://earendil.com), and the Pi and Pi Roam names and logo are
+> theirs. This app runs on their work and does nothing without it. Please report problems with this app
+> [here](https://github.com/gvkhosla/pi-roam-ios/issues), not to them.
+
+A native iPhone app for your own Pi Roam. Your agents keep running on your Mac; you start,
 follow and steer them from your phone.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
-  <img src="docs/hero-light.png" width="100%" alt="Pi Roam on your iPhone: Home with a question to answer and a session at work, and the spaces with their state">
+  <img src="docs/hero-light.png" width="100%" alt="The app, marked as unofficial: Home with a question to answer and a session at work, and the spaces with their state">
 </picture>
 
 - **See what needs you** first: answer your agents' questions right on Home
@@ -172,10 +178,14 @@ requests are welcome.
 
 ## Credits
 
-Vibe-slopped by [@geetkhosla](https://x.com/geetkhosla).
+**What is theirs:** [Pi Roam](https://pi.dev/roam), and the Pi and Pi Roam names and logo, belong to
+[Earendil](https://earendil.com). The app connects to Pi Roam, uses its plugin API, and shows its name, logo and colours.
+Credit to [@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team, who built
+what makes this possible.
 
-Credit to [Pi Roam](https://pi.dev/roam) by [Earendil](https://earendil.com), for the name and logo too:
-[@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team. Inspired by
+**What is ours:** the app and plugin code in this repository, vibe-slopped by
+[@geetkhosla](https://x.com/geetkhosla) and inspired by
 [@amadad](https://x.com/amadad/status/2136579239147082049)'s iOS app.
 
-[MIT licensed](LICENSE).
+The [MIT licence](LICENSE) here covers that code only. It gives no rights to Earendil's names or logo; see
+[their brand guidelines](https://elanor.earendil.com/brand).
