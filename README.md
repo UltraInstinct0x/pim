@@ -29,10 +29,6 @@ follow and steer them from your phone.
   <img src="docs/more-light.png" width="100%" alt="The chief's overview, a session's three agents, a goal with steps to check off, and two sessions selected">
 </picture>
 
-*The app is real; the projects are invented and the agents' answers scripted.*
-
-Unofficial and early. It is not made by Earendil, and Pi Roam itself is an alpha.
-
 ## Set it up
 
 **You need**
