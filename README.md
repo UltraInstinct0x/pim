@@ -174,7 +174,7 @@ requests are welcome.
 
 Vibe-slopped by [@geetkhosla](https://x.com/geetkhosla).
 
-All credit for [Pi Roam](https://pi.dev/roam), its name and its logo goes to [Earendil](https://earendil.com):
+Credit to [Pi Roam](https://pi.dev/roam) by [Earendil](https://earendil.com), for the name and logo too:
 [@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team. Inspired by
 [@amadad](https://x.com/amadad/status/2136579239147082049)'s iOS app.
 
