@@ -37,24 +37,19 @@ struct Glyph: View {
     }
 }
 
-/// Pim's mark: a little remote control. Drawn as the app's icon is (`pictures/compose.swift` draws it too).
+/// Pim's mark: an m of blocks, kin to Pi's logo by its make, with a letter and colours of its own.
 struct AppMark: View {
     var size: CGFloat = 52
 
     var body: some View {
-        Canvas { context, canvas in
-            let u = canvas.width / 100
-            func circle(_ x: Double, _ y: Double, _ radius: Double) -> Path {
-                Path(ellipseIn: CGRect(x: (x - radius) * u, y: (y - radius) * u, width: 2 * radius * u, height: 2 * radius * u))
-            }
-            context.fill(Path(roundedRect: CGRect(origin: .zero, size: canvas), cornerRadius: 23 * u, style: .continuous), with: .color(Pixel.action))
-            context.translateBy(x: canvas.width / 2, y: canvas.height / 2)
-            context.rotate(by: .degrees(18))
-            context.translateBy(x: -canvas.width / 2, y: -canvas.height / 2)
-            context.fill(Path(roundedRect: CGRect(x: 32 * u, y: 15 * u, width: 36 * u, height: 70 * u), cornerRadius: 15 * u, style: .continuous), with: .color(.white))
-            context.fill(circle(50, 34, 9), with: .color(Pixel.ember))
-            for (x, y) in [(43.0, 56.0), (57, 56), (43, 70), (57, 70)] { context.fill(circle(x, y, 4), with: .color(Pixel.action)) }
-        }
+        let (g, p, o) = (Pixel.green, Pixel.violet, Pixel.ember)
+        PixelGrid(cells: [
+            g, g, nil, p, nil,
+            g, nil, g, nil, p,
+            g, nil, g, nil, p,
+            g, nil, g, nil, o,
+        ], columns: 5, gap: 0)
+        .frame(width: size, height: size * 0.8)
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
@@ -67,6 +62,8 @@ enum Pixel {
     static let yellow = Color(red: 234 / 255, green: 182 / 255, blue: 93 / 255)
     /// What is ready to press or new: as Pi's page colours its send button.
     static let action = Color(red: 42 / 255, green: 101 / 255, blue: 129 / 255)
+    static let green = Color(red: 72 / 255, green: 163 / 255, blue: 132 / 255)
+    static let violet = Color(red: 134 / 255, green: 104 / 255, blue: 184 / 255)
     static let ember = Color(red: 255 / 255, green: 138 / 255, blue: 61 / 255)
     static let palette = [coral, teal, blue, yellow]
 }

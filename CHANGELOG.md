@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.2]
+
+- A mark of its own that is kin to Pi's: an m made of blocks.
+
 ## [0.7.1]
 
 - The app is called Pim and has an icon of its own: it is an unofficial app for Pi Roam, and no longer looks like

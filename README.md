@@ -186,7 +186,8 @@ requests are welcome.
 ## Credits
 
 **What is theirs:** [Pi Roam](https://pi.dev/roam), and the Pi and Pi Roam names and logos, belong to
-[Earendil](https://earendil.com). Pim connects to Pi Roam and is built on its plugin API. Credit to
+[Earendil](https://earendil.com). Pim connects to Pi Roam and is built on its plugin API; its own logo is a
+nod to theirs. Credit to
 [@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team, who built what makes
 this possible.
 

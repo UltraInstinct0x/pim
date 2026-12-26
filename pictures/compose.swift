@@ -44,31 +44,27 @@ func draw(_ picture: NSImage, x: Double, y: Double) {
     rounded(NSRect(origin: NSPoint(x: x + (across - island.width) / 2, y: top), size: island), island.height / 2).fill()
 }
 
-/// The app's mark, as `AppMark` draws it; `tile` its ground, `round` false for the whole square of an icon.
-func mark(x: Double, top: Double, size: Double, tile: NSColor = color(42, 101, 129), round: Bool = true) {
-    let u = size / 100
+/// The app's mark, as `AppMark` draws it: five blocks wide, four high.
+func mark(x: Double, top: Double, size: Double) {
+    let cell = (size / 5).rounded()
+    let (green, violet, ember) = (color(72, 163, 132), color(134, 104, 184), color(255, 138, 61))
     context.saveGraphicsState()
-    tile.setFill()
-    rounded(NSRect(x: x, y: top - size, width: size, height: size), round ? 23 * u : 0).fill()
-    let turn = NSAffineTransform()
-    turn.translateX(by: x + size / 2, yBy: top - size / 2)
-    turn.rotate(byDegrees: -18)
-    turn.concat()
-    // From here the middle is the origin, up is up.
-    NSColor.white.setFill()
-    rounded(NSRect(x: -18 * u, y: -35 * u, width: 36 * u, height: 70 * u), 15 * u).fill()
-    func circle(_ px: Double, _ py: Double, _ radius: Double) {
-        NSBezierPath(ovalIn: NSRect(x: (px - 50 - radius) * u, y: (50 - py - radius) * u, width: 2 * radius * u, height: 2 * radius * u)).fill()
+    context.shouldAntialias = false
+    let blocks = [(0.0, 0.0, 2.0, 1.0, green), (0, 1, 1, 3, green), (2, 1, 1, 3, green), (3, 0, 1, 1, violet), (4, 1, 1, 2, violet), (4, 3, 1, 1, ember)]
+    for (column, row, across, down, fill) in blocks {
+        fill.setFill()
+        NSRect(x: (x + column * cell).rounded(), y: (top - (row + down) * cell).rounded(), width: across * cell, height: down * cell).fill()
     }
-    color(255, 138, 61).setFill()
-    circle(50, 34, 9)
-    tile.setFill()
-    for (px, py) in [(43.0, 56.0), (57, 56), (43, 70), (57, 70)] { circle(px, py, 4) }
     context.restoreGraphicsState()
 }
 
 /// Without pictures it is the app's icon.
-if pictures.isEmpty { mark(x: 0, top: height, size: width, tile: isDark ? color(16, 34, 44) : color(42, 101, 129), round: false) }
+if pictures.isEmpty {
+    (isDark ? color(21, 20, 19) : .white).setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+    let size = width * 0.56
+    mark(x: (width - size) / 2, top: (height + size * 0.8) / 2, size: size)
+}
 
 var left = 0.0
 if hasTitle {
