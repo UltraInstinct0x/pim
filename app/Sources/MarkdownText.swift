@@ -17,7 +17,7 @@ struct MarkdownText: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .text(let text): Text(inline(text)).lineSpacing(3)
-                case .heading(let level, let text): Text(inline(text)).font(level == 1 ? .title2.bold() : .headline).padding(.top, 4)
+                case .heading(let level, let text): Text(inline(text)).font(level == 1 ? .pi(.title2).bold() : .pi(.headline).weight(.semibold)).padding(.top, 4)
                 case .item(let marker, let depth, let text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(marker).foregroundStyle(.secondary).monospacedDigit()
@@ -44,7 +44,7 @@ struct MarkdownText: View {
                                 if index < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
                             }
                         }
-                        .font(.subheadline)
+                        .font(.pi(.subheadline))
                     }
                     .scrollIndicators(.hidden)
                 case .quote(let text): Text(inline(text)).italic().foregroundStyle(.secondary).padding(.leading, 14)

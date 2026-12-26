@@ -12,9 +12,9 @@ struct ModelButton: View {
         Button { picks = true } label: {
             HStack(spacing: 4) {
                 Text(list?.chosen?.name ?? (list == nil ? "Model" : "Choose a model")).lineLimit(1)
-                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                Image(systemName: "chevron.down").font(.pi(.caption2).weight(.semibold))
             }
-            .font(.subheadline)
+            .font(.pi(.subheadline))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .frame(minHeight: 44)

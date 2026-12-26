@@ -13,7 +13,7 @@ struct SignInView: View {
             VStack(alignment: .leading, spacing: 24) {
                 AppMark(size: 64).padding(.top, 72)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Use Pi Roam from your iPhone").font(.largeTitle.weight(.medium))
+                    Text("Use Pi Roam from your iPhone").font(.pi(.largeTitle).weight(.medium))
                     Text("Pim, an unofficial app").foregroundStyle(.secondary)
                 }
                 Text("To sign in, open Pi Roam on your computer, go to **Your settings**, then **Sign-ins and security**, and choose **Sign in another device**. Scan the code it shows, or paste its link.")
@@ -75,10 +75,13 @@ struct AccountView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var asks = false
+    /// A session was started from here.
+    let onStarted: (String) -> Void
 
     var body: some View {
         NavigationStack {
             Form {
+                NavigationLink("Machines", value: 0)
                 LabeledContent("Pi", value: model.client?.account.origin.host() ?? "")
                 Button("Sign out", role: .destructive) { asks = true }
                     .confirmationDialog("Sign out of this Pi?", isPresented: $asks, titleVisibility: .visible) {
@@ -88,11 +91,17 @@ struct AccountView: View {
                     Text("Pim is an unofficial app for Pi Roam, which is made by Earendil. It isn’t made or endorsed by them.")
                 }
             }
+            .navigationDestination(for: Int.self) { _ in
+                MachinesView { id in
+                    dismiss()
+                    onStarted(id)
+                }
+            }
             .navigationTitle("Account")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 

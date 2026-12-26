@@ -38,6 +38,15 @@ final class SessionsModel {
         case new(place: String?)
     }
 
+    private(set) var machines: [Machine] = []
+    /// The kinds of machine the person may add to this Pi.
+    private(set) var machineKinds: [String] = []
+
+    func loadMachines() async throws {
+        let found = try await client.machines()
+        (machines, machineKinds) = (found.machines, found.adds)
+    }
+
     /// The models read so far, each with the one in use.
     private(set) var models: [ModelTarget: SessionModelList] = [:]
     /// Picked for a session not started yet; without one it starts on its space's default.

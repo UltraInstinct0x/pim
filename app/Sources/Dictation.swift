@@ -131,7 +131,7 @@ struct DictationMeter: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 28)
-            Text(dictation.since, style: .timer).monospacedDigit().font(.footnote).foregroundStyle(.secondary)
+            Text(dictation.since, style: .timer).monospacedDigit().font(.pi(.footnote)).foregroundStyle(.secondary)
         }
         .accessibilityElement()
         .accessibilityLabel("Listening")

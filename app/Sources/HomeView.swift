@@ -16,7 +16,7 @@ struct HomeView: View {
                 HStack(spacing: 16) {
                     AppMark(size: 44)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(greeting).font(.title.weight(.medium))
+                        Text(greeting).font(.pi(.title).weight(.medium))
                         if model.loaded { Text(summary).foregroundStyle(.secondary) }
                     }
                 }
@@ -34,6 +34,7 @@ struct HomeView: View {
             .padding(.bottom, 24)
             .animation(.snappy, value: model.home)
         }
+        .onCanvas()
         .refreshable { await model.refresh() }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
@@ -42,7 +43,7 @@ struct HomeView: View {
         .toolbar {
             Button("Account", systemImage: "person.crop.circle") { showsAccount = true }
         }
-        .sheet(isPresented: $showsAccount) { AccountView() }
+        .sheet(isPresented: $showsAccount) { AccountView { open(.session(id: $0, name: "New machine")) } }
         .sheet(isPresented: $showsChief) { ChiefSheet() }
         .makingSpace($makesSpace)
     }
@@ -71,7 +72,7 @@ struct HomeView: View {
                         Button("Stop all") {
                             Task { await model.change { client in for session in sessions { try await client.stop(session.id) } } }
                         }
-                        .font(.subheadline)
+                        .font(.pi(.subheadline))
                         .foregroundStyle(.secondary)
                         .frame(minHeight: 44)
                     }
@@ -93,7 +94,7 @@ struct HomeView: View {
                         let now = Date.now.timeIntervalSince1970 * 1000
                         Task { await model.change { client in for session in new { try await client.markRead(session.id, at: now) } } }
                     }
-                    .font(.subheadline)
+                    .font(.pi(.subheadline))
                     .foregroundStyle(.secondary)
                     .frame(minHeight: 44)
                 }
@@ -138,9 +139,9 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     AppMark(size: 28)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(chief.name).font(.body.weight(.semibold))
+                        Text(chief.name).font(.pi(.body).weight(.semibold))
                         Text(chief.state == .working ? chief.work?.words ?? "Working" : "Hands out work and keeps track")
-                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.pi(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     StateMark(session: chief)
@@ -157,8 +158,8 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     AppMark(size: 28)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Set up a chief").font(.body.weight(.semibold))
-                        Text("One agent that runs the others for you").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Set up a chief").font(.pi(.body).weight(.semibold))
+                        Text("One agent that runs the others for you").font(.pi(.subheadline)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
@@ -183,7 +184,7 @@ struct HomeView: View {
     }
 
     private func heading(_ title: String) -> some View {
-        Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        Text(title).font(.pi(.title3).weight(.semibold)).accessibilityAddTraits(.isHeader)
     }
 
     /// The whole state in a line.
@@ -210,7 +211,7 @@ struct StateMark: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if pins, session.isPinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
+            if pins, session.isPinned { Image(systemName: "pin.fill").font(.pi(.caption)).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
             state
         }
     }
@@ -232,7 +233,7 @@ struct Notice: View {
 
     var body: some View {
         Label(text, systemImage: "exclamationmark.triangle")
-            .font(.callout)
+            .font(.pi(.callout))
             .foregroundStyle(.red)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

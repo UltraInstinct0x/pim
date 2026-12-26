@@ -5,6 +5,8 @@ struct SessionActions: View {
     let session: SessionRow
     let onRename: () -> Void
     let onModel: () -> Void
+    let onPage: () -> Void
+    let onPlace: () -> Void
     @Environment(SessionsModel.self) private var model
 
     var body: some View {
@@ -20,6 +22,8 @@ struct SessionActions: View {
             }
         }
         Button("Model", systemImage: "cpu", action: onModel)
+        Button("Works on", systemImage: "desktopcomputer", action: onPlace)
+        if PiPage.works { Button("Open in Pi Roam", systemImage: "macwindow", action: onPage) }
         // Archived sessions can be restored (All sessions, Archived), so this asks nothing.
         Button("Archive", systemImage: "archivebox") { Task { await model.change { try await $0.archive(session.id) } } }
     }
@@ -45,12 +49,16 @@ struct SessionToolbarMenu: View {
     let session: SessionRow
     @State private var renames = false
     @State private var picksModel = false
+    @State private var showsPage = false
+    @State private var moves = false
 
     var body: some View {
         Menu("Session", systemImage: "ellipsis") {
-            SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true })
+            SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { showsPage = true }, onPlace: { moves = true })
         }
         .sessionSheets(session, renames: $renames, picksModel: $picksModel)
+            .fullScreenCover(isPresented: $showsPage) { PiPage.session(session.id) }
+            .sheet(isPresented: $moves) { LocationSheet(session: session) }
     }
 }
 
@@ -58,11 +66,15 @@ private struct SessionMenu: ViewModifier {
     let session: SessionRow
     @State private var renames = false
     @State private var picksModel = false
+    @State private var showsPage = false
+    @State private var moves = false
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }) }
+            .contextMenu { SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { showsPage = true }, onPlace: { moves = true }) }
             .sessionSheets(session, renames: $renames, picksModel: $picksModel)
+            .fullScreenCover(isPresented: $showsPage) { PiPage.session(session.id) }
+            .sheet(isPresented: $moves) { LocationSheet(session: session) }
     }
 }
 
@@ -135,6 +147,7 @@ struct ArchivedView: View {
             if sessions?.isEmpty == true { ContentUnavailableView("Nothing archived", systemImage: "archivebox") }
             if sessions == nil, error == nil { ProgressView() }
         }
+        .onCanvas()
         .navigationTitle("Archived")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }

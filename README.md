@@ -23,7 +23,9 @@ Your agents, chats and files stay on your Mac. The app does nothing without Pi R
 - **Run many at once:** what each session does now, its subagents, and one message, stop or move for several
 - **A chief**, if you want one: an agent that hands work to sessions across your spaces and checks what comes back
 - **Ask Pi** by typing or talking, from Home, a space, Siri or the Action button
-- **Follow answers live**, reply, or stop a run
+- **Follow the work live**: every command, file and edit, with its output or changed lines on a tap
+- **Use other machines**: add a server over SSH, have Pi set up a new one, and pick where a session works
+- **Open in Pi Roam**: the full page inside the app, for what has no screen here yet (iOS 26.2 or later)
 - **Send screenshots**, photos and files
 - **Pick the model** and how hard it thinks, per session
 - **Goals** that you and your agents check off together
@@ -109,6 +111,17 @@ Paste this into a Pi Roam session on your Mac:
 - **Alerts may come late.** Without a push server, iOS decides when the app may look for answers.
 - **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
 
+## Other machines
+
+Agents can work on a server instead of your Mac. Your Mac still runs Pi and directs them, so it has to stay awake.
+
+- **Add a server you have:** tap your account on Home, **Machines**, **Server over SSH**. Compare the fingerprint it shows
+  with your provider's before you trust it. Pi signs in with the SSH keys already on your Mac.
+- **Have Pi create one** at Hetzner, exe.dev, Vakna or elsewhere: this starts a session that is told to show you the
+  price and wait for your yes. You need an account there, signed in on your Mac.
+
+Then pick it with the folder button when you ask, or under **Works on** in a session's menu.
+
 ## Is it safe?
 
 - Nothing is put on the public internet. The address works only on your Tailscale network, over https.
@@ -160,6 +173,9 @@ once use more of your model budget.
 | `POST sessions/:id/files` `{ name }` | where to upload a file for the next message |
 | `POST sessions/:id/stop`, `read`, `name`, `pin`, `move`, `archive`, `restore`, `model` | changes a session |
 | `GET sessions/:id/models`, `GET models?place=` | the models offered |
+| `GET sessions/:id/steps/:entry?call=` | one step whole: input, output, changed lines |
+| `GET sessions/:id/location`, `POST …` `{ machine, folder }` | where a session works, and moving it |
+| `GET machines`, `POST machines/scan`, `POST machines` | the machines, a server's keys to compare, and adding it |
 | `GET archived` | archived sessions |
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
@@ -194,6 +210,9 @@ this possible.
 **What is ours:** the app and plugin code in this repository, vibe-slopped by
 [@geetkhosla](https://x.com/geetkhosla) and inspired by
 [@amadad](https://x.com/amadad/status/2136579239147082049)'s iOS app.
+
+The app's typeface is [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next), under the
+[SIL Open Font License](app/Sources/Fonts/OFL.txt).
 
 The [MIT licence](LICENSE) here covers that code only. It gives no rights to Earendil's names or logo; see
 [their brand guidelines](https://elanor.earendil.com/brand).

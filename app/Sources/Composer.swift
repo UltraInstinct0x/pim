@@ -74,7 +74,8 @@ struct Composer<Controls: View>: View {
             .contentShape(.rect)
             .onTapGesture { focused = true }
             .padding(6)
-            .glassEffect(.regular.tint(Color(.secondarySystemBackground)).interactive(), in: .rect(cornerRadius: 26))
+            // Not `.interactive()`: on iOS 27 such glass takes the taps meant for a menu lying over it.
+            .glassEffect(.regular.tint(Color(.secondarySystemBackground)), in: .rect(cornerRadius: 26))
             .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(.separator) }
         }
         .padding(.horizontal, 14)
@@ -167,6 +168,8 @@ struct NewSessionComposer: View {
     @State private var picked: Goal?
     /// Made for a message whose files didn't land yet.
     @State private var waiting: (target: SessionsModel.ModelTarget, id: String)?
+    /// The machine a new session works on; `nil`: its space's own.
+    @State private var machine: String?
     private let place: Place?
     private let prompt: String?
     private let asks: ((String) -> String)?
@@ -219,12 +222,19 @@ struct NewSessionComposer: View {
                         Label("New session", systemImage: "square.and.pencil").tag(Goal.new(nil))
                         ForEach(model.home.places) { Text($0.name).tag(Goal.new($0)) }
                     }
+                    if goal != .chief, model.machines.count > 1 {
+                        Picker("Works on", selection: $machine) {
+                            Text("The space’s machine").tag(String?.none)
+                            ForEach(model.machines.filter(\.usable)) { Label($0.name, systemImage: "desktopcomputer").tag(Optional($0.id)) }
+                        }
+                        .pickerStyle(.menu)
+                    }
                 } label: {
                     Group {
                         switch goal {
                         case .chief: AppMark(size: 20)
                         case .new(let place?): Glyph(place.id, size: 22)
-                        case .new(nil): Image(systemName: "folder").font(.body.weight(.medium))
+                        case .new(nil): Image(systemName: "folder").font(.pi(.body).weight(.medium))
                         }
                     }
                     .frame(width: 44, height: 44)
@@ -235,6 +245,7 @@ struct NewSessionComposer: View {
             }
             ModelButton(target: target).id(target)
         }
+        .task { try? await model.loadMachines() }
     }
 
     /// Files land in the session they are for, so with some it is made first and written to once they are there. When
@@ -242,7 +253,7 @@ struct NewSessionComposer: View {
     private func start(_ text: String, _ files: [Attachment], _ requestId: String, in place: Place?) async throws -> String {
         let client = model.client
         if files.isEmpty {
-            return try await client.start(in: place?.id, text: text, requestId: requestId, model: model.picked[target])
+            return try await client.start(in: place?.id, text: text, requestId: requestId, model: model.picked[target], machine: machine)
         }
         let id: String
         if let waiting, waiting.target == target {
@@ -250,7 +261,7 @@ struct NewSessionComposer: View {
         } else {
             let line = text.split(separator: "\n").first.map(String.init) ?? files[0].name
             let name = line.count > 60 ? line.prefix(59) + "…" : line
-            id = try await client.start(in: place?.id, name: name, text: nil, requestId: requestId, model: model.picked[target])
+            id = try await client.start(in: place?.id, name: name, text: nil, requestId: requestId, model: model.picked[target], machine: machine)
             waiting = (target, id)
         }
         try await client.send(text, files: files.upload(to: id, client), to: id, requestId: requestId)

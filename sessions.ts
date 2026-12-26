@@ -26,10 +26,11 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { AgentConversation, AgentKind, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, AgentKind, type LocationChoiceInput, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { type Attached, filePart } from "./attachments.ts";
 import { PINNED } from "./manage.ts";
+import { detailOf, type StepDetail } from "./steps.ts";
 import { type Item, itemsOf, liveOf } from "./transcript.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
@@ -146,6 +147,16 @@ export async function readSession(session: string, agent: string | undefined, se
 	return { ...base, items, more: before.more };
 }
 
+/** Call `call` of entry `entry` in session `session`, whole; its result is among the entries right after it. */
+export async function readStep(session: string, agent: string | undefined, entry: number, call: string, ctx: Caller): Promise<StepDetail> {
+	const read = withTicks(await feedOf(session, agent, ctx), "read");
+	if (read === undefined) throw forbidden("ios: you may not read this session");
+	const { items } = await read.entries({ minEntry: entry as EntryRecord["id"], order: "ascending", limit: 60 }, ctx);
+	const detail = detailOf(items as EntryRecord[], call);
+	if (detail === undefined) throw invalid("args", "This step is not in the session any more.");
+	return detail;
+}
+
 /** A view's committed entries' version: entries never change, so which ones it holds says it all. */
 function itemsVersion({ entries }: ConversationView): string {
 	return `${entries[0]?.id ?? 0}-${entries.at(-1)?.id ?? 0}-${entries.length}`;
@@ -201,14 +212,14 @@ export async function stopSession(
 
 /** A new session in `place` (`""`: right below Pi) with the place's defaults (its model `model` when given), named by its first message `text`; without one it waits for it (its files land first), named `name` then: the files' names would be part of the message's. */
 export async function startSession(
-	{ place, name, text, requestId, model }: { place: string; name?: string; text?: string; requestId: string; model?: ModelChoice },
+	{ place, name, text, requestId, model, location }: { place: string; name?: string; text?: string; requestId: string; model?: ModelChoice; location?: LocationChoiceInput },
 	ctx: Caller,
 ) {
 	const workspace = place === "" ? PI_WORKSPACE : (place as WorkspaceId);
 	const make = withTicks(await ctx.get(Workspace, { workspace }), "make");
 	if (make === undefined) throw forbidden("ios: you may not start sessions here");
 	const made = await make.makeWorkspace(
-		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(model === undefined ? {} : { model }) } },
+		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(model === undefined ? {} : { model }), ...(location === undefined ? {} : { location }) } },
 		ctx,
 	);
 	const session = sessionOf(made.workspace);

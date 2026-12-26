@@ -24,6 +24,7 @@ struct SessionsView: View {
         .listStyle(.plain)
         .environment(\.editMode, .constant(selects ? .active : .inactive))
         .overlay { if !search.isEmpty, found.isEmpty { ContentUnavailableView.search(text: search) } }
+        .onCanvas()
         .navigationTitle(selects ? "\(chosen.count) selected" : "All sessions")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search sessions")
@@ -112,8 +113,8 @@ struct SessionsView: View {
 private struct StackedLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(spacing: 3) {
-            configuration.icon.font(.body)
-            configuration.title.font(.caption2)
+            configuration.icon.font(.pi(.body))
+            configuration.title.font(.pi(.caption2))
         }
         .frame(minWidth: 52, minHeight: 44)
         .contentShape(.rect)

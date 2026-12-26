@@ -44,7 +44,7 @@ final class AttachmentUITests: XCTestCase {
     private func pickPicture(_ app: XCUIApplication) {
         app.buttons["Attach"].tap()
         app.buttons["Photos"].tap()
-        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo' OR label BEGINSWITH 'Screenshot'")).firstMatch
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo,' OR label BEGINSWITH 'Screenshot,'")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 15))
         Thread.sleep(forTimeInterval: 1)
         // The picker runs outside the app, its pictures not hittable: tapped where they are.

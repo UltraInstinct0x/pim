@@ -5,7 +5,10 @@ import UserNotifications
 struct RoamApp: App {
     @State private var model = AppModel()
 
-    init() { UNUserNotificationCenter.current().delegate = NotificationTaps.shared }
+    init() {
+        Look.dress()
+        UNUserNotificationCenter.current().delegate = NotificationTaps.shared
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -18,6 +21,7 @@ struct RoamApp: App {
                     SignInView()
                 }
             }
+            .font(.pi(.body))
             .environment(model)
             .task { await model.signInFromLaunch() }
         }

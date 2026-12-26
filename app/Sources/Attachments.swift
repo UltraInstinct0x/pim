@@ -81,7 +81,7 @@ struct AttachMenu: View {
             }
         } label: {
             Group {
-                if loading { ProgressView() } else { Image(systemName: "plus").font(.body.weight(.medium)) }
+                if loading { ProgressView() } else { Image(systemName: "plus").font(.pi(.body).weight(.medium)) }
             }
             .frame(width: 44, height: 44)
             .contentShape(.rect)
@@ -154,7 +154,7 @@ struct AttachmentStrip: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .symbolRenderingMode(.palette)
                                     .foregroundStyle(.white, .black.opacity(0.65))
-                                    .font(.title3)
+                                    .font(.pi(.title3))
                                     .frame(width: 40, height: 40, alignment: .topTrailing)
                                     .padding(4)
                                     .contentShape(.rect)
@@ -191,7 +191,7 @@ struct FileChip: View {
 
     var body: some View {
         Label(name, systemImage: "doc")
-            .font(.subheadline)
+            .font(.pi(.subheadline))
             .lineLimit(1)
             .truncationMode(.middle)
             .padding(.horizontal, 14)
@@ -229,7 +229,7 @@ struct SentFileView: View {
                 FileChip(name: file.name)
             }
             if file.opened == false {
-                Text("Pi couldn’t open this file.").font(.footnote).foregroundStyle(.red)
+                Text("Pi couldn’t open this file.").font(.pi(.footnote)).foregroundStyle(.red)
             }
         }
         .task(id: file.path) { await load() }

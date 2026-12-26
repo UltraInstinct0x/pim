@@ -59,14 +59,14 @@ struct SpaceCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .top) {
                     if let place { Glyph(place.id, size: 40) } else {
-                        Image(systemName: "tray").font(.title2).foregroundStyle(.secondary).frame(width: 40, height: 40, alignment: .topLeading)
+                        Image(systemName: "tray").font(.pi(.title2)).foregroundStyle(.secondary).frame(width: 40, height: 40, alignment: .topLeading)
                     }
                     Spacer()
                     if let first = sessions.min(by: { rank($0) < rank($1) }), first.group != .earlier { StateMark(session: first, pins: false) }
                 }
                 Spacer(minLength: 18)
-                Text(place?.name ?? "Unsorted").font(.title3.weight(.semibold)).lineLimit(1)
-                Text(line(sessions)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text(place?.name ?? "Unsorted").font(.pi(.title3).weight(.semibold)).lineLimit(1)
+                Text(line(sessions)).font(.pi(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
             }
             .card()
         }
@@ -129,6 +129,7 @@ struct SpaceView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { NewSessionComposer(place: place) { open(.session(id: $0, name: "New session")) } }
+        .onCanvas()
         .navigationTitle(place?.name ?? "Unsorted")
         .toolbarVisibility(.hidden, for: .tabBar)
         .refreshable { await model.refresh() }

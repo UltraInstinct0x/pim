@@ -17,15 +17,15 @@ struct AgentsBar: View {
                 Text("^[\(agents.count) agent](inflect: true)").fontWeight(.medium)
                 if !working.isEmpty { Text("\(working.count) working").foregroundStyle(.secondary) }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.up").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Image(systemName: "chevron.up").font(.pi(.footnote).weight(.semibold)).foregroundStyle(.secondary)
             }
-            .font(.subheadline)
+            .font(.pi(.subheadline))
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 14)
         .accessibilityElement(children: .combine)
     }
@@ -50,7 +50,7 @@ struct AgentsSheet: View {
                         Glyph(agent.name)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(agent.name).fontWeight(.semibold).lineLimit(1)
-                            line(agent).font(.subheadline).foregroundStyle(agent.state == .failed ? .red : .secondary)
+                            line(agent).font(.pi(.subheadline)).foregroundStyle(agent.state == .failed ? .red : .secondary)
                         }
                         Spacer(minLength: 8)
                         if agent.state == .working { ProgressView().controlSize(.small) }
@@ -93,6 +93,7 @@ struct QuestionCard: View {
     @Environment(\.open) private var open
     @State private var words = ""
     @State private var sending: String?
+    @State private var showsPage = false
     @State private var error: String?
 
     var body: some View {
@@ -103,18 +104,22 @@ struct QuestionCard: View {
                         Glyph(session.place?.id ?? session.id, size: 18)
                         Text(session.place.map { "\($0.name) · \(session.name)" } ?? session.name).lineLimit(1)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        Image(systemName: "chevron.right").font(.pi(.caption).weight(.semibold))
                     }
-                    .font(.subheadline)
+                    .font(.pi(.subheadline))
                     .foregroundStyle(.secondary)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
-            Text(inlineMarkdown(question.question)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-            if !question.why.isEmpty { Text(question.why).font(.subheadline).foregroundStyle(.secondary) }
+            Text(inlineMarkdown(question.question)).font(.pi(.body).weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            if !question.why.isEmpty { Text(question.why).font(.pi(.subheadline)).foregroundStyle(.secondary) }
             if !question.answerable {
-                Text("Answer this one in Pi on your computer.").font(.subheadline).foregroundStyle(.secondary)
+                if PiPage.works {
+                    Button("Answer in Pi Roam") { showsPage = true }.buttonStyle(.bordered)
+                } else {
+                    Text("Answer this one in Pi on your computer.").font(.pi(.subheadline)).foregroundStyle(.secondary)
+                }
             } else if let choices = question.choices {
                 VStack(spacing: 8) { ForEach(choices, id: \.self) { choice($0) } }
             } else {
@@ -133,6 +138,7 @@ struct QuestionCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Pixel.yellow.opacity(0.14), in: .rect(cornerRadius: 16))
+        .fullScreenCover(isPresented: $showsPage) { question.session.map { PiPage.session($0) } ?? PiPage(path: "/") }
         .contextMenu {
             Button("Skip this question", systemImage: "forward") { Task { await model.change { try await $0.decline(question) } } }
         }
@@ -184,7 +190,7 @@ struct WorkingLine: View {
                     Glyph(session.place?.id ?? session.id)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(session.name).fontWeight(.medium).lineLimit(1)
-                        Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        Text(line).font(.pi(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -195,7 +201,7 @@ struct WorkingLine: View {
             .sessionMenu(session)
             Button("Stop \(session.name)", systemImage: "stop.circle") { Task { await model.change { try await $0.stop(session.id) } } }
                 .labelStyle(.iconOnly)
-                .font(.title3)
+                .font(.pi(.title3))
                 .foregroundStyle(.secondary)
                 .frame(width: 44, height: 44)
         }

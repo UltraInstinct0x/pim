@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.0]
+
+- What agents do, step by step: each command, file and edit in its own line, live as it happens. Tap one for its output
+  or the lines an edit changed.
+- Closer to Pi Roam: its colours, its words, and the typeface its own is made from.
+- Machines: add a server over SSH, have Pi set up a new one, start a session on any of them, and move a session.
+- "Open in Pi Roam" shows a session's full page inside the app, for what has no screen here yet.
+- Fixed on iOS 27: Photos, Screenshots, and spaces and models low in their menus could not be tapped.
+
 ## [0.7.2]
 
 - A mark of its own that is kin to Pi's: an m made of blocks.

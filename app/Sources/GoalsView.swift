@@ -18,6 +18,7 @@ struct GoalsView: View {
         .safeAreaInset(edge: .bottom) {
             NewSessionComposer(prompt: "A goal for Pi to plan", asks: Self.plan) { open(.session(id: $0, name: "New goal")) }
         }
+        .onCanvas()
         .navigationTitle("Goals")
         .refreshable { await model.refresh() }
     }
@@ -50,7 +51,7 @@ struct DocumentLine: View {
                     Image(systemName: "doc.text").foregroundStyle(.secondary).frame(width: 32)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(document.name).font(.body.weight(.semibold)).lineLimit(2)
+                    Text(document.name).font(.pi(.body).weight(.semibold)).lineLimit(2)
                     if let next = document.next {
                         Text(inlineMarkdown(next.text)).foregroundStyle(.secondary).lineLimit(1)
                     } else if document.isGoal {
@@ -79,7 +80,7 @@ struct ProgressRing: View {
             Circle().trim(from: 0, to: CGFloat(done) / CGFloat(max(total, 1)))
                 .stroke(done == total ? Color.green : Pixel.blue, style: .init(lineWidth: 3.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            if done == total { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.green) }
+            if done == total { Image(systemName: "checkmark").font(.pi(.caption).bold()).foregroundStyle(.green) }
         }
         .frame(width: 28, height: 28)
         .padding(2)
@@ -109,7 +110,7 @@ struct NextStep: View {
             Button { open(.document(document)) } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(inlineMarkdown(step.text)).lineLimit(2).strikethrough(checked)
-                    Text(document.name).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(document.name).font(.pi(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(.rect)
@@ -127,7 +128,7 @@ struct CheckBox: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                .font(.title3)
+                .font(.pi(.title3))
                 .foregroundStyle(done ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 44, height: 44)
@@ -167,6 +168,7 @@ struct DocumentScreen: View {
             }
             .padding(20)
         }
+        .onCanvas()
         .navigationTitle(row.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

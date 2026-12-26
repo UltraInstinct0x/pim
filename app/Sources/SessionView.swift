@@ -22,6 +22,11 @@ struct SessionView: View {
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
+    /// The steps under way: the last item's, while one of them runs.
+    private var liveSteps: String? {
+        guard transcript?.working == true, let last = items.last, last.steps?.contains(where: { $0.state == .running }) == true else { return nil }
+        return last.id
+    }
 
     var body: some View {
         ScrollView {
@@ -29,9 +34,11 @@ struct SessionView: View {
                 if let transcript {
                     if transcript.more {
                         Text("Earlier messages are in Pi on your computer.")
-                            .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                            .font(.pi(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
-                    ForEach(items) { ItemView(item: $0, session: id) }
+                    ForEach(items) { item in
+                        ItemView(item: item, session: id, agent: agent, live: item.id == liveSteps, tail: transcript.tail ?? "")
+                    }
                     if let pending {
                         VStack(alignment: .trailing, spacing: 8) {
                             ForEach(pending.files) { AttachmentThumb(file: $0, size: 120) }
@@ -41,7 +48,7 @@ struct SessionView: View {
                         .opacity(0.6)
                     }
                     if !transcript.writing.isEmpty { MarkdownText(transcript.writing) }
-                    if transcript.working || pending != nil, transcript.writing.isEmpty { Working() }
+                    if transcript.working || pending != nil, transcript.writing.isEmpty, liveSteps == nil { Working() }
                     if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
                     if agent == nil {
                         ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
@@ -67,7 +74,7 @@ struct SessionView: View {
                     Button("Jump to latest", systemImage: "arrow.down") { withAnimation { position.scrollTo(edge: .bottom) } }
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .glassEffect(.regular, in: .circle)
                         .transition(.scale.combined(with: .opacity))
                 }
                 if agent == nil, !agents.isEmpty { AgentsBar(agents: agents) { showsAgents = true } }
@@ -92,6 +99,7 @@ struct SessionView: View {
             }
             .animation(.snappy, value: atEnd)
         }
+        .onCanvas()
         .navigationTitle(agent == nil ? transcript?.name ?? name : name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -160,7 +168,7 @@ struct SessionView: View {
 struct Working: View {
     @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
-        Label("Working", systemImage: "ellipsis")
+        Label("Thinking", systemImage: "ellipsis")
             .symbolEffect(.variableColor.iterative, isActive: !still)
             .foregroundStyle(.secondary)
     }
@@ -170,12 +178,16 @@ struct ItemView: View {
     let item: Item
     /// The session it was said in, where its files are.
     var session = ""
+    var agent: String?
+    /// Its steps are under way, and what they last printed.
+    var live = false
+    var tail = ""
 
     var body: some View {
         switch item.kind {
         case .input: input
         case .answer: MarkdownText(item.text ?? "")
-        case .steps: StepsView(steps: item.steps ?? [])
+        case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
         }
     }
 
@@ -183,7 +195,7 @@ struct ItemView: View {
         VStack(alignment: .trailing, spacing: 4) {
             // Only what someone or something else sent is named.
             if item.mine == false, let author = item.author, !author.isEmpty {
-                Text(author).font(.footnote).foregroundStyle(.secondary)
+                Text(author).font(.pi(.footnote)).foregroundStyle(.secondary)
             }
             ForEach(item.files ?? [], id: \.path) { SentFileView(file: $0, session: session) }
             if let text = item.text, !text.isEmpty {
@@ -196,33 +208,5 @@ struct ItemView: View {
         }
         .padding(.leading, 44)
         .frame(maxWidth: .infinity, alignment: .trailing)
-    }
-}
-
-struct StepsView: View {
-    let steps: [Step]
-    @State private var isOpen = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $isOpen) {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(step.tool).font(.footnote.weight(.semibold))
-                        if !step.detail.isEmpty {
-                            Text(step.detail).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
-        } label: {
-            Label("\(steps.count) \(steps.count == 1 ? "step" : "steps")", systemImage: "checklist")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 32)
-        }
-        .tint(.secondary)
     }
 }

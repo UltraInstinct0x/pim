@@ -133,6 +133,57 @@ final class RoamUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 10))
     }
 
+    @MainActor
+    func testLooksInsideAndBeyond() throws {
+        let app = try launch(signedIn: true)
+        app.tabBars.buttons["All"].tap()
+        let beds = app.staticTexts["Plan the raised beds"]
+        XCTAssertTrue(beds.waitForExistence(timeout: 20))
+        beds.tap()
+
+        // The steps: a line for all, each on its own, one whole.
+        let steps = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ran 2 commands'")).firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 15))
+        steps.tap()
+        let echo = app.buttons.matching(NSPredicate(format: "label CONTAINS 'three beds'")).firstMatch
+        XCTAssertTrue(echo.waitForExistence(timeout: 5))
+        shot("11-steps")
+        echo.tap()
+        XCTAssertTrue(app.staticTexts["Input"].waitForExistence(timeout: 10))
+        shot("12-step")
+        app.buttons["Close"].tap()
+
+        // Where it works, and Pi Roam's own page, signed in.
+        app.buttons["Session"].tap()
+        app.buttons["Works on"].tap()
+        XCTAssertTrue(app.navigationBars["Works on"].waitForExistence(timeout: 5))
+        shot("13-works-on")
+        app.buttons["Cancel"].tap()
+        if #available(iOS 26.2, *) {
+            app.buttons["Session"].tap()
+            app.buttons["Open in Pi Roam"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["Order of work"].firstMatch.waitForExistence(timeout: 40))
+            shot("14-page")
+            app.buttons["Done"].tap()
+        }
+        back(app)
+
+        app.tabBars.buttons["Home"].tap()
+        app.buttons["Account"].tap()
+        app.buttons["Machines"].tap()
+        XCTAssertTrue(app.buttons["Server over SSH"].waitForExistence(timeout: 10))
+        shot("15-machines")
+        app.buttons["Server over SSH"].tap()
+        let address = field(app, "203.0.113.7 or box.example.com")
+        address.tap()
+        address.typeText("127.0.0.1")
+        field(app, "22").tap()
+        field(app, "22").typeText("9")
+        app.buttons["Check"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'reached over SSH'")).firstMatch.waitForExistence(timeout: 20))
+        shot("16-server")
+    }
+
     /// The app, signed in with the link or out. A link works once: the sign-in stays for the tests after.
     @MainActor
     private func launch(signedIn: Bool) throws -> XCUIApplication {

@@ -1,9 +1,9 @@
 // The routes end to end: a real Pi Roam server with this plugin and a faux model, driven over HTTP as the app does.
 
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { cp, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -415,6 +415,66 @@ it("makes a chief that starts a session in a space and hands it work", async () 
 	assert.deepEqual([items[0].author, items[0].mine, items[0].text], ["Chief", false, "Plan the menu"]);
 	await ask(token, "POST", `sessions/${made.json.id}/archive`);
 	assert.equal((await ask(token, "GET", "home")).json.chief, null);
+});
+
+it("says what each step did, and shows one whole", async () => {
+	await writeFile(join(t.home, "beds.txt"), "one\ntwo\n");
+	const edit = { path: join(t.home, "beds.txt"), edits: [{ oldText: "two", newText: "three" }] };
+	await script([
+		callAnswer("bash", { command: "printf 'larch\\noak'" }),
+		callAnswer("edit", edit),
+		callAnswer("bash", { command: "exit 3" }),
+		"Done.",
+	]);
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Work", requestId: "a" })).json;
+	const { items } = await answered(token, id, 1);
+	const { steps } = items.find((it: { kind: string }) => it.kind === "steps");
+	const said = steps.map((it: Record<string, unknown>) => [it.kind, it.verb, it.object, it.state, it.added, it.removed]);
+	assert.deepEqual(said, [
+		["command", "Ran", "printf 'larch\\noak'", "done", undefined, undefined],
+		["edit", "Edited", "beds.txt", "done", 1, 1],
+		["command", "Ran", "exit 3", "failed", undefined, undefined],
+	]);
+	const whole = async (step: { id: string; entry: number }) =>
+		(await ask(token, "GET", `sessions/${id}/steps/${step.entry}?call=${encodeURIComponent(step.id)}`)).json;
+	assert.match((await whole(steps[0])).output, /larch\noak/);
+	assert.match((await whole(steps[1])).diff, /three/);
+	assert.equal((await whole(steps[2])).failed, true);
+	const stranger = t.token(await person(t, { name: "Stranger" }, context));
+	assert.equal((await ask(stranger, "GET", `sessions/${id}/steps/${steps[0].entry}?call=${steps[0].id}`)).status, 403);
+});
+
+it("lists machines, starts a session on one, and moves it", async () => {
+	const token = t.token(owner);
+	const { json } = await ask(token, "GET", "machines");
+	assert.deepEqual([json.machines.length, json.machines[0].usable, json.adds], [1, true, ["ssh"]], JSON.stringify([json, t.errors]));
+	const machine = json.machines[0].id;
+	const location = { kind: "scratch", machine };
+	const made = await ask(token, "POST", "sessions", { text: "Hi", requestId: "a", location });
+	assert.equal(made.status, 200, JSON.stringify([made.json, t.errors]));
+	await answered(token, made.json.id, 1);
+	const where = async () => (await ask(token, "GET", `sessions/${made.json.id}/location`)).json.location;
+	assert.equal((await where()).machine, machine);
+	const moved = await ask(token, "POST", `sessions/${made.json.id}/location`, { machine, folder: t.home });
+	assert.equal(moved.status, 200, JSON.stringify([moved.json, t.errors]));
+	assert.match((await where()).folder, new RegExp(`${basename(t.home)}$`));
+	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/location`, { machine, folder: "/no/such/folder" })).status, 400);
+});
+
+it("adds a server, only for who may, and never one it can't reach", async () => {
+	const token = t.token(owner);
+	const stranger = t.token(await person(t, { name: "Stranger" }, context));
+	const address = { host: "127.0.0.1", port: 9, user: "ann" };
+	assert.equal((await ask(token, "POST", "machines/scan", address)).status, 400);
+	assert.equal((await ask(token, "POST", "machines/scan", { host: "-oProxyCommand=x" })).status, 400);
+	assert.equal((await ask(stranger, "POST", "machines/scan", address)).status, 403);
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4bZt2nPnYz8xYk0l5b0m0q1c2d3e4f5g6h7i8j9k0l";
+	const added = await ask(token, "POST", "machines", { name: "Cloud", ...address, keys: [key] });
+	assert.equal(added.status, 200, JSON.stringify([added.json, t.errors]));
+	const names = (await ask(token, "GET", "machines")).json.machines.map((it: { name: string }) => it.name);
+	assert.ok(names.includes("Cloud"), JSON.stringify(names));
+	assert.equal((await ask(stranger, "POST", "machines", { name: "Mine", ...address, keys: [key] })).status, 403);
 });
 
 it("refuses a malformed body", async () => {
