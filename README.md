@@ -3,7 +3,10 @@
 A native iPhone app for your own [Pi Roam](https://pi.dev/roam). Your agents keep running on your Mac; you start,
 follow and steer them from your phone.
 
-<img src="docs/app.png" width="100%" alt="Four screens: Home with a question to answer and a session at work, the spaces, a session with three agents, and a goal with steps to check off">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
+  <img src="docs/hero-light.png" width="100%" alt="Pi Roam on your iPhone: Home with a question to answer and a session at work, and the spaces with their state">
+</picture>
 
 - **See what needs you** first: answer your agents' questions right on Home
 - **Run many at once:** what each session does now, its subagents, and one message, stop or move for several
@@ -14,6 +17,19 @@ follow and steer them from your phone.
 - **Pick the model** and how hard it thinks, per session
 - **Goals** that you and your agents check off together
 - Rename, pin, move and archive sessions
+
+## See it
+
+<p align="center">
+  <img src="docs/demo.gif" width="300" alt="An agent's question is answered on Home, a session's three agents are opened, and the chief is asked how everything is">
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/more-dark.png">
+  <img src="docs/more-light.png" width="100%" alt="The chief's overview, a session's three agents, a goal with steps to check off, and two sessions selected">
+</picture>
+
+*The app is real; the projects are invented and the agents' answers scripted.*
 
 Unofficial and early. It is not made by Earendil, and Pi Roam itself is an alpha.
 
@@ -111,8 +127,6 @@ To undo it all: `./connect.sh off`, remove the address and the plugin in Pi, and
 | Wrong iPhone or account | Delete `app/Local.xcconfig` and run `./app/install.sh` again |
 
 ## How it works
-
-<img src="docs/more.png" width="100%" alt="Four screens: a session's agents, setting up a chief, a space, and several sessions selected">
 
 The root of the repository is the plugin, [`app/`](app) the SwiftUI app. The plugin serves JSON under
 `/x/khosla.ios/`; every request is signed in and acts as that person through the objects Pi's own pages use, so Pi's
