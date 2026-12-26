@@ -1,17 +1,22 @@
-# Unofficial iPhone app for Pi Roam
+# Strollhand
+
+**Use [Pi Roam](https://pi.dev/roam) from your iPhone.** An unofficial app.
+
+It comes in two parts, both in this repository:
+
+- **The iPhone app**, where you start, follow and steer your agents.
+- **A small Pi Roam plugin**, which you add to the Pi on your Mac so the app can talk to it.
+
+Your agents, chats and files stay on your Mac. The app does nothing without Pi Roam.
 
 > [!IMPORTANT]
-> **This is an unofficial community project.** It is not made, endorsed or supported by Earendil.
-> [Pi Roam](https://pi.dev/roam) is made by [Earendil](https://earendil.com), and the Pi and Pi Roam names and logo are
-> theirs. This app runs on their work and does nothing without it. Please report problems with this app
-> [here](https://github.com/gvkhosla/pi-roam-ios/issues), not to them.
-
-A native iPhone app for your own Pi Roam. Your agents keep running on your Mac; you start,
-follow and steer them from your phone.
+> **Strollhand is not made, endorsed or supported by Earendil.** [Pi Roam](https://pi.dev/roam) is made by
+> [Earendil](https://earendil.com), and the Pi and Pi Roam names and logos are theirs. Please report problems with this
+> app [here](https://github.com/gvkhosla/strollhand/issues), not to them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
-  <img src="docs/hero-light.png" width="100%" alt="The app, marked as unofficial: Home with a question to answer and a session at work, and the spaces with their state">
+  <img src="docs/hero-light.png" width="100%" alt="Strollhand: use Pi Roam from your iPhone. Home with a question to answer and a session at work, and the spaces with their state">
 </picture>
 
 - **See what needs you** first: answer your agents' questions right on Home
@@ -49,7 +54,7 @@ follow and steer them from your phone.
 In Pi Roam, open **Plugins**, press **Add plugin** and paste:
 
 ```
-https://github.com/gvkhosla/pi-roam-ios
+https://github.com/gvkhosla/strollhand
 ```
 
 ### 2. Let your phone reach your Mac
@@ -57,8 +62,8 @@ https://github.com/gvkhosla/pi-roam-ios
 In Terminal:
 
 ```sh
-git clone https://github.com/gvkhosla/pi-roam-ios
-cd pi-roam-ios
+git clone https://github.com/gvkhosla/strollhand
+cd strollhand
 ./connect.sh
 ```
 
@@ -84,7 +89,7 @@ account and trust it.
 ### 4. Sign in
 
 1. On the Mac, in Pi Roam: **Your settings**, **Sign-ins and security**, **Sign in another device**. A code appears.
-2. On the iPhone, open **Pi Roam** and tap **Scan code**. Use the button in the app, not the Camera app: the code works
+2. On the iPhone, open **Strollhand** and tap **Scan code**. Use the button in the app, not the Camera app: the code works
    once, and Camera would spend it on Safari.
 
 That's it. Ask Pi something.
@@ -93,7 +98,7 @@ That's it. Ask Pi something.
 
 Paste this into a Pi Roam session on your Mac:
 
-> Set up https://github.com/gvkhosla/pi-roam-ios on this Mac and my iPhone. Read its README and scripts first, tell me
+> Set up https://github.com/gvkhosla/strollhand on this Mac and my iPhone. Read its README and scripts first, tell me
 > what you will change, and ask me for the steps only I can do.
 
 ## Good to know
@@ -173,15 +178,18 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
+The pictures come from `pictures/showcase.ts`, a Pi with invented projects, `PicturesUITests` and
+`pictures/compose.swift`.
+
 Not there yet: push notifications, widgets, a share sheet, and scrolling back past the newest messages. Issues and pull
 requests are welcome.
 
 ## Credits
 
-**What is theirs:** [Pi Roam](https://pi.dev/roam), and the Pi and Pi Roam names and logo, belong to
-[Earendil](https://earendil.com). The app connects to Pi Roam, uses its plugin API, and shows its name, logo and colours.
-Credit to [@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team, who built
-what makes this possible.
+**What is theirs:** [Pi Roam](https://pi.dev/roam), and the Pi and Pi Roam names and logos, belong to
+[Earendil](https://earendil.com). Strollhand connects to Pi Roam and is built on its plugin API. Credit to
+[@badlogicgames](https://x.com/badlogicgames), [@mitsuhiko](https://x.com/mitsuhiko) and the team, who built what makes
+this possible.
 
 **What is ours:** the app and plugin code in this repository, vibe-slopped by
 [@geetkhosla](https://x.com/geetkhosla) and inspired by

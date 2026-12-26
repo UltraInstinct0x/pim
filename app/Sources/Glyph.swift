@@ -37,18 +37,21 @@ struct Glyph: View {
     }
 }
 
-/// Pi's mark, cell for cell and colour for colour (`PiMark` in Pi Roam's `pi-mark.ts`).
-struct RoamMark: View {
+/// Strollhand's mark: a winding path, and a dot on its way. Drawn as the app's icon is.
+struct AppMark: View {
     var size: CGFloat = 52
 
     var body: some View {
-        let (r, b, y) = (Pixel.coral, Pixel.blue, Pixel.yellow)
-        PixelGrid(cells: [
-            r, r, r, nil,
-            b, nil, r, nil,
-            b, b, nil, y,
-            b, nil, nil, y,
-        ], columns: 4, gap: 0)
+        Canvas { context, canvas in
+            let u = canvas.width / 100
+            context.fill(Path(roundedRect: CGRect(origin: .zero, size: canvas), cornerRadius: 23 * u, style: .continuous), with: .color(Pixel.action))
+            var way = Path()
+            way.move(to: CGPoint(x: 30 * u, y: 76 * u))
+            way.addCurve(to: CGPoint(x: 50 * u, y: 50 * u), control1: CGPoint(x: 82 * u, y: 76 * u), control2: CGPoint(x: 78 * u, y: 50 * u))
+            way.addCurve(to: CGPoint(x: 58 * u, y: 25 * u), control1: CGPoint(x: 22 * u, y: 50 * u), control2: CGPoint(x: 24 * u, y: 25 * u))
+            context.stroke(way, with: .color(.white), style: StrokeStyle(lineWidth: 11 * u, lineCap: .round))
+            context.fill(Path(ellipseIn: CGRect(x: 66 * u, y: 16.5 * u, width: 17 * u, height: 17 * u)), with: .color(Pixel.ember))
+        }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
@@ -59,8 +62,9 @@ enum Pixel {
     static let teal = Color(red: 0.57, green: 0.80, blue: 0.82)
     static let blue = Color(red: 79 / 255, green: 142 / 255, blue: 179 / 255)
     static let yellow = Color(red: 234 / 255, green: 182 / 255, blue: 93 / 255)
-    /// What is ready to press or new: the fill of Pi's own send button.
+    /// What is ready to press or new: as Pi's page colours its send button.
     static let action = Color(red: 42 / 255, green: 101 / 255, blue: 129 / 255)
+    static let ember = Color(red: 255 / 255, green: 138 / 255, blue: 61 / 255)
     static let palette = [coral, teal, blue, yellow]
 }
 

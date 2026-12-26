@@ -11,9 +11,12 @@ struct SignInView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                RoamMark(size: 64).padding(.top, 72)
-                Text("Sign in to your Pi").font(.largeTitle.weight(.medium))
-                Text("In Pi, open **Your settings**, then **Sign-ins and security**, and choose **Sign in another device**. Scan the code it shows, or paste its link.")
+                AppMark(size: 64).padding(.top, 72)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Use Pi Roam from your iPhone").font(.largeTitle.weight(.medium))
+                    Text("Strollhand, an unofficial app").foregroundStyle(.secondary)
+                }
+                Text("To sign in, open Pi Roam on your computer, go to **Your settings**, then **Sign-ins and security**, and choose **Sign in another device**. Scan the code it shows, or paste its link.")
                     .foregroundStyle(.secondary)
                 if DataScannerViewController.isSupported {
                     Button { scans = true } label: {
@@ -81,6 +84,9 @@ struct AccountView: View {
                     .confirmationDialog("Sign out of this Pi?", isPresented: $asks, titleVisibility: .visible) {
                         Button("Sign out", role: .destructive) { Task { await model.signOut() } }
                     }
+                Section {} footer: {
+                    Text("Strollhand is an unofficial app for Pi Roam, which is made by Earendil. It isn’t made or endorsed by them.")
+                }
             }
             .navigationTitle("Account")
             .navigationBarTitleDisplayMode(.inline)

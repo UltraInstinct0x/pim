@@ -1,9 +1,9 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "khosla.ios",
-	"version": "0.6.0",
-	"title": "iOS app",
-	"description": "Serves your sessions, spaces and goals as plain JSON over HTTP, for the native iOS app, to the person each request is signed in as.",
+	"version": "0.7.0",
+	"title": "Strollhand",
+	"description": "Serves your sessions, spaces and goals as plain JSON over HTTP, for Strollhand, an unofficial iPhone app, to the person each request is signed in as.",
 	"icon": "smartphone",
 	"requires": ["pi.harness", "pi.sessions", "pi.sign-in", "pi.coding", "pi.providers", "pi.files", "pi.prompt", "pi.agent-to-agent", "pi.markdown-documents"]
 }

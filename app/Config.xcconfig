@@ -1,3 +1,3 @@
 // What signs the app. install.sh writes yours to Local.xcconfig, which git ignores.
-ROAM_BUNDLE_ID = dev.pi-roam-ios.app
+ROAM_BUNDLE_ID = dev.strollhand.app
 #include? "Local.xcconfig"

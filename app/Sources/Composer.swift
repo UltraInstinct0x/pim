@@ -222,7 +222,7 @@ struct NewSessionComposer: View {
                 } label: {
                     Group {
                         switch goal {
-                        case .chief: RoamMark(size: 20)
+                        case .chief: AppMark(size: 20)
                         case .new(let place?): Glyph(place.id, size: 22)
                         case .new(nil): Image(systemName: "folder").font(.body.weight(.medium))
                         }

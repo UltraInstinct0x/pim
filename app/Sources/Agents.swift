@@ -222,7 +222,7 @@ struct ChiefSheet: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 14) {
-                        RoamMark(size: 40)
+                        AppMark(size: 40)
                         Text("Tell one agent what you want. It answers what is quick, starts sessions for the rest, checks what comes back, and brings you what you need to decide.")
                         Text("It is told to ask you before anything is sent, bought, published or deleted.").foregroundStyle(.secondary)
                     }

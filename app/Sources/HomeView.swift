@@ -14,7 +14,7 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 HStack(spacing: 16) {
-                    RoamMark(size: 44)
+                    AppMark(size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(greeting).font(.title.weight(.medium))
                         if model.loaded { Text(summary).foregroundStyle(.secondary) }
@@ -136,7 +136,7 @@ struct HomeView: View {
         if let chief = model.chief {
             Button { open(.session(id: chief.id, name: chief.name)) } label: {
                 HStack(spacing: 14) {
-                    RoamMark(size: 28)
+                    AppMark(size: 28)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(chief.name).font(.body.weight(.semibold))
                         Text(chief.state == .working ? chief.work?.words ?? "Working" : "Hands out work and keeps track")
@@ -155,7 +155,7 @@ struct HomeView: View {
         } else if !model.home.places.isEmpty {
             Button { showsChief = true } label: {
                 HStack(spacing: 14) {
-                    RoamMark(size: 28)
+                    AppMark(size: 28)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Set up a chief").font(.body.weight(.semibold))
                         Text("One agent that runs the others for you").font(.subheadline).foregroundStyle(.secondary)
