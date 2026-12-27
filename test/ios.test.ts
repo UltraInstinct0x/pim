@@ -204,36 +204,6 @@ it("makes a space with a folder, and archives a session", async () => {
 	assert.equal((await ask(stranger, "POST", "spaces", { name: "Mine" })).status, 403);
 });
 
-it("lists goals from documents with checkboxes, and checks a step off", async () => {
-	const token = t.token(owner);
-	const space = (await ask(token, "POST", "spaces", { name: "Planning" })).json.id;
-	const markdown = "# Trip\n\n- [x] Pick dates\n- [ ] Book\n  - [ ] Book\n\n```\n- [ ] not a step\n```\n";
-	const document = await as(owner, async (ctx) => {
-		const make = withTicks(await ctx.get(Workspace, { workspace: space }), "make")!;
-		return (await make.makeThing({ kind: DocumentKind.name, name: "Trip", input: { markdown } }, ctx)).thing;
-	});
-	const [row] = (await ask(token, "GET", "documents")).json.documents;
-	assert.deepEqual(row, {
-		id: document,
-		workspace: space,
-		session: null,
-		name: "Trip",
-		place: { id: space, name: "Planning" },
-		done: 1,
-		total: 3,
-		next: { line: 3, text: "Book" },
-	});
-	const step = (body: unknown) => ask(token, "POST", `documents/${space}/${document}/step`, body);
-	// Two steps say the same: the line decides which.
-	assert.equal((await step({ line: 4, text: "Book", done: true })).status, 200);
-	const read = await ask(token, "GET", `documents/${space}/${document}`);
-	assert.equal(read.json.markdown, markdown.replace("  - [ ] Book", "  - [x] Book"));
-	assert.equal(read.json.writable, true);
-	assert.equal((await step({ line: 0, text: "Book", done: true })).status, 400);
-	const stranger = t.token(await person(t, { name: "Stranger" }, context));
-	assert.equal((await ask(stranger, "GET", `documents/${space}/${document}`)).status, 403);
-});
-
 it("renames, pins, moves, archives and restores a session, and renames a space", async () => {
 	const token = t.token(owner);
 	const space = (await ask(token, "POST", "spaces", { name: "Play" })).json.id;
@@ -388,35 +358,6 @@ it("stops a session with all its subagents, and it stays stopped", async () => {
 	assert.notEqual((await row()).state, "working");
 });
 
-it("makes a chief that starts a session in a space and hands it work", async () => {
-	// Its script finds the space by name: it is made after the chief, which keeps the model it was made with.
-	const code =
-		"const spaces = await tools.pi__things__workspace__workspaces({});" +
-		'const { workspace } = spaces.find((it) => it.name === "Kitchen");' +
-		'const { session } = await tools.pi__sessions__session__make({ workspace, name: "Menu", shared: true });' +
-		'return await tools.pi__agent_to_agent__messages__send({ session, message: "Plan the menu" });';
-	await script([callAnswer("codemode", { code }), "Done."]);
-	const token = t.token(owner);
-	const space = (await ask(token, "POST", "spaces", { name: "Garden" })).json.id;
-	assert.equal((await ask(token, "GET", "home")).json.chief, null);
-	const made = await ask(token, "POST", "chief", { spaces: [space] });
-	assert.equal(made.status, 200, JSON.stringify([made.json, t.errors]));
-	assert.deepEqual((await ask(token, "POST", "chief", { spaces: [space] })).json, made.json);
-	assert.equal((await ask(token, "GET", "home")).json.chief, made.json.id);
-	// A space made later is the chief's too.
-	const later = (await ask(token, "POST", "spaces", { name: "Kitchen" })).json.id;
-	await script(["The menu is planned."]);
-	await ask(token, "POST", `sessions/${made.json.id}/messages`, { text: "Plan dinner", requestId: "a" });
-	await answered(token, made.json.id, 1);
-	const { sessions } = (await ask(token, "GET", "home")).json;
-	const menu = sessions.find((it: { name: string }) => it.name === "Menu");
-	assert.deepEqual(menu?.place, { id: later, name: "Kitchen" }, JSON.stringify(sessions));
-	const { items } = await answered(token, menu.id, 1);
-	assert.deepEqual([items[0].author, items[0].mine, items[0].text], ["Chief", false, "Plan the menu"]);
-	await ask(token, "POST", `sessions/${made.json.id}/archive`);
-	assert.equal((await ask(token, "GET", "home")).json.chief, null);
-});
-
 it("says what each step did, and shows one whole", async () => {
 	await writeFile(join(t.home, "beds.txt"), "one\ntwo\n");
 	const edit = { path: join(t.home, "beds.txt"), edits: [{ oldText: "two", newText: "three" }] };
@@ -443,38 +384,6 @@ it("says what each step did, and shows one whole", async () => {
 	assert.equal((await whole(steps[2])).failed, true);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "GET", `sessions/${id}/steps/${steps[0].entry}?call=${steps[0].id}`)).status, 403);
-});
-
-it("lists machines, starts a session on one, and moves it", async () => {
-	const token = t.token(owner);
-	const { json } = await ask(token, "GET", "machines");
-	assert.deepEqual([json.machines.length, json.machines[0].usable, json.adds], [1, true, ["ssh"]], JSON.stringify([json, t.errors]));
-	const machine = json.machines[0].id;
-	const location = { kind: "scratch", machine };
-	const made = await ask(token, "POST", "sessions", { text: "Hi", requestId: "a", location });
-	assert.equal(made.status, 200, JSON.stringify([made.json, t.errors]));
-	await answered(token, made.json.id, 1);
-	const where = async () => (await ask(token, "GET", `sessions/${made.json.id}/location`)).json.location;
-	assert.equal((await where()).machine, machine);
-	const moved = await ask(token, "POST", `sessions/${made.json.id}/location`, { machine, folder: t.home });
-	assert.equal(moved.status, 200, JSON.stringify([moved.json, t.errors]));
-	assert.match((await where()).folder, new RegExp(`${basename(t.home)}$`));
-	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/location`, { machine, folder: "/no/such/folder" })).status, 400);
-});
-
-it("adds a server, only for who may, and never one it can't reach", async () => {
-	const token = t.token(owner);
-	const stranger = t.token(await person(t, { name: "Stranger" }, context));
-	const address = { host: "127.0.0.1", port: 9, user: "ann" };
-	assert.equal((await ask(token, "POST", "machines/scan", address)).status, 400);
-	assert.equal((await ask(token, "POST", "machines/scan", { host: "-oProxyCommand=x" })).status, 400);
-	assert.equal((await ask(stranger, "POST", "machines/scan", address)).status, 403);
-	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ4bZt2nPnYz8xYk0l5b0m0q1c2d3e4f5g6h7i8j9k0l";
-	const added = await ask(token, "POST", "machines", { name: "Cloud", ...address, keys: [key] });
-	assert.equal(added.status, 200, JSON.stringify([added.json, t.errors]));
-	const names = (await ask(token, "GET", "machines")).json.machines.map((it: { name: string }) => it.name);
-	assert.ok(names.includes("Cloud"), JSON.stringify(names));
-	assert.equal((await ask(stranger, "POST", "machines", { name: "Mine", ...address, keys: [key] })).status, 403);
 });
 
 it("refuses a malformed body", async () => {

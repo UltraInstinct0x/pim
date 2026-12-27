@@ -110,8 +110,6 @@ nonisolated struct Home: Codable, Equatable, Sendable {
     var places: [Place] = []
     var sessions: [SessionRow] = []
     var questions: [Question]?
-    /// The session that hands work to the others, if the person made one.
-    var chief: String?
 }
 
 /// One tool call, in words. What only newer plugins say is optional.
@@ -138,30 +136,6 @@ nonisolated struct StepDetail: Decodable, Sendable {
     let diff: String
     let failed: Bool
     let cut: Bool
-}
-
-/// A machine agents may work on.
-nonisolated struct Machine: Codable, Hashable, Identifiable, Sendable {
-    let id: String
-    let name: String
-    let usable: Bool
-    let ready: Bool
-}
-
-nonisolated struct ServerAddress: Encodable, Sendable {
-    let host: String
-    let user: String
-    let port: Int?
-}
-
-nonisolated struct HostKeys: Decodable, Sendable {
-    let keys: [String]
-    let fingerprints: [String]
-}
-
-nonisolated struct Location: Codable, Sendable {
-    let machine: String
-    let folder: String
 }
 
 /// One thing on a session's screen, as the plugin's `Item`.
@@ -211,27 +185,6 @@ nonisolated struct Transcript: Codable, Equatable, Sendable {
 nonisolated struct OpenStep: Codable, Hashable, Sendable {
     let line: Int
     let text: String
-}
-
-/// A Markdown document in Pi; one with checkboxes is a goal.
-nonisolated struct DocumentRow: Codable, Hashable, Identifiable, Sendable {
-    let id: String
-    let workspace: String
-    let session: String?
-    let name: String
-    let place: Place?
-    let done: Int
-    let total: Int
-    let next: OpenStep?
-
-    var isGoal: Bool { total > 0 }
-}
-
-nonisolated struct DocumentText: Codable, Equatable, Sendable {
-    let markdown: String
-    let writable: Bool
-    let done: Int
-    let total: Int
 }
 
 nonisolated enum PiError: LocalizedError, Equatable {
@@ -291,34 +244,6 @@ nonisolated struct PiClient: Sendable {
         return try await ask("GET", "sessions/\(id)/steps/\(entry)", query: query)
     }
 
-    /// The machines there are, and the kinds the person may add.
-    func machines() async throws -> (machines: [Machine], adds: [String]) {
-        struct Machines: Decodable { let machines: [Machine]; let adds: [String] }
-        let found: Machines = try await ask("GET", "machines")
-        return (found.machines, found.adds)
-    }
-
-    func scan(_ address: ServerAddress) async throws -> HostKeys { try await ask("POST", "machines/scan", address) }
-
-    func addServer(_ address: ServerAddress, name: String, keys: [String]) async throws {
-        struct Body: Encodable { let name: String; let host: String; let user: String; let port: Int?; let keys: [String] }
-        let _: Nothing = try await ask("POST", "machines", Body(name: name, host: address.host, user: address.user, port: address.port, keys: keys))
-    }
-
-    func addVakna(_ box: String) async throws {
-        let _: Nothing = try await ask("POST", "machines", ["name": box, "box": box])
-    }
-
-    func location(of id: String) async throws -> Location? {
-        struct Found: Decodable { let location: Location? }
-        let found: Found = try await ask("GET", "sessions/\(id)/location")
-        return found.location
-    }
-
-    func move(_ id: String, to machine: String, folder: String) async throws {
-        let _: Nothing = try await ask("POST", "sessions/\(id)/location", ["machine": machine, "folder": folder])
-    }
-
     func agents(of id: String) async throws -> [Agent] {
         struct Agents: Decodable { let agents: [Agent] }
         let found: Agents = try await ask("GET", "sessions/\(id)/agents")
@@ -331,26 +256,6 @@ nonisolated struct PiClient: Sendable {
 
     func decline(_ question: Question) async throws {
         let _: Nothing = try await ask("POST", "questions/\(question.id)/decline", [String: String]())
-    }
-
-    /// Makes the chief, or lets the one there is into more spaces.
-    func setChief(spaces: [String]) async throws {
-        let _: Nothing = try await ask("POST", "chief", ["spaces": spaces])
-    }
-
-    func documents() async throws -> [DocumentRow] {
-        struct Documents: Decodable { let documents: [DocumentRow] }
-        let found: Documents = try await ask("GET", "documents")
-        return found.documents
-    }
-
-    func document(_ id: String, in workspace: String) async throws -> DocumentText {
-        try await ask("GET", "documents/\(workspace)/\(id)")
-    }
-
-    func setStep(_ step: OpenStep, done: Bool, document id: String, in workspace: String) async throws {
-        struct Body: Encodable { let line: Int; let text: String; let done: Bool }
-        let _: Nothing = try await ask("POST", "documents/\(workspace)/\(id)/step", Body(line: step.line, text: step.text, done: done))
     }
 
     func makeSpace(_ name: String) async throws {
@@ -402,12 +307,10 @@ nonisolated struct PiClient: Sendable {
     }
 
     /// Starts a session; without `text` it waits for its first message, under `name`.
-    func start(in place: String?, name: String? = nil, text: String?, requestId: String, model: ModelChoice? = nil, machine: String? = nil) async throws -> String {
+    func start(in place: String?, name: String? = nil, text: String?, requestId: String, model: ModelChoice? = nil) async throws -> String {
         struct Made: Decodable { let id: String }
-        struct Body: Encodable { let place: String?; let name: String?; let text: String?; let requestId: String; let model: ModelChoice?; let location: At? }
-        /// A folder of its own on that machine.
-        struct At: Encodable { var kind = "scratch"; let machine: String }
-        let made: Made = try await ask("POST", "sessions", Body(place: place, name: name, text: text, requestId: requestId, model: model, location: machine.map { At(machine: $0) }))
+        struct Body: Encodable { let place: String?; let name: String?; let text: String?; let requestId: String; let model: ModelChoice? }
+        let made: Made = try await ask("POST", "sessions", Body(place: place, name: name, text: text, requestId: requestId, model: model))
         return made.id
     }
 

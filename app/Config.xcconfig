@@ -1,3 +1,6 @@
 // What signs the app. install.sh writes yours to Local.xcconfig, which git ignores.
 ROAM_BUNDLE_ID = dev.pim-for-pi-roam.app
+// The name and icon on the home screen, and the assets they come from (`Local/`, also ignored by git), may be your own.
+ROAM_NAME = Pim
+ROAM_ICON = AppIcon
 #include? "Local.xcconfig"

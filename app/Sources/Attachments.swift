@@ -81,7 +81,7 @@ struct AttachMenu: View {
             }
         } label: {
             Group {
-                if loading { ProgressView() } else { Image(systemName: "plus").font(.pi(.body).weight(.medium)) }
+                if loading { ProgressView() } else { Image(systemName: "plus").font(.system(size: 18)) }
             }
             .frame(width: 44, height: 44)
             .contentShape(.rect)
@@ -164,7 +164,7 @@ struct AttachmentStrip: View {
                         }
                 }
             }
-            .padding(6)
+            .padding(10)
         }
         .scrollIndicators(.hidden)
     }
@@ -178,7 +178,7 @@ struct AttachmentThumb: View {
         if let preview = file.preview {
             Image(uiImage: preview).resizable().scaledToFill()
                 .frame(width: size, height: size)
-                .clipShape(.rect(cornerRadius: 12))
+                .clipShape(.rect(cornerRadius: Theme.corner))
                 .accessibilityLabel(file.name)
         } else {
             FileChip(name: file.name)
@@ -198,7 +198,7 @@ struct FileChip: View {
             .padding(.vertical, 11)
             .frame(maxWidth: 220)
             .fixedSize(horizontal: true, vertical: false)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+            .background(Theme.fill, in: .rect(cornerRadius: Theme.corner))
     }
 }
 
@@ -218,9 +218,9 @@ struct SentFileView: View {
                     if let image {
                         Image(uiImage: image).resizable().scaledToFit()
                             .frame(maxWidth: 220, maxHeight: 280)
-                            .clipShape(.rect(cornerRadius: 14))
+                            .clipShape(.rect(cornerRadius: Theme.corner))
                     } else {
-                        RoundedRectangle(cornerRadius: 14).fill(.fill.tertiary).frame(width: 130, height: 200).overlay { ProgressView() }
+                        RoundedRectangle(cornerRadius: Theme.corner).fill(Theme.fill).frame(width: 130, height: 200).overlay { ProgressView() }
                     }
                 }
                 .buttonStyle(.plain)
@@ -229,7 +229,7 @@ struct SentFileView: View {
                 FileChip(name: file.name)
             }
             if file.opened == false {
-                Text("Pi couldn’t open this file.").font(.pi(.footnote)).foregroundStyle(.red)
+                Text("Pi couldn’t open this file.").font(.pi(.footnote)).foregroundStyle(Theme.negative)
             }
         }
         .task(id: file.path) { await load() }

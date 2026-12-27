@@ -88,11 +88,11 @@ enum Notifier {
 /// Opens the session a tapped notification names.
 final class NotificationTaps: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationTaps()
-    var open: ((Route) -> Void)?
+    var open: ((_ id: String, _ name: String) -> Void)?
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let id = info["session"] as? String, let name = info["name"] as? String else { return }
-        await MainActor.run { NotificationTaps.shared.open?(.session(id: id, name: name)) }
+        await MainActor.run { NotificationTaps.shared.open?(id, name) }
     }
 }

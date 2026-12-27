@@ -1,9 +1,16 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "khosla.ios",
-	"version": "0.8.0",
+	"version": "1.0.0",
 	"title": "Pim",
-	"description": "Serves your sessions, spaces and goals as plain JSON over HTTP, for Pim, an unofficial iPhone app, to the person each request is signed in as.",
+	"description": "Serves your sessions and projects as plain JSON over HTTP, for Pim, an unofficial iPhone app, to the person each request is signed in as.",
 	"icon": "smartphone",
-	"requires": ["pi.harness", "pi.sessions", "pi.sign-in", "pi.coding", "pi.providers", "pi.files", "pi.prompt", "pi.environments", "pi.ssh", "pi.agent-to-agent", "pi.markdown-documents"]
+	"requires": [
+		"pi.harness",
+		"pi.sessions",
+		"pi.sign-in",
+		"pi.coding",
+		"pi.providers",
+		"pi.files"
+	]
 }

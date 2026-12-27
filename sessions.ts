@@ -26,7 +26,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { AgentConversation, AgentKind, type LocationChoiceInput, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, AgentKind, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { type Attached, filePart } from "./attachments.ts";
 import { PINNED } from "./manage.ts";
@@ -212,14 +212,14 @@ export async function stopSession(
 
 /** A new session in `place` (`""`: right below Pi) with the place's defaults (its model `model` when given), named by its first message `text`; without one it waits for it (its files land first), named `name` then: the files' names would be part of the message's. */
 export async function startSession(
-	{ place, name, text, requestId, model, location }: { place: string; name?: string; text?: string; requestId: string; model?: ModelChoice; location?: LocationChoiceInput },
+	{ place, name, text, requestId, model }: { place: string; name?: string; text?: string; requestId: string; model?: ModelChoice },
 	ctx: Caller,
 ) {
 	const workspace = place === "" ? PI_WORKSPACE : (place as WorkspaceId);
 	const make = withTicks(await ctx.get(Workspace, { workspace }), "make");
 	if (make === undefined) throw forbidden("ios: you may not start sessions here");
 	const made = await make.makeWorkspace(
-		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(model === undefined ? {} : { model }), ...(location === undefined ? {} : { location }) } },
+		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(model === undefined ? {} : { model }) } },
 		ctx,
 	);
 	const session = sessionOf(made.workspace);

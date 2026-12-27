@@ -4,3 +4,4 @@ app/Roam.xcodeproj/
 app/Info.plist
 app/Local.xcconfig
 app/build/
+app/Local/

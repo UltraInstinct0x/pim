@@ -16,22 +16,14 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { checkValue, Http, type HttpRequest, type HttpResponse, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
-import { LocationChoiceInput } from "@earendil-works/pi-roam/v1/sessions";
-import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
 import { type Attached, attach } from "./attachments.ts";
 import { agentsOf, answer, decline, type Waiting, waiting, workOf } from "./board.ts";
-import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
-import { documents, readDocument, setStep } from "./documents.ts";
-import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
 
 type Answer = Extract<HttpResponse, { readonly kind: "json" }>["value"];
 type Handler = (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>) => Promise<Answer>;
-
-/** The spaces a chief works in. */
-const Spaces = arr(str({ min: 1, max: 200 }), { max: 100 });
 
 /** The files a message may come with. */
 const FilesSent = arr(
@@ -43,18 +35,13 @@ const FilesSent = arr(
 const TEXT_MAX = 100_000;
 
 export default defineFacet((host) => {
-	serveChiefs(host);
 	contribute(host, iosPlugin.id("routes"), (self) => {
 		const runtime = self.registry(ServerRuntime);
 		self.contribute(Http, {
 			routes: {
 				[`GET ${iosPlugin.route("home")}`]: route((_request, ctx) => board(ctx)),
 				[`POST ${iosPlugin.route("spaces")}`]: route(async (request, ctx) => {
-					const made = await makeSpace(text(await fields(request), "name", 60).trim(), runtime.value.home, ctx);
-					// The chief works in every space made in the app, as in those it was let into.
-					const { chief } = await board(ctx);
-					if (chief !== null) await letInto(made.id, chief, ctx);
-					return made;
+					return makeSpace(text(await fields(request), "name", 60).trim(), runtime.value.home, ctx);
 				}),
 				[`POST ${iosPlugin.route("spaces/:space/name")}`]: route(async (request, ctx) => {
 					await rename(request.params.space!, text(await fields(request), "name", 200).trim(), ctx);
@@ -81,14 +68,6 @@ export default defineFacet((host) => {
 					await move(request.params.session!, place ?? "", ctx);
 					return {};
 				}),
-				[`POST ${iosPlugin.route("chief")}`]: route(async (request, ctx) => {
-					const { spaces } = await fields(request);
-					const problem = checkValue(Spaces, spaces);
-					if (problem !== undefined) throw invalid("args", `ios: the spaces: ${problem}`);
-					const { sessions } = await home(ctx);
-					// Cast: checked against its schema right above.
-					return setChief(spaces as string[], (session) => sessions.some(({ id }) => id === session), ctx);
-				}),
 				[`POST ${iosPlugin.route("questions/:question/answer")}`]: route(async (request, ctx) => {
 					await answer(request.params.question!, text(await fields(request), "text", 4000), ctx);
 					return {};
@@ -100,25 +79,6 @@ export default defineFacet((host) => {
 				[`GET ${iosPlugin.route("sessions/:session/agents")}`]: route((request, ctx) =>
 					agentsOf(request.params.session!, ctx),
 				),
-				[`GET ${iosPlugin.route("machines")}`]: route((request, ctx) => machines(request.query.get("place") ?? "", ctx)),
-				[`POST ${iosPlugin.route("machines/scan")}`]: route(async (request, ctx) => scan(addressOf(await fields(request)), ctx)),
-				[`POST ${iosPlugin.route("machines")}`]: route(async (request, ctx) => {
-					const body = await fields(request);
-					const name = text(body, "name", 200).trim();
-					if (body.box !== undefined) return addVakna(name, text(body, "box", 128).trim(), ctx);
-					const problem = checkValue(SshHostKeys, body.keys);
-					if (problem !== undefined) throw invalid("args", `ios: the keys: ${problem}`);
-					// Cast: checked against its schema right above.
-					return addServer(name, addressOf(body), body.keys as string[], ctx);
-				}),
-				[`GET ${iosPlugin.route("sessions/:session/location")}`]: route((request, ctx) =>
-					placeOfWork(request.params.session!, ctx),
-				),
-				[`POST ${iosPlugin.route("sessions/:session/location")}`]: route(async (request, ctx) => {
-					const body = await fields(request);
-					await moveWork(request.params.session!, text(body, "machine", 200), text(body, "folder", 4096), ctx);
-					return {};
-				}),
 				[`GET ${iosPlugin.route("sessions/:session/steps/:entry")}`]: route((request, ctx) => {
 					const entry = Number(request.params.entry);
 					if (!Number.isSafeInteger(entry) || entry < 1) throw invalid("args", "ios: no such step");
@@ -135,18 +95,6 @@ export default defineFacet((host) => {
 					await setModel(request.params.session!, modelOf(await fields(request)), ctx);
 					return {};
 				}),
-				[`GET ${iosPlugin.route("documents")}`]: route((_request, ctx) => documents(ctx)),
-				[`GET ${iosPlugin.route("documents/:workspace/:document")}`]: route((request, ctx) =>
-					readDocument(request.params.workspace!, request.params.document!, ctx),
-				),
-				[`POST ${iosPlugin.route("documents/:workspace/:document/step")}`]: route(async (request, ctx) => {
-					const body = await fields(request);
-					const { line, done } = body;
-					if (typeof line !== "number" || typeof done !== "boolean") throw invalid("args", "ios: `line` and `done` are needed");
-					const step = { line, done, text: text(body, "text", TEXT_MAX) };
-					await setStep(request.params.workspace!, request.params.document!, step, ctx);
-					return {};
-				}),
 				[`POST ${iosPlugin.route("sessions")}`]: route(async (request, ctx) => {
 					const body = await fields(request);
 					const place = body.place === undefined ? "" : text(body, "place", 200);
@@ -154,8 +102,7 @@ export default defineFacet((host) => {
 					const first = body.text === undefined ? {} : { text: text(body, "text", TEXT_MAX) };
 					const name = body.name === undefined ? {} : { name: text(body, "name", 200).trim() };
 					const said = { ...first, ...name, requestId: text(body, "requestId", 100) };
-					const at = body.location === undefined ? {} : { location: locationOf(body.location) };
-					return startSession({ place, ...said, ...model, ...at }, ctx);
+					return startSession({ place, ...said, ...model }, ctx);
 				}),
 				[`GET ${iosPlugin.route("sessions/:session")}`]: route((request, ctx) =>
 					readSession(request.params.session!, request.query.get("agent") ?? undefined, seenOf(request), ctx),
@@ -202,9 +149,9 @@ export default defineFacet((host) => {
 	});
 });
 
-/** Home: the spaces and sessions, what the working ones do, what waits for the person, and their chief. */
+/** Home: the spaces and sessions, what the working ones do, and what waits for the person. */
 async function board(ctx: Ctx<PiRoamPrincipal>) {
-	const [{ places, sessions }, questions, made] = await Promise.all([home(ctx), waiting(ctx), chiefOf(ctx)]);
+	const [{ places, sessions }, questions] = await Promise.all([home(ctx), waiting(ctx)]);
 	const works = await Promise.all(sessions.map(({ id, state }) => (state === "working" ? workOf(id, ctx) : null)));
 	const asking = new Set(questions.map(({ session }: Waiting) => session));
 	return {
@@ -215,7 +162,6 @@ async function board(ctx: Ctx<PiRoamPrincipal>) {
 			work: works[index] ?? null,
 		})),
 		questions,
-		chief: sessions.some(({ id }) => id === made) ? made : null,
 	};
 }
 
@@ -253,23 +199,6 @@ async function fields(request: HttpRequest): Promise<Readonly<Record<string, unk
 	const body = await request.json();
 	if (typeof body !== "object" || body === null || Array.isArray(body)) throw invalid("args", "ios: an object is needed");
 	return body;
-}
-
-/** `body`'s SSH address, checked as Pi checks it. */
-function addressOf({ host, user, port }: Readonly<Record<string, unknown>>): Address {
-	const address = { host, ...(user === undefined || user === "" ? {} : { user }), ...(port === undefined ? {} : { port }) };
-	const problem = checkValue(SshAddress, address);
-	if (problem !== undefined) throw invalid("args", "That isn’t an address SSH can use.");
-	// Cast: checked against its schema right above.
-	return address as Address;
-}
-
-/** `value` as where a session works, checked. */
-function locationOf(value: unknown): LocationChoiceInput {
-	const problem = checkValue(LocationChoiceInput, value);
-	if (problem !== undefined) throw invalid("args", `ios: the location: ${problem}`);
-	// Cast: checked against its schema right above.
-	return value as LocationChoiceInput;
 }
 
 /** `value` as a message's files, checked: what `files` answered for each. */

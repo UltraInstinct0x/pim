@@ -15,17 +15,15 @@ struct StepsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if steps.count > 1 {
-                Button { withAnimation(.snappy) { isOpen.toggle() } } label: {
+                Button { withAnimation(.snappy(duration: 0.2)) { isOpen.toggle() } } label: {
                     HStack(spacing: 8) {
-                        Text(summary).lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.pi(.caption).weight(.semibold))
-                            .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        Text("\(summary) · \(steps.count) steps\(failed == 0 ? Text("") : Text(" · \(failed) failed").foregroundStyle(Theme.negative))").lineLimit(1)
                         Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).rotationEffect(.degrees(isOpen ? 90 : 0))
                     }
                     .font(.pi(.subheadline))
-                    .foregroundStyle(.secondary)
-                    .frame(minHeight: 40)
+                    .foregroundStyle(Theme.muted)
+                    .frame(minHeight: 36)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -38,11 +36,11 @@ struct StepsView: View {
             if live, !tail.isEmpty {
                 Text(tail)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.muted)
                     .lineLimit(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(.fill.quaternary, in: .rect(cornerRadius: 8))
+                    .background(Theme.fill, in: .rect(cornerRadius: Theme.corner))
                     .padding(.leading, 32)
                     .accessibilityLabel("Output: \(tail)")
             }
@@ -56,6 +54,8 @@ struct StepsView: View {
         if isOpen || steps.count == 1 { return all }
         return live ? all.suffix(3) : []
     }
+
+    private var failed: Int { steps.count { $0.state == .failed } }
 
     /// "Ran 3 commands, edited 2 files": in the order they first happened.
     private var summary: String {
@@ -72,28 +72,27 @@ struct StepLine: View {
     let step: Step
     let running: Bool
     let onOpen: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 10) {
                 Image(systemName: step.sort.icon)
                     .font(.pi(.footnote))
-                    .foregroundStyle(step.state == .failed ? .red : .secondary)
-                    .symbolEffect(.pulse, isActive: running && !still)
-                    .frame(width: 22)
+                    .foregroundStyle(step.state == .failed ? Theme.negative : Theme.muted)
+                    .opacity(running ? 0 : 1)
+                    .overlay { if running { Comet() } }
+                    .frame(width: 20)
                 words.lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 if let added = step.added, let removed = step.removed {
-                    Text("+\(added)").foregroundStyle(Look.added)
-                    Text("−\(removed)").foregroundStyle(.red)
+                    Text("+\(added)").foregroundStyle(Theme.positive)
+                    Text("−\(removed)").foregroundStyle(Theme.negative)
                 }
-                if running { ProgressView().controlSize(.mini) }
-                if step.state == .failed { Text("Failed").foregroundStyle(.red) }
+                if step.state == .failed { Text("Failed").foregroundStyle(Theme.negative) }
             }
             .font(.pi(.subheadline))
             .monospacedDigit()
-            .frame(minHeight: 40)
+            .frame(minHeight: 38)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -107,7 +106,7 @@ struct StepLine: View {
         case .command, .search: Text(object).font(.footnote.monospaced())
         default: Text(object)
         }
-        return Text("\(Text(verb).foregroundStyle(.secondary)) \(what)")
+        return Text("\(Text(verb).foregroundStyle(Theme.muted)) \(what)")
     }
 
     private var verb: String {
@@ -143,11 +142,11 @@ struct StepSheet: View {
                     if let detail {
                         if !detail.diff.isEmpty { DiffText(diff: detail.diff) } else if !detail.input.isEmpty { block("Input", detail.input) }
                         if detail.diff.isEmpty || detail.failed {
-                            if detail.output.isEmpty { Text("No output").foregroundStyle(.secondary) } else { block(detail.failed ? "Error" : "Output", detail.output) }
+                            if detail.output.isEmpty { Text("No output").foregroundStyle(Theme.muted) } else { block(detail.failed ? "Error" : "Output", detail.output) }
                         }
-                        if detail.cut { Text("Cut here. The rest is in Pi Roam.").font(.pi(.footnote)).foregroundStyle(.secondary) }
+                        if detail.cut { Text("Cut here. The rest is in Pi Roam.").font(.pi(.footnote)).foregroundStyle(Theme.muted) }
                     } else if error == nil {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 160)
+                        Comet(size: 22).frame(maxWidth: .infinity, minHeight: 160)
                     }
                 }
                 .padding(20)
@@ -165,6 +164,7 @@ struct StepSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .sheetLook()
         .task {
             do {
                 guard let entry = step.entry, let id = step.id else { return }
@@ -186,10 +186,10 @@ struct StepSheet: View {
 
     private func block(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.pi(.subheadline).weight(.semibold)).foregroundStyle(.secondary)
+            Text(title).font(.pi(.subheadline).weight(.semibold)).foregroundStyle(Theme.muted)
             ScrollView(.horizontal) { Text(text).font(.footnote.monospaced()).textSelection(.enabled).padding(12) }
                 .scrollIndicators(.hidden)
-                .background(.fill.quaternary, in: .rect(cornerRadius: 10))
+                .background(Theme.fill, in: .rect(cornerRadius: Theme.corner))
         }
     }
 }
@@ -204,18 +204,18 @@ struct DiffText: View {
                 ForEach(Array(diff.split(separator: "\n", omittingEmptySubsequences: false).enumerated()), id: \.offset) { _, line in
                     Text(line.isEmpty ? " " : String(line))
                         .font(.footnote.monospaced())
-                        .foregroundStyle(line.first == "+" || line.first == "-" ? .primary : .secondary)
+                        .foregroundStyle(line.first == "+" || line.first == "-" ? Theme.text : Theme.muted)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 2)
                         .frame(minWidth: 340, maxWidth: .infinity, alignment: .leading)
-                        .background(line.first == "+" ? Look.added.opacity(0.2) : line.first == "-" ? Color.red.opacity(0.14) : .clear)
+                        .background(line.first == "+" ? Theme.positive.opacity(0.2) : line.first == "-" ? Theme.negative.opacity(0.14) : .clear)
                 }
             }
             .padding(.vertical, 8)
             .textSelection(.enabled)
         }
         .scrollIndicators(.hidden)
-        .background(.fill.quaternary, in: .rect(cornerRadius: 10))
+        .background(Theme.fill, in: .rect(cornerRadius: Theme.corner))
     }
 }
 

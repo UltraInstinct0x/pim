@@ -7,23 +7,23 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
     SWIFT_APPROACHABLE_CONCURRENCY: YES
-    MARKETING_VERSION: "0.8.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
 targets:
   Roam:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, { path: Local, optional: true }]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(ROAM_ICON)
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Pim
+        CFBundleDisplayName: $(ROAM_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

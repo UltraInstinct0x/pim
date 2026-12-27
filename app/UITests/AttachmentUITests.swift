@@ -9,11 +9,12 @@ final class AttachmentUITests: XCTestCase {
         guard let link = ProcessInfo.processInfo.environment["ROAM_LINK"] else { throw XCTSkip("no ROAM_LINK") }
         let app = XCUIApplication()
         app.launchEnvironment["ROAM_LINK"] = link
+        app.launchEnvironment["ROAM_FRESH"] = "1"
         app.launch()
-        XCTAssertTrue(app.staticTexts["Spaces"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["What do you want to do?"].waitForExistence(timeout: 20))
         pickPicture(app)
         shot("a1-picked")
-        let ask = app.textViews["Ask Pi"].exists ? app.textViews["Ask Pi"] : app.textFields["Ask Pi"]
+        let ask = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue BEGINSWITH 'Message'")).firstMatch
         ask.tap()
         ask.typeText("This card is cut off")
         app.buttons["Send"].tap()
@@ -24,7 +25,6 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["This card is cut off"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["Order of work"].waitForExistence(timeout: 20))
         shot("a2-sent")
-        XCTAssertTrue(app.navigationBars["This card is cut off"].exists)
         sent.firstMatch.tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
         shot("a3-open")

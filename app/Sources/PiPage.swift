@@ -43,7 +43,7 @@ struct PiPage: View {
             let view = WKWebView(frame: .zero, configuration: configuration)
             view.navigationDelegate = context.coordinator
             view.isOpaque = false
-            view.backgroundColor = UIColor(Look.canvas)
+            view.backgroundColor = UIColor(Theme.canvas)
             if let url = URL(string: path, relativeTo: account.origin) { view.load(URLRequest(url: url)) }
             return view
         }

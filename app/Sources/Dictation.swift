@@ -8,7 +8,7 @@ final class Dictation {
     private(set) var isOn = false
     private(set) var since = Date.now
     /// How loud the last moments were, 0 to 1, the newest last.
-    private(set) var levels = [Double](repeating: 0, count: 40)
+    private(set) var levels = [Double](repeating: 0, count: 28)
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -16,7 +16,7 @@ final class Dictation {
     /// Listens until `stop`; `heard` gets the words so far, whole each time.
     func start(heard: @escaping (String) -> Void) async throws {
         guard await Self.mayListen() else {
-            throw PiError.refused("Allow the microphone and speech recognition for Pim in Settings.")
+            throw PiError.refused("Allow the microphone and speech recognition for \(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "this app") in Settings.")
         }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
             throw PiError.refused("Speech recognition isn’t available right now.")
@@ -127,11 +127,11 @@ struct DictationMeter: View {
         HStack(spacing: 10) {
             HStack(spacing: 3) {
                 ForEach(Array(dictation.levels.enumerated()), id: \.offset) { _, level in
-                    Capsule().fill(Pixel.action).frame(maxWidth: 3).frame(height: 3 + 23 * level)
+                    Capsule().fill(Theme.primary).frame(maxWidth: 3).frame(height: 3 + 23 * level)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 28)
-            Text(dictation.since, style: .timer).monospacedDigit().font(.pi(.footnote)).foregroundStyle(.secondary)
+            Text(dictation.since, style: .timer).monospacedDigit().font(.pi(.footnote)).foregroundStyle(Theme.muted)
         }
         .accessibilityElement()
         .accessibilityLabel("Listening")

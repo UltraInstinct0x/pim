@@ -15,6 +15,8 @@ nonisolated enum Cache {
         try? JSONEncoder().encode(value).write(to: folder.appending(path: name), options: options)
     }
 
+    static func drop(_ name: String) { try? FileManager.default.removeItem(at: folder.appending(path: name)) }
+
     static func clear() {
         try? FileManager.default.removeItem(at: folder)
     }

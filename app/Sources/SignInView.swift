@@ -11,19 +11,22 @@ struct SignInView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                AppMark(size: 64).padding(.top, 72)
+                Mark(size: 56).padding(.top, 72)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Use Pi Roam from your iPhone").font(.pi(.largeTitle).weight(.medium))
-                    Text("Pim, an unofficial app").foregroundStyle(.secondary)
+                    Text("Pi Roam on your iPhone").font(.pi(.title).weight(.semibold))
+                    Text("An unofficial app").foregroundStyle(Theme.muted)
                 }
                 Text("To sign in, open Pi Roam on your computer, go to **Your settings**, then **Sign-ins and security**, and choose **Sign in another device**. Scan the code it shows, or paste its link.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.muted)
                 if DataScannerViewController.isSupported {
                     Button { scans = true } label: {
-                        Label("Scan code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity, minHeight: 34)
+                        Label("Scan code", systemImage: "qrcode.viewfinder")
+                            .fontWeight(.medium)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(Color(red: 42 / 255, green: 101 / 255, blue: 129 / 255), in: .rect(cornerRadius: Theme.corner))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .foregroundStyle(Color(.systemBackground))
+                    .buttonStyle(.plain)
                 }
                 HStack {
                     TextField("Sign-in link", text: $link)
@@ -41,12 +44,15 @@ struct SignInView: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(minHeight: 52)
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator) }
+                .background(Theme.fill, in: .rect(cornerRadius: Theme.corner))
+                .outlined(Theme.edge)
                 if let error { Notice(text: error) }
             }
             .padding(.horizontal, 24)
         }
-        .tint(.primary)
+        .background(Theme.canvas.ignoresSafeArea())
+        .foregroundStyle(Theme.text)
+        .tint(Theme.link)
         .sheet(isPresented: $scans) {
             CodeScanner { code in
                 scans = false
@@ -68,40 +74,6 @@ struct SignInView: View {
                 self.error = error.localizedDescription
             }
         }
-    }
-}
-
-struct AccountView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var asks = false
-    /// A session was started from here.
-    let onStarted: (String) -> Void
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                NavigationLink("Machines", value: 0)
-                LabeledContent("Pi", value: model.client?.account.origin.host() ?? "")
-                Button("Sign out", role: .destructive) { asks = true }
-                    .confirmationDialog("Sign out of this Pi?", isPresented: $asks, titleVisibility: .visible) {
-                        Button("Sign out", role: .destructive) { Task { await model.signOut() } }
-                    }
-                Section {} footer: {
-                    Text("Pim is an unofficial app for Pi Roam, which is made by Earendil. It isn’t made or endorsed by them.")
-                }
-            }
-            .navigationDestination(for: Int.self) { _ in
-                MachinesView { id in
-                    dismiss()
-                    onStarted(id)
-                }
-            }
-            .navigationTitle("Account")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-        }
-        .presentationDetents([.medium, .large])
     }
 }
 

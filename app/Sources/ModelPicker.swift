@@ -10,14 +10,13 @@ struct ModelButton: View {
     var body: some View {
         let list = model.models[target]
         Button { picks = true } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Text(list?.chosen?.name ?? (list == nil ? "Model" : "Choose a model")).lineLimit(1)
-                Image(systemName: "chevron.down").font(.pi(.caption2).weight(.semibold))
+                if let list, list.chosen?.reasoning == true, let level = list.current?.thinking, level != "off" { Text(level).foregroundStyle(Theme.muted) }
             }
             .font(.pi(.subheadline))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
+            .padding(.horizontal, 2)
+            .frame(minHeight: 36)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -65,12 +64,14 @@ struct ModelPicker: View {
                     ProgressView().frame(maxWidth: .infinity)
                 }
             }
+            .onCanvas()
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
             .navigationTitle("Model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
         .presentationDetents([.medium, .large])
+        .sheetLook()
         .sensoryFeedback(.selection, trigger: list?.current)
         .task {
             do {
@@ -89,7 +90,7 @@ struct ModelPicker: View {
             HStack {
                 Text(option.name)
                 Spacer()
-                if isChosen { Image(systemName: "checkmark").foregroundStyle(Pixel.blue).fontWeight(.semibold) }
+                if isChosen { Image(systemName: "checkmark").foregroundStyle(Theme.primary).fontWeight(.semibold) }
             }
             .contentShape(.rect)
         }

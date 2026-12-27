@@ -4,13 +4,8 @@ import SwiftUI
 /// A wide table scrolls sideways.
 struct MarkdownText: View {
     private let blocks: [Block]
-    private let onStep: ((OpenStep, Bool) -> Void)?
 
-    /// `onStep` checks a step off or opens it again; without it, checkboxes only show.
-    init(_ source: String, onStep: ((OpenStep, Bool) -> Void)? = nil) {
-        self.onStep = onStep
-        blocks = Block.parse(source)
-    }
+    init(_ source: String) { blocks = Block.parse(source) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -20,18 +15,18 @@ struct MarkdownText: View {
                 case .heading(let level, let text): Text(inline(text)).font(level == 1 ? .pi(.title2).bold() : .pi(.headline).weight(.semibold)).padding(.top, 4)
                 case .item(let marker, let depth, let text):
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(marker).foregroundStyle(.secondary).monospacedDigit()
+                        Text(marker).foregroundStyle(Theme.muted).monospacedDigit()
                         Text(inline(text)).lineSpacing(3)
                     }
                     .padding(.leading, CGFloat(depth) * 18)
                 case .step(let step, let done, let depth):
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        CheckBox(done: done, label: step.text) { onStep?(step, !done) }
-                            .disabled(onStep == nil)
-                        Text(inline(step.text)).foregroundStyle(done ? .secondary : .primary).strikethrough(done)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: done ? "checkmark.square" : "square").font(.system(size: 15)).foregroundStyle(Theme.muted)
+                        Text(inline(step.text)).foregroundStyle(done ? Theme.muted : Theme.text).strikethrough(done)
                     }
-                    .padding(.leading, CGFloat(depth) * 22 - 11)
-                    .padding(.vertical, -6)
+                    .padding(.leading, CGFloat(depth) * 22)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(done ? "Done" : "Not done")
                 case .table(let rows):
                     ScrollView(.horizontal) {
                         Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 10) {
@@ -47,11 +42,11 @@ struct MarkdownText: View {
                         .font(.pi(.subheadline))
                     }
                     .scrollIndicators(.hidden)
-                case .quote(let text): Text(inline(text)).italic().foregroundStyle(.secondary).padding(.leading, 14)
+                case .quote(let text): Text(inline(text)).italic().foregroundStyle(Theme.muted).padding(.leading, 14)
                 case .code(let code):
                     ScrollView(.horizontal) { Text(code).font(.footnote.monospaced()).padding(12) }
                         .scrollIndicators(.hidden)
-                        .background(.fill.quaternary, in: .rect(cornerRadius: 10))
+                        .background(Theme.fill, in: .rect(cornerRadius: Theme.corner))
                 }
             }
         }
@@ -72,7 +67,7 @@ nonisolated enum Block: Equatable {
     case text(String)
     case heading(Int, String)
     case item(marker: String, depth: Int, String)
-    /// A checkbox, by its line in the source: what Pi's `step` route takes.
+    /// A checkbox.
     case step(OpenStep, done: Bool, depth: Int)
     /// Rows of cells, the header first.
     case table([[String]])
