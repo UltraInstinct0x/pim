@@ -18,6 +18,14 @@
 	-webkit-tap-highlight-color: transparent;
 }
 
+/* From the home screen iOS blurs what is right below the clock, titles too, unless what stands there is fixed. */
+@media (display-mode: standalone) {
+	.app {
+		position: fixed;
+		inset: 0;
+	}
+}
+
 .app :is(button, a) {
 	touch-action: manipulation;
 }

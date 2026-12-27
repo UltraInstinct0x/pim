@@ -6,6 +6,7 @@
   message box, files and widgets. Open it from Pi's apps, or put it on a phone's home screen from
   `/x/khosla.ios/phone`: no Xcode, no signing, and it works on Android too.
 - Alerts on a phone when Pi needs you, is done or failed, encrypted for that phone, ended with its sign-in.
+- From the home screen, titles under the clock stay sharp on iOS 27.
 - The iPhone app in `app/` keeps working.
 
 ## [0.8.0]
