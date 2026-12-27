@@ -5,22 +5,46 @@ final class WebUITests: XCTestCase {
     @MainActor
     func testHomeScreen() throws {
         continueAfterFailure = false
+        let (web, icon) = try putOnHomeScreen()
+        snap("w7-app")
+        let field = web.textViews.firstMatch
+        field.tap()
+        Thread.sleep(forTimeInterval: 2)
+        snap("w8-keyboard")
+        field.typeText("What is next?")
+        web.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(web.staticTexts["Order of work"].waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 1)
+        snap("w9-session")
+        web.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(web.staticTexts["Spaces"].waitForExistence(timeout: 5))
+        web.terminate()
+        icon.tap()
+        XCTAssertTrue(web.staticTexts["Spaces"].waitForExistence(timeout: 15))
+        snap("w10-again")
+    }
+}
+
+extension XCTestCase {
+    /// Opens Pim in Safari, puts it on the home screen, and signs in there with the copied link.
+    @MainActor
+    func putOnHomeScreen() throws -> (app: XCUIApplication, icon: XCUIElement) {
         guard let link = ProcessInfo.processInfo.environment["ROAM_LINK"], let origin = link.components(separatedBy: "/_pi-roam").first else { throw XCTSkip("no ROAM_LINK") }
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         safari.launch()
         for name in ["Continue", "Not Now", "Skip"] where safari.buttons[name].waitForExistence(timeout: 1) { safari.buttons[name].tap() }
-        go(safari, link)
+        visit(safari, link)
         Thread.sleep(forTimeInterval: 5)
-        go(safari, "\(origin)/?app=khosla.ios.app")
+        visit(safari, "\(origin)/?app=khosla.ios.app")
         XCTAssertTrue(safari.webViews.staticTexts["Needs you"].waitForExistence(timeout: 30))
-        shot("w1-safari")
-        go(safari, "\(origin)/x/khosla.ios/phone")
+        snap("w1-safari")
+        visit(safari, "\(origin)/x/khosla.ios/phone")
         let copy = safari.webViews.buttons["Copy sign-in"]
         XCTAssertTrue(copy.waitForExistence(timeout: 15))
         copy.tap()
         XCTAssertTrue(safari.webViews.staticTexts["Copied. Now add Pim to your home screen."].waitForExistence(timeout: 10))
-        shot("w2-phone-page")
+        snap("w2-phone-page")
         // Share, Add to Home Screen, Add.
         if !safari.buttons["ShareButton"].exists, safari.buttons["MoreMenuButton"].exists { safari.buttons["MoreMenuButton"].tap() }
         let share = safari.buttons.matching(NSPredicate(format: "identifier == 'ShareButton' OR label == 'Share'")).firstMatch
@@ -32,53 +56,38 @@ final class WebUITests: XCTestCase {
             if more.exists, more.isHittable { more.tap() } else { safari.swipeUp() }
             Thread.sleep(forTimeInterval: 1)
         }
-        shot("w3-share")
+        snap("w3-share")
         add.tap()
-        let confirm = safari.buttons["Add"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
-        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: confirm)], timeout: 20)
-        shot("w4-add")
-        confirm.tap()
+        // Tapped where it is, through the home screen: asked for through Safari, the test sometimes waits for its sheet
+        // to settle for good.
+        Thread.sleep(forTimeInterval: 7)
+        snap("w4-add")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.115)).tap()
         Thread.sleep(forTimeInterval: 2)
         let icon = springboard.icons["Pim"].firstMatch
         if !icon.waitForExistence(timeout: 5) { XCUIDevice.shared.press(.home); _ = icon.waitForExistence(timeout: 5) }
-        shot("w5-home-screen")
+        snap("w5-home-screen")
         icon.tap()
         let web = XCUIApplication(bundleIdentifier: "com.apple.webapp")
         let paste = web.buttons["Paste sign-in"]
         XCTAssertTrue(paste.waitForExistence(timeout: 15))
-        shot("w6-first")
+        snap("w6-first")
         paste.tap()
         // The system's own bubble asks once more.
         for app in [web, springboard] { let ok = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch; if ok.waitForExistence(timeout: 3) { ok.tap(); break } }
         XCTAssertTrue(web.staticTexts["Needs you"].waitForExistence(timeout: 20))
         Thread.sleep(forTimeInterval: 1)
-        shot("w7-app")
-        let field = web.textViews.firstMatch
-        field.tap()
-        Thread.sleep(forTimeInterval: 2)
-        shot("w8-keyboard")
-        field.typeText("What is next?")
-        web.buttons["Send"].firstMatch.tap()
-        XCTAssertTrue(web.staticTexts["Order of work"].waitForExistence(timeout: 20))
-        Thread.sleep(forTimeInterval: 1)
-        shot("w9-session")
-        web.buttons["Back"].firstMatch.tap()
-        XCTAssertTrue(web.staticTexts["Spaces"].waitForExistence(timeout: 5))
-        web.terminate()
-        icon.tap()
-        XCTAssertTrue(web.staticTexts["Spaces"].waitForExistence(timeout: 15))
-        shot("w10-again")
+        return (web, icon)
     }
 
     @MainActor
-    private func go(_ safari: XCUIApplication, _ address: String) {
+    func visit(_ safari: XCUIApplication, _ address: String) {
         safari.open(URL(string: address)!)
         Thread.sleep(forTimeInterval: 1)
     }
 
     @MainActor
-    private func shot(_ name: String) {
+    func snap(_ name: String) {
         let it = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         it.name = name
         it.lifetime = .keepAlways

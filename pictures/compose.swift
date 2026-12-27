@@ -1,3 +1,4 @@
+// PIM_TITLE and PIM_LINE replace the words beside them.
 // Puts screenshots into phones: compose <out> <width> <height> <light|dark> <title: 0|1> <phone height> <picture>...
 import AppKit
 
@@ -69,6 +70,7 @@ if pictures.isEmpty {
 var left = 0.0
 if hasTitle {
     let x = width * 0.055
+    let words = ProcessInfo.processInfo.environment
     func write(_ words: String, _ size: Double, _ weight: NSFont.Weight, _ color: NSColor, top: Double) {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = 1.02
@@ -80,8 +82,8 @@ if hasTitle {
     }
     mark(x: x, top: height * 0.86, size: height * 0.13)
     write("Pim", 0.05, .semibold, soft, top: 0.305)
-    write("Use Pi Roam\nfrom your iPhone", 0.078, .semibold, ink, top: 0.375)
-    write("An iPhone app and a small Pi plugin.\nYour agents keep running on your Mac.", 0.032, .regular, soft, top: 0.60)
+    write(words["PIM_TITLE"] ?? "Use Pi Roam\nfrom your iPhone", 0.078, .semibold, ink, top: 0.375)
+    write(words["PIM_LINE"] ?? "An iPhone app and a small Pi plugin.\nYour agents keep running on your Mac.", 0.032, .regular, soft, top: 0.60)
     write("Unofficial. Pi Roam is made by Earendil.", 0.025, .medium, soft, top: 0.76)
     left = width * 0.42
 }

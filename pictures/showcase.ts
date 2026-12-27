@@ -15,7 +15,9 @@ import { callAnswer, ids, owner as machineOwner, TEST_MODEL_PROVIDER, testModelP
 const src = fileURLToPath(new URL("../", import.meta.url));
 const linkFile = process.argv[2] ?? "link.txt";
 const plugin = await mkdtemp(join(tmpdir(), "ios-demo-"));
-for (const n of await readdir(src)) if (/\.(ts|json)$/.test(n)) await cp(join(src, n), join(plugin, n));
+for (const n of await readdir(src)) if (/\.(tsx?|json|png)$/.test(n) || n === "web") await cp(join(src, n), join(plugin, n), { recursive: true });
+// What the working session runs: it goes on for as long as pictures are taken.
+await writeFile(join(plugin, "resize-photos"), "#!/bin/sh\nexec sleep 3000\n", { mode: 0o755 });
 const t = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
 const owner = await machineOwner(t, context);
 const client = await t.client(owner, context);
@@ -82,7 +84,7 @@ await ask(lisbon, "Find a place to stay", [callAnswer("codemode", { code: stay }
 const spawn =
 	'for (const name of ["Image sizes", "Caching", "Phone layout"]) ' +
 	"await tools.pi__subagents__tools__spawn({ name, task: name });";
-await ask(bakery, "Speed up the photo pages", [callAnswer("codemode", { code: spawn }), step("sleep 3000")]);
+await ask(bakery, "Speed up the photo pages", [callAnswer("codemode", { code: spawn }), step("./resize-photos --width 1600")]);
 for (const session of [hours, book]) await post(`sessions/${session}/read`, { at: 1 });
 const goal =
 	"Three beds along the south wall, planted by **April**.\n\n## Steps\n\n- [x] Measure the wall\n- [x] Draw the plan\n" +
@@ -118,7 +120,8 @@ await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
 const { port } = proxy.address() as { port: number };
 const origin = `http://127.0.0.1:${t.port}`;
 const { url } = await client.root(async (ctx) => (await ctx.get(MySignIns, {})).linkDevice({ origin }, ctx), context);
-await writeFile(linkFile, url.replace(`:${t.port}/`, `:${port}/`));
+// The page talks over a socket, which the proxy doesn't: `make-web.sh` names the models in its own copy instead.
+await writeFile(linkFile, process.env.PIM_WEB === undefined ? url.replace(`:${t.port}/`, `:${port}/`) : url);
 process.on("SIGTERM", async () => {
 	await t.close(context);
 	process.exit(0);
