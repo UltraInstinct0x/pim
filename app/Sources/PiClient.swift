@@ -188,10 +188,15 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     let id: String
     var author: String?
     var mine: Bool?
+    /// Said by a plugin's thing, a bot: kept out of the chat, the plugin has a screen of its own for it.
+    var plugin: Bool?
     var text: String?
     var at: Double?
     var steps: [Step]?
     var files: [SentFile]?
+
+    /// Said by a plugin's thing, a bot. The app leaves it out of the chat; the plugin has its own screen for bots.
+    var isPluginThing: Bool { kind == .input && plugin == true }
 }
 
 /// A file on a machine of Pi's, attached to a message.

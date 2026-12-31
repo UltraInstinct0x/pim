@@ -36,7 +36,7 @@ struct SessionView: View {
                         Text("Earlier messages are in Pi on your computer.")
                             .font(.pi(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
-                    ForEach(items) { item in
+                    ForEach(items.filter { !$0.isPluginThing }) { item in
                         ItemView(item: item, session: id, agent: agent, live: item.id == liveSteps, tail: transcript.tail ?? "")
                     }
                     if let pending {
@@ -95,7 +95,7 @@ struct SessionView: View {
                         throw error
                     }
                     await Notifier.askOnce()
-                } controls: { if agent == nil { ModelButton(target: .session(id)) } }
+                } controls: { if agent == nil { ModelButton(target: .session(id)) } } resting: { if agent == nil { ModelMark(target: .session(id)) } }
             }
             .animation(.snappy, value: atEnd)
         }

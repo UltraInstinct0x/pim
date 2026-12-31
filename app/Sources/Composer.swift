@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 
 /// The field messages are written in. A refused send keeps the words and says why.
-struct Composer<Controls: View>: View {
+struct Composer<Controls: View, Resting: View>: View {
     let prompt: String
     var working = false
     var onStop: (() async throws -> Void)?
@@ -11,6 +11,9 @@ struct Composer<Controls: View>: View {
     let onSend: (_ text: String, _ files: [Attachment], _ requestId: String, _ after: Bool) async throws -> Void
     /// Below the words, on the left: where and on what it runs.
     @ViewBuilder var controls: Controls
+    /// On the right while nobody is typing: the thing that is picked before the message goes (the model).
+    /// While the field has focus the composer makes room for the fuller `controls` instead.
+    @ViewBuilder var resting: () -> Resting
 
     @State private var text = ""
     @State private var attempt: (text: String, id: String)?
@@ -43,9 +46,12 @@ struct Composer<Controls: View>: View {
                             .accessibilityLabel("Discard dictation")
                     } else {
                         AttachMenu(files: $files, error: $error)
-                        controls
+                        // The model chooser is the widest thing here and the field needs those taps: below the words it
+                        // only shows while the person is typing, at rest one small button on the right holds the model.
+                        if focused { controls }
                     }
                     Spacer(minLength: 4)
+                    if !dictation.isOn, !focused { resting() }
                     if dictation.isOn {
                         Button { dictation.stop() } label: {
                             Image(systemName: "checkmark").fontWeight(.semibold).frame(width: 44, height: 44).contentShape(.rect)
@@ -244,6 +250,8 @@ struct NewSessionComposer: View {
                 .accessibilityValue(words)
             }
             ModelButton(target: target).id(target)
+        } resting: {
+            ModelMark(target: target).id(target)
         }
         .task { try? await model.loadMachines() }
     }

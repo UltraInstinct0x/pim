@@ -143,7 +143,7 @@ struct WriteToAll: View {
                         dismiss()
                         onSent()
                         Task { await model.refresh() }
-                    } controls: { EmptyView() }
+                    } controls: { EmptyView() } resting: { EmptyView() }
                 }
                 .navigationTitle("Message all")
                 .navigationBarTitleDisplayMode(.inline)
