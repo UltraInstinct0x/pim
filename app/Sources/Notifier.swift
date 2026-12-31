@@ -6,7 +6,16 @@ import UserNotifications
 /// for half a minute after it leaves the screen, then now and then.
 enum Notifier {
     static let task = (Bundle.main.bundleIdentifier ?? "") + ".refresh"
-    private static let key = "told"
+    private static func key(_ id: String) -> String { id == "legacy" ? "told" : "told." + id }
+
+    private static func badge(_ accounts: [Account]) -> Int {
+        accounts.reduce(0) { $0 + (UserDefaults.standard.dictionary(forKey: key($1.id))?.count ?? 0) }
+    }
+
+    static func forget(_ account: Account, remaining: [Account]) {
+        UserDefaults.standard.removeObject(forKey: key(account.id))
+        UNUserNotificationCenter.current().setBadgeCount(badge(remaining))
+    }
 
     /// Asks to notify, once, after the first message: when it is clear what for.
     static func askOnce() async {
@@ -16,10 +25,10 @@ enum Notifier {
     }
 
     /// What is on screen needs no notification later.
-    static func saw(_ home: Home) {
-        guard UIApplication.shared.applicationState == .active else { return }
-        UserDefaults.standard.set(told(home), forKey: key)
-        UNUserNotificationCenter.current().setBadgeCount(home.sessions.count(where: \.waits))
+    static func saw(_ home: Home, account: Account) {
+        guard UIApplication.shared.applicationState == .active, let accounts = try? AccountStore.load(), accounts.contains(account) else { return }
+        UserDefaults.standard.set(told(home), forKey: key(account.id))
+        UNUserNotificationCenter.current().setBadgeCount(badge(accounts))
     }
 
     private static func told(_ home: Home) -> [String: Double] {
@@ -27,28 +36,30 @@ enum Notifier {
     }
 
     static func look(_ client: PiClient) async -> Home? {
-        guard let home = try? await client.home() else { return nil }
-        let before = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        UserDefaults.standard.set(told(home), forKey: key)
+        let account = client.account
+        guard let home = try? await client.home(), !Task.isCancelled,
+              let accounts = try? AccountStore.load(), accounts.contains(account) else { return nil }
+        let before = UserDefaults.standard.dictionary(forKey: key(account.id)) as? [String: Double] ?? [:]
+        UserDefaults.standard.set(told(home), forKey: key(account.id))
         for session in home.sessions where session.waits && before[session.id] != session.touchedAt {
             let content = UNMutableNotificationContent()
             content.title = session.place.map { "\($0.name): \(session.name)" } ?? session.name
+            if accounts.count > 1 { content.title = "\(account.label) · \(content.title)" }
             content.body = switch session.state {
             case .failed: "The run failed."
             case .needsYou: "Pi needs you."
             default: "Pi answered."
             }
             content.sound = .default
-            content.badge = home.sessions.count(where: \.waits) as NSNumber
-            content.userInfo = ["session": session.id, "name": session.name]
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: session.id, content: content, trigger: nil))
+            content.badge = badge(accounts) as NSNumber
+            content.userInfo = ["host": account.id, "session": session.id, "name": session.name]
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: account.id + ":" + session.id, content: content, trigger: nil))
         }
         return home
     }
 
     /// The app leaves the screen: follows what still works for as long as iOS lets it, then asks for a later look.
     static func left(_ client: PiClient) {
-        schedule()
         let time = BackgroundTime()
         let watch = Task {
             while !Task.isCancelled, let home = await look(client), home.sessions.contains(where: { $0.state == .working }) {
@@ -88,11 +99,24 @@ enum Notifier {
 /// Opens the session a tapped notification names.
 final class NotificationTaps: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationTaps()
-    var open: ((Route) -> Void)?
+    var open: ((String, Route) -> Void)? {
+        didSet {
+            if let pending, let open {
+                self.pending = nil
+                open(pending.0, pending.1)
+            }
+        }
+    }
+    private var pending: (String, Route)?
+
+    private func receive(_ host: String, _ route: Route) {
+        if let open { open(host, route) } else { pending = (host, route) }
+    }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let id = info["session"] as? String, let name = info["name"] as? String else { return }
-        await MainActor.run { NotificationTaps.shared.open?(.session(id: id, name: name)) }
+        let host = info["host"] as? String ?? "legacy"
+        await MainActor.run { NotificationTaps.shared.receive(host, .session(id: id, name: name)) }
     }
 }

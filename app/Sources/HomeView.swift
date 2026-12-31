@@ -16,6 +16,7 @@ struct HomeView: View {
                 HStack(spacing: 16) {
                     AppMark(size: 44)
                     VStack(alignment: .leading, spacing: 2) {
+                        Text(model.label).font(.pi(.caption)).foregroundStyle(.secondary)
                         Text(greeting).font(.pi(.title).weight(.medium))
                         if model.loaded { Text(summary).foregroundStyle(.secondary) }
                     }
@@ -24,24 +25,29 @@ struct HomeView: View {
                 if !model.loaded, model.error == nil {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 200)
                 }
-                needsYou
-                working
-                newAnswers
-                if model.loaded { spaces }
-                nextUp
+                ForEach(Array(model.layout.sections.enumerated()), id: \.offset) { _, section in
+                    content(section)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
             .animation(.snappy, value: model.home)
         }
         .onCanvas()
-        .refreshable { await model.refresh() }
+        .refreshable {
+            async let layout: Void = model.refreshLayout()
+            await model.refresh()
+            await layout
+        }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             NewSessionComposer { open(.session(id: $0, name: $0 == model.home.chief ? "Chief" : "New session")) }
         }
         .toolbar {
-            Button("Account", systemImage: "person.crop.circle") { showsAccount = true }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                AppsButton()
+                Button("Account", systemImage: "person.crop.circle") { showsAccount = true }
+            }
         }
         .sheet(isPresented: $showsAccount) { AccountView { open(.session(id: $0, name: "New machine")) } }
         .sheet(isPresented: $showsChief) { ChiefSheet() }
@@ -49,11 +55,27 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private var needsYou: some View {
+    private func content(_ section: HomeLayout.Section) -> some View {
+        switch section.kind {
+        case .needsYou: needsYou(section.title ?? "Needs you")
+        case .working: working(section.title ?? "Working")
+        case .newAnswers: newAnswers(section.title ?? "New answers", limit: section.limit ?? 5)
+        case .spaces: if model.loaded { spaces(section.title ?? "Spaces") }
+        case .nextUp: nextUp(section.title ?? "Next steps", limit: section.limit ?? 3)
+        case .notice: if let title = section.title { Notice(text: title) }
+        case .page:
+            if PiPage.works, let title = section.title, let path = section.path {
+                PageCard(title: title, path: path).id(path)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func needsYou(_ title: String) -> some View {
         let failed = model.home.sessions.filter { $0.state == .failed }
         if model.needed > 0 {
             VStack(alignment: .leading, spacing: 12) {
-                heading("Needs you")
+                heading(title)
                 ForEach(model.questions) { QuestionCard(question: $0) }
                 ForEach(failed) { SessionLine(session: $0) }
             }
@@ -61,12 +83,12 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private var working: some View {
+    private func working(_ title: String) -> some View {
         let sessions = model.home.sessions.filter { $0.state == .working }
         if !sessions.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    heading("Working")
+                    heading(title)
                     Spacer()
                     if sessions.count > 1 {
                         Button("Stop all") {
@@ -83,12 +105,12 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private var newAnswers: some View {
+    private func newAnswers(_ title: String, limit: Int) -> some View {
         let new = model.home.sessions.filter { $0.group == .new }
         if !new.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    heading("New answers")
+                    heading(title)
                     Spacer()
                     Button("Mark all read") {
                         let now = Date.now.timeIntervalSince1970 * 1000
@@ -98,15 +120,15 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
                     .frame(minHeight: 44)
                 }
-                ForEach(new.prefix(5)) { SessionLine(session: $0) }
+                ForEach(new.prefix(limit)) { SessionLine(session: $0) }
             }
         }
     }
 
-    private var spaces: some View {
+    private func spaces(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                heading("Spaces")
+                heading(title)
                 Spacer()
                 Button("New space", systemImage: "plus") { makesSpace = true }
                     .labelStyle(.iconOnly)
@@ -173,11 +195,11 @@ struct HomeView: View {
     @Environment(\.zoom) private var zoom
 
     @ViewBuilder
-    private var nextUp: some View {
-        let steps = model.goals.prefix(3).compactMap { goal in goal.next.map { (goal: goal, step: $0) } }
+    private func nextUp(_ title: String, limit: Int) -> some View {
+        let steps = model.goals.prefix(limit).compactMap { goal in goal.next.map { (goal: goal, step: $0) } }
         if !steps.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                heading("Next steps")
+                heading(title)
                 ForEach(steps, id: \.goal.id) { NextStep(document: $0.goal, step: $0.step).padding(.leading, -11) }
             }
         }
@@ -201,6 +223,20 @@ struct HomeView: View {
         case 12..<18: "Good afternoon"
         default: "Good evening"
         }
+    }
+}
+
+private struct PageCard: View {
+    let title: String
+    let path: String
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: {
+            Label(title, systemImage: "macwindow").card()
+        }
+        .buttonStyle(.plain)
+        .fullScreenCover(isPresented: $presented) { PiPage(path: path) }
     }
 }
 

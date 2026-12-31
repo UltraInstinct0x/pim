@@ -96,6 +96,27 @@ account and trust it.
 
 That's it. Ask Pi something.
 
+### Multiple hosts and updates on this fork
+
+Install the iPhone app once with the **same bundle ID and signing team** to retain the existing sign-in.
+Use **Hosts → +** to scan another Pi’s device link. Hosts shows live sessions grouped by Pi; tap a host for
+its Home, Goals and All tabs. **Home → Account → Sign out** only removes that Pi. Siri and Shortcuts use
+the first remaining sign-in, identified on Hosts. Chiefs stay local to their own Pi.
+
+For server-driven Home and Apps, update **the Pim plugin on each host** from this fork (including its web
+facet; target Pi Roam 1.12). Keep the plugin name `khosla.ios`; don’t install a duplicate. Older Pim servers
+can still supply sessions without the layout endpoint.
+
+- Home fetches the host’s [layout](layout.ts) on launch, return to foreground and pull-to-refresh.
+  Update the plugin to reorder or retitle sections, set `limit` (1–50) on `newAnswers` or `nextUp`, or add
+  `{ kind: "notice", title: "…" }` or `{ kind: "page", title: "…", path: "/at/w/…" }`.
+  Keep one `needsYou` and one `spaces`. Offline or unsupported data keeps the last valid layout or the built-in one.
+- **Apps** on Hosts or Home opens a native list of that Pi’s listed Roam apps. Reopen it or tap Refresh
+  after installing or removing plugins. Custom screens run in Roam (iOS 26.2+); for composer-only extensions
+  open the session’s menu → **Open in Pi Roam**. Plugins without a listed app don’t get a launcher row.
+- New native components still require an iPhone build. The layout cannot download Swift code or define
+  arbitrary native commands.
+
 ### Or let Pi do it
 
 Paste this into a Pi Roam session on your Mac:
@@ -163,6 +184,7 @@ once use more of your model budget.
 
 | Route | Does |
 | --- | --- |
+| `GET ui` | versioned native Home sections for this Pi |
 | `GET home` | spaces and sessions, what the working ones do, open questions, the chief |
 | `POST questions/:id/answer` `{ text }`, `decline` | answers a question |
 | `POST chief` `{ spaces }` | makes the chief, or lets it into more spaces |

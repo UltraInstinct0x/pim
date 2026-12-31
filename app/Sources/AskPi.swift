@@ -9,7 +9,7 @@ struct AskPi: AppIntent {
     var message: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        guard let account = AccountStore.load() else { return .result(dialog: "Open the app and sign in to your Pi first.") }
+        guard let account = try AccountStore.load().first else { return .result(dialog: "Open the app and sign in to your Pi first.") }
         _ = try await PiClient(account: account).start(in: nil, text: message, requestId: UUID().uuidString)
         return .result(dialog: "Pi is on it.")
     }

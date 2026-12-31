@@ -24,6 +24,7 @@ import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
+import { layout } from "./layout.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
 
@@ -48,6 +49,7 @@ export default defineFacet((host) => {
 		const runtime = self.registry(ServerRuntime);
 		self.contribute(Http, {
 			routes: {
+				[`GET ${iosPlugin.route("ui")}`]: route(async () => layout),
 				[`GET ${iosPlugin.route("home")}`]: route((_request, ctx) => board(ctx)),
 				[`POST ${iosPlugin.route("spaces")}`]: route(async (request, ctx) => {
 					const made = await makeSpace(text(await fields(request), "name", 60).trim(), runtime.value.home, ctx);

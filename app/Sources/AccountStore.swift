@@ -7,24 +7,27 @@ nonisolated enum AccountStore {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: (Bundle.main.bundleIdentifier ?? "") + ".account"]
     }
 
-    static func load() -> Account? {
+    static func load() throws -> [Account] {
         var found: CFTypeRef?
         let asked = query.merging([kSecReturnData: true]) { $1 }
-        guard SecItemCopyMatching(asked as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
-        return try? JSONDecoder().decode(Account.self, from: data)
+        let status = SecItemCopyMatching(asked as CFDictionary, &found)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = found as? Data else {
+            throw PiError.refused("Couldn’t read your sign-ins (\(status)).")
+        }
+        return try Account.decode(data)
     }
 
-    static func save(_ account: Account) throws {
-        clear()
-        let item = query.merging([
-            kSecValueData: try JSONEncoder().encode(account),
+    /// Never delete a working sign-in before its replacement has been saved.
+    static func save(_ accounts: [Account]) throws {
+        let attributes: [CFString: Any] = [
+            kSecValueData: try JSONEncoder().encode(accounts),
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]) { $1 }
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else { throw PiError.refused("The sign-in couldn’t be saved (\(status)).") }
-    }
-
-    static func clear() {
-        SecItemDelete(query as CFDictionary)
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { $1 } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw PiError.refused("The sign-ins couldn’t be saved (\(status)).") }
     }
 }

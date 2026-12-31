@@ -25,6 +25,7 @@ struct SessionsView: View {
         .environment(\.editMode, .constant(selects ? .active : .inactive))
         .overlay { if !search.isEmpty, found.isEmpty { ContentUnavailableView.search(text: search) } }
         .onCanvas()
+        .navigationSubtitle(model.label)
         .navigationTitle(selects ? "\(chosen.count) selected" : "All sessions")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search sessions")

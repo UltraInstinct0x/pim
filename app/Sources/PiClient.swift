@@ -1,9 +1,26 @@
 import Foundation
 
 /// A sign-in on one Pi: its address and the token the device link gave.
-nonisolated struct Account: Codable, Hashable, Sendable {
+nonisolated struct Account: Codable, Hashable, Sendable, Identifiable {
     let origin: URL
     let token: String
+    private let signIn: UUID?
+
+    init(origin: URL, token: String) {
+        self.origin = origin
+        self.token = token
+        signIn = UUID()
+    }
+
+    // The original single account has no UUID. Keep its identity across launches.
+    var id: String { signIn?.uuidString ?? "legacy" }
+    var label: String { origin.absoluteString }
+
+    static func decode(_ data: Data) throws -> [Account] {
+        let decoder = JSONDecoder()
+        if let old = try? decoder.decode(Account.self, from: data) { return [old] }
+        return try decoder.decode([Account].self, from: data)
+    }
 }
 
 nonisolated struct Place: Codable, Hashable, Identifiable, Sendable {
@@ -253,27 +270,46 @@ nonisolated enum PiError: LocalizedError, Equatable {
 nonisolated struct PiClient: Sendable {
     let account: Account
 
+    // Authentication is per request. Cookies would otherwise be shared across ports on the same host.
+    private static let http: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
     private static let linkPath = "/_pi-roam/sign-in/link/"
 
-    /// Trades a device link's one-time token for a sign-in.
-    static func redeem(link: String) async throws -> Account {
+    /// Check the host before spending a one-time link.
+    static func deviceLink(_ link: String) throws -> (origin: URL, token: String) {
         guard let url = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
               url.path == linkPath, let token = url.fragment, !token.isEmpty,
-              let scheme = url.scheme, let host = url.host, scheme == "https" || scheme == "http",
-              let origin = URL(string: "\(scheme)://\(host)\(url.port.map { ":\($0)" } ?? "")")
-        else { throw PiError.notALink }
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(), !host.isEmpty else { throw PiError.notALink }
+        var address = URLComponents()
+        address.scheme = scheme
+        address.host = host
+        if url.port != (scheme == "https" ? 443 : 80) { address.port = url.port }
+        guard let origin = address.url else { throw PiError.notALink }
+        return (origin, token)
+    }
+
+    static func redeem(origin: URL, token: String) async throws -> Account {
         var request = URLRequest(url: origin.appending(path: linkPath))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Roam (iPhone; CPU iPhone OS 26_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONEncoder().encode(["token": token])
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.http.data(for: request)
         struct SignedIn: Decodable { let token: String }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let signedIn = try? JSONDecoder().decode(SignedIn.self, from: data)
         else { throw PiError.linkUsed }
         return Account(origin: origin, token: signedIn.token)
     }
+
+    func layout() async throws -> HomeLayout { try await ask("GET", "ui") }
 
     func home() async throws -> Home { try await ask("GET", "home") }
 
@@ -423,12 +459,14 @@ nonisolated struct PiClient: Sendable {
     func upload(_ data: Data, name: String, to id: String) async throws -> SentFile {
         struct Slot: Decodable { let url: String; let file: SentFile }
         let slot: Slot = try await ask("POST", "sessions/\(id)/files", ["name": name])
-        guard let url = URL(string: slot.url, relativeTo: account.origin) else { throw PiError.refused("The file couldn’t be sent.") }
+        guard let url = URL(string: slot.url, relativeTo: account.origin),
+              url.scheme == account.origin.scheme, url.host() == account.origin.host(), url.port == account.origin.port
+        else { throw PiError.refused("The file couldn’t be sent.") }
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
         request.timeoutInterval = 60
         request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await URLSession.shared.upload(for: request, from: data)
+        let (_, response) = try await Self.http.upload(for: request, from: data)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PiError.refused("\(name) couldn’t be sent.") }
         return slot.file
     }
@@ -439,7 +477,7 @@ nonisolated struct PiClient: Sendable {
         for part in file.path.split(separator: "/") { url.append(path: String(part)) }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.http.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PiError.refused("The file is gone.") }
         return data
     }
@@ -457,7 +495,7 @@ nonisolated struct PiClient: Sendable {
         var request = URLRequest(url: account.origin.appending(path: "/_pi-roam/sign-out"))
         request.httpMethod = "POST"
         request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
-        _ = try? await URLSession.shared.data(for: request)
+        _ = try? await Self.http.data(for: request)
     }
 
     private struct Nothing: Decodable {}
@@ -479,7 +517,7 @@ nonisolated struct PiClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.http.data(for: request)
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200: return try JSONDecoder().decode(Answer.self, from: data)
         case 401: throw PiError.signedOut
