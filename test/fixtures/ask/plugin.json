@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "howaboua.ask",
+	"version": "0.1.0",
+	"title": "Ask (test fixture)",
+	"description": "The Ask plugin's structured question request type, as the tests raise it and answer it.",
+	"requires": ["pi.harness", "pi.sessions"]
+}

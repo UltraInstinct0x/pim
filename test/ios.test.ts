@@ -10,6 +10,9 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type Ctx,
 	type PiRoamPrincipal,
+	Request,
+	type RequestId,
+	type SessionId,
 	until,
 	Workspace,
 	type WorkspaceId,
@@ -21,6 +24,7 @@ import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import {
+	agentAsks,
 	callAnswer,
 	ids,
 	owner as machineOwner,
@@ -33,7 +37,11 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 
+import { AskRequest } from "./fixtures/ask/request.ts";
+
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
+/** The Ask plugin's request type, stood in for by a fixture: howaboua.ask.questions. */
+const ASK = fileURLToPath(new URL("./fixtures/ask/", import.meta.url));
 
 let t: TestServer;
 let owner: PagePerson;
@@ -44,7 +52,7 @@ beforeEach(async () => {
 	plugin = await mkdtemp(join(tmpdir(), "ios-plugin-"));
 	for (const name of await readdir(ROOT))
 		if (/\.(ts|json|md)$/.test(name) && name !== "package-lock.json") await cp(join(ROOT, name), join(plugin, name));
-	t = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
+	t = await testServer({ plugins: [plugin, ASK, TEST_MODEL_PROVIDER] }, context);
 	owner = await machineOwner(t, context);
 	await script(["Hello from Pi.", "Again."]);
 });
@@ -353,6 +361,107 @@ it("shows a question, takes its answer, and lists what works", async () => {
 	assert.deepEqual((await ask(token, "GET", "home")).json.questions, []);
 	// Answered already.
 	assert.equal((await ask(token, "POST", `questions/${question}/answer`, { text: "Oak" })).status, 400);
+});
+
+it("shows and answers an Ask plugin question from Global, like Pi's own", async () => {
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Beds", requestId: "a" })).json;
+	const raised = await agentAsks(
+		t.host,
+		id as SessionId,
+		AskRequest,
+		{
+			input: {
+				handoff: false,
+				allowOther: true,
+				prompts: [{ title: "Which wood?", body: "For the beds", multiple: false, choices: [{ label: "Larch" }, { label: "Oak" }] }],
+			},
+			why: "",
+		},
+		context,
+	);
+	const home = (await ask(token, "GET", "home")).json;
+	const shown = home.questions.find((it: { id: string }) => it.id === raised);
+	const { id: _id, at: _at, place, ...rest } = shown;
+	assert.deepEqual(rest, {
+		session: id,
+		question: "Which wood?",
+		why: "For the beds",
+		choices: ["Larch", "Oak"],
+		answerable: true,
+	});
+	assert.match(place, /Root/);
+	assert.equal(home.sessions.find((it: { id: string }) => it.id === id).state, "needs-you");
+	// The answer of the app is words: the plugin makes it the label the Ask plugin expects.
+	assert.equal((await ask(token, "POST", `questions/${raised}/answer`, { text: "Oak" })).status, 200);
+	const view = await as(owner, async (ctx) => (await ctx.get(Request, { request: raised as RequestId })).read({}, ctx));
+	assert.equal(view?.outcome?.kind, "resolved");
+	assert.deepEqual((view?.outcome as { result?: unknown } | null)?.result, { responses: [{ selections: ["Oak"] }] });
+	assert.equal((await ask(token, "GET", "home")).json.questions.some((it: { id: string }) => it.id === raised), false);
+
+	// A prompt with no choices is answered in words (the Ask plugin's `other`).
+	const textOnly = await agentAsks(
+		t.host,
+		id as SessionId,
+		AskRequest,
+		{
+			input: {
+				handoff: false,
+				allowOther: true,
+				prompts: [{ title: "Does the card open?", body: "Tell me what you see.", multiple: false, choices: [] }],
+			},
+			why: "",
+		},
+		context,
+	);
+	const open = (await ask(token, "GET", "home")).json.questions.find((it: { id: string }) => it.id === textOnly);
+	assert.deepEqual([open.question, open.why, open.choices, open.answerable], ["Does the card open?", "Tell me what you see.", null, true]);
+	assert.equal((await ask(token, "POST", `questions/${textOnly}/answer`, { text: "Yes, it opens." })).status, 200);
+	const answered = await as(owner, async (ctx) => (await ctx.get(Request, { request: textOnly as RequestId })).read({}, ctx));
+	assert.deepEqual((answered?.outcome as { result?: unknown } | null)?.result, {
+		responses: [{ selections: [], other: "Yes, it opens." }],
+	});
+
+	// Several choices at once, or several prompts, are answered in Pi Roam's own form: the app's card holds one answer.
+	const multi = await agentAsks(
+		t.host,
+		id as SessionId,
+		AskRequest,
+		{
+			input: {
+				handoff: false,
+				allowOther: true,
+				prompts: [{ title: "Which ones?", multiple: true, choices: [{ label: "A" }, { label: "B" }] }],
+			},
+			why: "",
+		},
+		context,
+	);
+	const two = await agentAsks(
+		t.host,
+		id as SessionId,
+		AskRequest,
+		{
+			input: {
+				handoff: false,
+				allowOther: true,
+				prompts: [
+					{ title: "One?", multiple: false, choices: [{ label: "Yes" }] },
+					{ title: "Two?", multiple: false, choices: [{ label: "No" }] },
+				],
+			},
+			why: "",
+		},
+		context,
+	);
+	const waitingNow = (await ask(token, "GET", "home")).json.questions;
+	for (const [request, question] of [
+		[multi, "Which ones?"],
+		[two, "One?\nTwo?"],
+	] as const) {
+		const row = waitingNow.find((it: { id: string }) => it.id === request);
+		assert.deepEqual([row.question, row.answerable], [question, false], JSON.stringify(row));
+	}
 });
 
 it("lists a session's subagents, and reads and writes to one", async () => {
