@@ -19,6 +19,7 @@ struct GoalsView: View {
             NewSessionComposer(prompt: "A goal for Pi to plan", asks: Self.plan) { open(.session(id: $0, name: "New goal")) }
         }
         .onCanvas()
+        .navigationSubtitle(model.label)
         .navigationTitle("Goals")
         .refreshable { await model.refresh() }
     }

@@ -100,6 +100,7 @@ struct SessionView: View {
             .animation(.snappy, value: atEnd)
         }
         .onCanvas()
+        .navigationSubtitle(model.label)
         .navigationTitle(agent == nil ? transcript?.name ?? name : name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -126,11 +127,12 @@ struct SessionView: View {
 
     /// Shows what was last seen here at once, then each change as it comes.
     private func follow() async {
-        if transcript == nil { transcript = Cache.read(Transcript.self, cached) }
+        if transcript == nil { transcript = model.cache.read(Transcript.self, cached) }
         var seen: Transcript.Versions?
         while !Task.isCancelled {
             do {
                 var next = try await model.client.session(id, agent: agent, seen: seen)
+                guard !Task.isCancelled, !model.signedOut else { return }
                 if next.items == nil {
                     next.items = transcript?.items
                     next.more = transcript?.more ?? false
@@ -141,7 +143,7 @@ struct SessionView: View {
                 seen = next.versions
                 if next != transcript { transcript = next }
                 error = nil
-                if isNew { Cache.write(next, cached) }
+                if isNew { model.cache.write(next, cached) }
                 await markRead(next)
                 // An answer being written changes many times a second: a few redraws of them are enough.
                 try? await Task.sleep(for: .milliseconds(120))

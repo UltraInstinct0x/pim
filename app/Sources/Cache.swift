@@ -1,21 +1,26 @@
 import Foundation
 
 /// The last screens, on disk, so the app opens with them: at once, and offline. The system may drop them.
-nonisolated enum Cache {
-    private static var folder: URL { URL.cachesDirectory.appending(path: "screens") }
+nonisolated struct Cache {
+    private let folder: URL
 
-    static func read<Value: Decodable>(_ type: Value.Type, _ name: String) -> Value? {
-        guard let data = try? Data(contentsOf: folder.appending(path: name)) else { return nil }
+    init(account: Account) {
+        folder = URL.cachesDirectory.appending(path: account.id == "legacy" ? "screens" : "screens-" + account.id)
+    }
+
+    func read<Value: Decodable>(_ type: Value.Type, _ name: String) -> Value? {
+        guard !name.contains("/"), let data = try? Data(contentsOf: folder.appending(path: name)) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    static func write(_ value: some Encodable, _ name: String) {
+    func write(_ value: some Encodable, _ name: String) {
+        guard !name.contains("/") else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         try? JSONEncoder().encode(value).write(to: folder.appending(path: name), options: options)
     }
 
-    static func clear() {
+    func clear() {
         try? FileManager.default.removeItem(at: folder)
     }
 }

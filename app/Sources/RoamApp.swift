@@ -13,10 +13,13 @@ struct RoamApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if let client = model.client {
-                    MainView(client: client)
-                        // Another Pi's screens start over.
-                        .id(client.account)
+                if let error = model.loadError {
+                    VStack {
+                        Notice(text: error)
+                        Button("Try again") { model.load() }
+                    }
+                } else if !model.hosts.isEmpty {
+                    MainView(multiple: model.hosts.count > 1)
                 } else {
                     SignInView()
                 }
@@ -27,46 +30,72 @@ struct RoamApp: App {
         }
         .backgroundTask(.appRefresh(Notifier.task)) {
             await Notifier.schedule()
-            if let account = AccountStore.load() { _ = await Notifier.look(PiClient(account: account)) }
+            guard let accounts = try? AccountStore.load() else { return }
+            await withTaskGroup(of: Void.self) { group in
+                for account in accounts {
+                    group.addTask { _ = await Notifier.look(PiClient(account: account)) }
+                }
+            }
         }
     }
 }
 
-/// Who is signed in, and where.
 @Observable
 final class AppModel {
-    private(set) var client: PiClient?
+    private(set) var hosts: [SessionsModel] = []
+    private(set) var loadError: String?
+    var saveError: String?
+    private var connecting: Set<URL> = []
 
     init() {
         #if DEBUG
-        // The sign-in screen's test, which leaves the sign-in there is alone.
         if ProcessInfo.processInfo.environment["ROAM_SIGNED_OUT"] != nil { return }
         #endif
-        client = AccountStore.load().map(PiClient.init)
+        load()
     }
 
-    /// Signs in with a device link made in Pi ("Sign in another device"); it works once.
+    func load() {
+        do {
+            hosts = try AccountStore.load().map { SessionsModel(client: PiClient(account: $0)) }
+            loadError = nil
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
     func signIn(link: String) async throws {
-        let account = try await PiClient.redeem(link: link)
-        try AccountStore.save(account)
-        client = PiClient(account: account)
+        let (origin, token) = try PiClient.deviceLink(link)
+        guard loadError == nil, !hosts.contains(where: { $0.client.account.origin == origin }),
+              connecting.insert(origin).inserted else {
+            throw PiError.refused("This Pi is already connected.")
+        }
+        defer { connecting.remove(origin) }
+        let account = try await PiClient.redeem(origin: origin, token: token)
+        do {
+            try AccountStore.save(hosts.map { $0.client.account } + [account])
+        } catch {
+            Task { await PiClient(account: account).signOut() }
+            throw error
+        }
+        hosts.append(SessionsModel(client: PiClient(account: account)))
     }
 
-    func signOut() async {
-        await client?.signOut()
-        AccountStore.clear()
-        Cache.clear()
-        client = nil
+    func remove(_ host: SessionsModel) {
+        guard hosts.contains(where: { $0 === host }) else { return }
+        let remaining = hosts.filter { $0 !== host }
+        let accounts = remaining.map { $0.client.account }
+        do {
+            try AccountStore.save(accounts)
+        } catch {
+            saveError = error.localizedDescription
+            return
+        }
+        hosts = remaining
+        Notifier.forget(host.client.account, remaining: accounts)
+        if !host.signedOut { Task { await host.client.signOut() } }
+        host.disconnect()
     }
 
-    /// The server ended this sign-in (signed out elsewhere): there is nothing left to tell it.
-    func forget() {
-        AccountStore.clear()
-        Cache.clear()
-        client = nil
-    }
-
-    /// A debug build in the simulator signs in with the link given at launch (`SIMCTL_CHILD_ROAM_LINK`).
     func signInFromLaunch() async {
         #if DEBUG
         guard let link = ProcessInfo.processInfo.environment["ROAM_LINK"] else { return }
@@ -76,27 +105,83 @@ final class AppModel {
 }
 
 struct MainView: View {
-    let client: PiClient
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
-    @State private var sessions: SessionsModel
-    @State private var tab = Tabs.home
-    /// Where a tapped notification leads, in Home's stack.
-    @State private var asked: Route?
+    @State private var selected: String?
+    @State private var tab: Tabs
+    @State private var asked: [Route]?
 
-    enum Tabs { case home, goals, all }
+    enum Tabs { case hosts, home, goals, all }
 
-    init(client: PiClient) {
-        self.client = client
-        _sessions = State(initialValue: SessionsModel(client: client))
+    init(multiple: Bool) {
+        _tab = State(initialValue: multiple ? .hosts : .home)
     }
 
     var body: some View {
+        Group {
+            if let current = model.hosts.first(where: { $0.id == selected }) ?? model.hosts.first {
+                tabs(current)
+                    // Navigation paths, drafts and selections belong to exactly one host.
+                    .id(current.id)
+                    .environment(current)
+            }
+        }
+        .background {
+            ForEach(model.hosts, id: \.id) { host in
+                Color.clear
+                    .task(id: phase) {
+                        guard phase == .active else { return }
+                        await host.follow()
+                    }
+                    .task(id: phase) {
+                        if phase == .active { await host.refreshLayout() }
+                    }
+                    .onChange(of: host.signedOut) { _, out in
+                        if out { model.remove(host) }
+                    }
+            }
+        }
+        .onAppear {
+            NotificationTaps.shared.open = { id, route in
+                guard model.hosts.contains(where: { $0.id == id }) else { return }
+                show(id, route)
+            }
+        }
+        .onDisappear { NotificationTaps.shared.open = nil }
+        .onChange(of: model.hosts.map(\.id)) { before, now in
+            if let active = selected ?? before.first, !now.contains(active) {
+                asked = nil
+                selected = now.first
+                tab = .hosts
+            }
+        }
+        .onChange(of: phase) { _, now in
+            if now == .background {
+                Notifier.schedule()
+                for host in model.hosts { Notifier.left(host.client) }
+            }
+        }
+        .alert("Couldn’t remove host", isPresented: Binding(
+            get: { model.saveError != nil }, set: { if !$0 { model.saveError = nil } }
+        )) { Button("OK") {} } message: { Text(model.saveError ?? "") }
+    }
+
+    private func show(_ id: String, _ route: Route?) {
+        selected = id
+        asked = route.map { [$0] } ?? []
+        tab = .home
+    }
+
+    private func tabs(_ current: SessionsModel) -> some View {
         TabView(selection: $tab) {
+            Tab("Hosts", systemImage: "server.rack", value: .hosts) {
+                HostsView(show: show)
+            }
+            .badge(model.hosts.reduce(0) { $0 + $1.needed })
             Tab("Home", systemImage: "square.grid.2x2", value: .home) {
                 SessionStack(asked: $asked) { HomeView() }
             }
-            .badge(sessions.needed)
+            .badge(current.needed)
             Tab("Goals", systemImage: "checklist", value: .goals) {
                 SessionStack { GoalsView() }
             }
@@ -106,24 +191,6 @@ struct MainView: View {
         }
         .tint(.primary)
         .sensoryFeedback(.selection, trigger: tab)
-        .onAppear {
-            NotificationTaps.shared.open = { route in
-                tab = .home
-                asked = route
-            }
-        }
-        .onChange(of: phase) { _, now in
-            if now == .background { Notifier.left(client) }
-        }
-        .environment(sessions)
-        // Follows Pi only while on screen.
-        .task(id: phase) {
-            guard phase == .active else { return }
-            await sessions.follow()
-        }
-        .onChange(of: sessions.signedOut) { _, out in
-            if out { model.forget() }
-        }
     }
 }
 
@@ -139,11 +206,11 @@ enum Route: Hashable {
 
 struct SessionStack<Root: View>: View {
     @State private var path: [Route] = []
-    @Binding var asked: Route?
+    @Binding var asked: [Route]?
     @ViewBuilder let root: Root
     @Namespace private var zoom
 
-    init(asked: Binding<Route?> = .constant(nil), @ViewBuilder root: () -> Root) {
+    init(asked: Binding<[Route]?> = .constant(nil), @ViewBuilder root: () -> Root) {
         _asked = asked
         self.root = root()
     }
@@ -163,9 +230,9 @@ struct SessionStack<Root: View>: View {
         }
         .environment(\.open, OpenRoute { path.append($0) })
         .environment(\.zoom, zoom)
-        .onChange(of: asked) { _, route in
+        .onChange(of: asked, initial: true) { _, route in
             guard let route else { return }
-            path = [route]
+            path = route
             asked = nil
         }
     }

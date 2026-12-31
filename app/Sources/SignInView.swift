@@ -3,6 +3,7 @@ import VisionKit
 
 struct SignInView: View {
     @Environment(AppModel.self) private var model
+    var onAdded: () -> Void = {}
     @State private var link = ""
     @State private var error: String?
     @State private var busy = false
@@ -64,6 +65,7 @@ struct SignInView: View {
             do {
                 error = nil
                 try await model.signIn(link: link)
+                onAdded()
             } catch {
                 self.error = error.localizedDescription
             }
@@ -74,6 +76,7 @@ struct SignInView: View {
 struct AccountView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(SessionsModel.self) private var host
     @State private var asks = false
     /// A session was started from here.
     let onStarted: (String) -> Void
@@ -82,10 +85,10 @@ struct AccountView: View {
         NavigationStack {
             Form {
                 NavigationLink("Machines", value: 0)
-                LabeledContent("Pi", value: model.client?.account.origin.host() ?? "")
+                LabeledContent("Pi", value: host.label)
                 Button("Sign out", role: .destructive) { asks = true }
                     .confirmationDialog("Sign out of this Pi?", isPresented: $asks, titleVisibility: .visible) {
-                        Button("Sign out", role: .destructive) { Task { await model.signOut() } }
+                        Button("Sign out", role: .destructive) { dismiss(); model.remove(host) }
                     }
                 Section {} footer: {
                     Text("Pim is an unofficial app for Pi Roam, which is made by Earendil. It isn’t made or endorsed by them.")

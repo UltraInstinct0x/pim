@@ -4,6 +4,10 @@ import SwiftUI
 @Observable
 final class SessionsModel {
     let client: PiClient
+    let cache: Cache
+    var id: String { client.account.id }
+    var label: String { client.account.label }
+    private(set) var layout = HomeLayout.standard
     private(set) var home: Home
     private(set) var documents: [DocumentRow]
     private(set) var loaded: Bool
@@ -12,10 +16,13 @@ final class SessionsModel {
 
     init(client: PiClient) {
         self.client = client
-        let kept = Cache.read(Home.self, "home")
+        let cache = Cache(account: client.account)
+        self.cache = cache
+        let kept = cache.read(Home.self, "home")
         home = kept ?? Home()
-        documents = Cache.read([DocumentRow].self, "documents") ?? []
+        documents = cache.read([DocumentRow].self, "documents") ?? []
         loaded = kept != nil
+        if let saved = cache.read(HomeLayout.self, "layout"), saved.valid { layout = saved }
     }
 
     var questions: [Question] { home.questions ?? [] }
@@ -88,8 +95,30 @@ final class SessionsModel {
         home.sessions.filter { $0.place?.id == place?.id && $0.id != home.chief }
     }
 
+    func disconnect() {
+        signedOut = true
+        cache.clear()
+    }
+
+    func refreshLayout() async {
+        do {
+            let next = try await client.layout()
+            guard !signedOut, !Task.isCancelled, next.valid, next != layout else { return }
+            layout = next
+            cache.write(next, "layout")
+        } catch PiError.noPlugin {
+            // Older plugins have Home but no UI route.
+            if !signedOut, !Task.isCancelled, layout != .standard {
+                layout = .standard
+                cache.write(layout, "layout")
+            }
+        } catch {
+            // Offline or incompatible: keep the last known good layout.
+        }
+    }
+
     func follow() async {
-        while !Task.isCancelled {
+        while !Task.isCancelled && !signedOut {
             await refresh()
             let working = home.sessions.contains { $0.state == .working }
             try? await Task.sleep(for: .seconds(working ? 3 : 10))
@@ -101,17 +130,18 @@ final class SessionsModel {
             async let nextHome = client.home()
             async let nextDocuments = client.documents()
             let (home, documents) = try await (nextHome, nextDocuments)
+            guard !signedOut, !Task.isCancelled else { return }
             if home != self.home {
                 self.home = home
-                Cache.write(home, "home")
+                cache.write(home, "home")
             }
             if documents != self.documents {
                 self.documents = documents
-                Cache.write(documents, "documents")
+                cache.write(documents, "documents")
             }
             error = nil
             loaded = true
-            Notifier.saw(home)
+            Notifier.saw(home, account: client.account)
         } catch PiError.signedOut {
             signedOut = true
         } catch {

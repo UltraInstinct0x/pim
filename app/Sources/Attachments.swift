@@ -238,10 +238,11 @@ struct SentFileView: View {
 
     private func load() async {
         guard file.isImage, image == nil else { return }
-        if let kept = Pictures.kept.object(forKey: file.path as NSString) { return image = kept }
+        let key = "\(model.id):\(session):\(file.machine):\(file.path)" as NSString
+        if let kept = Pictures.kept.object(forKey: key) { return image = kept }
         do {
             guard let loaded = UIImage(data: try await model.client.download(file, from: session)) else { return failed = true }
-            Pictures.kept.setObject(loaded, forKey: file.path as NSString)
+            Pictures.kept.setObject(loaded, forKey: key)
             image = loaded
         } catch {
             if !Task.isCancelled { failed = true }
