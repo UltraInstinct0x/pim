@@ -16,11 +16,19 @@ function page(): { pimDiagram(source: string, maxWidth?: number): string } {
 	return context as unknown as { pimDiagram(source: string, maxWidth?: number): string };
 }
 
-/** The renderer over a stand-in Pele that answers `answer`, to see what the renderer's own checks refuse. */
-function pageDrawing(answer: { svg: string; width: number; height: number; type: string }): { pimDiagram(source: string, maxWidth?: number): string } {
-	const context = createContext({ console, pele: { detectType: () => "flowchart", render: () => answer } });
+/** The renderer over a stand-in Pele, to see what the renderer's own checks refuse or repair. */
+function pageOver(pele: {
+	detectType?: (source: string) => unknown;
+	render: (source: string) => { svg: string; width: number; height: number; type: string };
+}): { pimDiagram(source: string, maxWidth?: number): string } {
+	const context = createContext({ console, pele });
 	runInContext(readFileSync(new URL("diagram-renderer.js", dir), "utf8"), context);
 	return context as unknown as { pimDiagram(source: string, maxWidth?: number): string };
+}
+
+/** The renderer over a stand-in Pele that answers `answer`, to see what the renderer's own checks refuse. */
+function pageDrawing(answer: { svg: string; width: number; height: number; type: string }): { pimDiagram(source: string, maxWidth?: number): string } {
+	return pageOver({ detectType: () => "flowchart", render: () => answer });
 }
 
 const renderer = page();
@@ -62,6 +70,9 @@ it("leaves a source whose kind Pele knows as written, whatever its first line", 
 		["%% note\nflowchart TD\n  A --> B", "flowchart"],
 		['%%{init: {"theme": "dark"}}%%\nflowchart TD\n  A --> B', "flowchart"],
 		["---\ntitle: T\n---\nflowchart TD\n  A --> B", "flowchart"],
+		// Front matter ahead of a bare arrow flow: the `graph TD` line goes after the front matter, not before it.
+		["---\ntitle: T\n---\nA --> B", "flowchart"],
+		["---\ntitle: T\n---\n%% note\nA --> B", "flowchart"],
 		// The kinds with a type line of their own.
 		["graph TD\n  A --> B", "flowchart"],
 		["flowchart TD\n  A --> B", "flowchart"],
@@ -81,6 +92,28 @@ it("gives a bare arrow flow the graph TD line, and only that", () => {
 	const commented = draw("%% note\nA --> B");
 	assert.equal(commented.error, undefined);
 	assert.equal(commented.type, "flowchart");
+});
+
+it("prepends graph TD for a bare arrow only when Pele names no kind", () => {
+	for (const detectType of [() => null, () => undefined, () => "", () => { throw new Error("no kind"); }]) {
+		let seen = "";
+		const page = pageOver({ detectType, render: (source) => { seen = source; return { svg: "<svg><text>A</text></svg>", width: 10, height: 10, type: "flowchart" }; } });
+		const answer = JSON.parse(page.pimDiagram("A --> B"));
+		assert.ok(answer.svg, JSON.stringify(answer));
+		assert.equal(seen, "graph TD\nA --> B");
+	}
+
+	// A source with no arrow is left as written, for Pele to refuse.
+	let seen = "";
+	const page = pageOver({ detectType: () => undefined, render: (source) => { seen = source; return { svg: "<svg></svg>", width: 10, height: 10, type: "flowchart" }; } });
+	page.pimDiagram("not a diagram");
+	assert.equal(seen, "not a diagram");
+
+	// A Pele with no `detectType` at all reads as no kind, not as a crash.
+	let bridged = "";
+	const old = pageOver({ render: (source) => { bridged = source; return { svg: "<svg></svg>", width: 10, height: 10, type: "flowchart" }; } });
+	assert.ok(JSON.parse(old.pimDiagram("A --> B")).svg);
+	assert.equal(bridged, "graph TD\nA --> B");
 });
 
 it("draws a drawing wider than its column again to fit it", () => {
@@ -138,6 +171,34 @@ it("refuses SVG markup that carries script, a frame, an event handler or a scrip
 	// The same words in a label are only words.
 	const label = JSON.parse(pageDrawing({ svg: "<svg><text>onclick=save() javascript:alert(1)</text></svg>", width: 10, height: 10, type: "flowchart" }).pimDiagram("x"));
 	assert.ok(label.svg.startsWith("<svg"));
+});
+
+it("reads entities, whitespace, quotes and namespaces in markup as a web view does", () => {
+	const unsafe = [
+		// A scheme hidden in a character reference or split by whitespace or control characters.
+		'<svg><a href="java&#115;cript:alert(1)"><text>x</text></a></svg>',
+		'<svg><a href="java&#x09;script:alert(1)"><text>x</text></a></svg>',
+		'<svg><a href="java\tscript:alert(1)"><text>x</text></a></svg>',
+		'<svg><a href="javascript&#58;alert(1)"><text>x</text></a></svg>',
+		// A `>` inside a quoted value does not end the tag: the handler after it is still an attribute.
+		'<svg><g data-x=">" onload="alert(1)"><text>x</text></g></svg>',
+		// A namespaced script element.
+		"<svg><svg:script>alert(1)</svg:script></svg>",
+		// Script or data URLs in a style attribute or a style element.
+		'<svg><rect style="background:url(javascript:alert(1))" /></svg>',
+		'<svg><rect style="background: url(data:image/svg+xml,x)" /></svg>',
+		'<svg><style>.x { background: url("javascript:alert(1)") }</style></svg>',
+	];
+	for (const svg of unsafe) {
+		const answer = JSON.parse(pageDrawing({ svg, width: 10, height: 10, type: "flowchart" }).pimDiagram("x"));
+		assert.equal(typeof answer.error, "string", `${svg} should be refused`);
+	}
+
+	// A `>` and a label about handlers inside quoted values, and a plain style, are fine.
+	const safe = '<svg><g data-x=">" aria-label="a > b" style="fill:var(--pele-fg)"><text>onclick=save()</text></g></svg>';
+	const answer = JSON.parse(pageDrawing({ svg: safe, width: 10, height: 10, type: "flowchart" }).pimDiagram("x"));
+	assert.equal(answer.error, undefined);
+	assert.ok(answer.svg.startsWith("<svg"));
 });
 
 it("refuses a drawing too tall to read or lay out, leaving its source as code", () => {

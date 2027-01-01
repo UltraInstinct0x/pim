@@ -92,7 +92,9 @@ nonisolated enum Block: Equatable {
             paragraph = []
             table = []
         }
-        for (number, line) in source.components(separatedBy: "\n").enumerated() {
+        // A source written with CRLF (or a bare CR) reads as newline lines, so a fence line is still a fence line.
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        for (number, line) in normalized.components(separatedBy: "\n").enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let open = fence {
                 if closesFence(trimmed, marker: open) {

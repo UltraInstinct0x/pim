@@ -263,9 +263,11 @@ nonisolated final class DiagramRenderer: @unchecked Sendable {
         guard let context = context ?? load(),
               let render = context.objectForKeyedSubscript("pimDiagram"),
               let drawn = render.call(withArguments: [code, maxWidth]),
-              let reply = drawn.toString() else { return nil }
+              let reply = drawn.toString(),
+              let diagram = Diagram(reply: reply) else { return nil }
+        // Only a drawing is kept: an error would be looked up, miss `Diagram(reply:)` and be asked for again anyway.
         cache.setObject(reply as NSString, forKey: key)
-        return Diagram(reply: reply)
+        return diagram
     }
 
     /// A context with Pele and `diagram-renderer.js` run in it, kept for the next drawing.
