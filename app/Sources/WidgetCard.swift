@@ -140,14 +140,19 @@ private struct WidgetWebView: UIViewRepresentable {
         // In memory alone and empty: the frame keeps nothing, and nothing of Pi's page is here for it to see.
         configuration.websiteDataStore = .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
+        // The page's own height comes to the card as a message from the script below: a widget grows and shrinks as it
+        // draws, and the web view's scroll view does not report its page's height here (it scales it with its layout).
+        configuration.userContentController.add(context.coordinator, name: Coordinator.heightMessage)
+        configuration.userContentController.addUserScript(Coordinator.measure)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
-        view.isOpaque = false
-        view.backgroundColor = .clear
+        // Opaque white, as a browser's page: a widget's HTML assumes the default page canvas (it sets no background of
+        // its own), and a non-opaque, clear web view drew nothing at all of the frame — its page stayed blank.
+        view.isOpaque = true
+        view.backgroundColor = .white
         view.scrollView.isScrollEnabled = false
         view.scrollView.bounces = false
         view.scrollView.contentInsetAdjustmentBehavior = .never
-        context.coordinator.watch(view)
         context.coordinator.load(address, in: view)
         return view
     }
@@ -156,12 +161,44 @@ private struct WidgetWebView: UIViewRepresentable {
         context.coordinator.load(address, in: view)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    /// The page is gone with the view: its height messages have no one left to reach.
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.heightMessage)
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        /// The script message the page posts its height in.
+        static let heightMessage = "pimWidgetHeight"
+
+        /// Measures the page's body (its box with its margins) as it lays out and posts each change: the card is as
+        /// tall as what the widget draws, and no taller. `document.documentElement.scrollHeight` would not do: it
+        /// never goes below the viewport, so a page that shrank could not tell the card.
+        static let measure = WKUserScript(
+            source: """
+                (() => {
+                  const tell = () => {
+                    const body = document.body;
+                    if (!body) return;
+                    const style = getComputedStyle(body);
+                    const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+                    const height = Math.ceil(body.getBoundingClientRect().height + margins);
+                    try { window.webkit.messageHandlers.\(heightMessage).postMessage(height); } catch {}
+                  };
+                  const observer = new ResizeObserver(tell);
+                  const watch = () => { if (document.body) observer.observe(document.body); tell(); };
+                  if (document.readyState === "loading") addEventListener("DOMContentLoaded", watch); else watch();
+                  addEventListener("load", tell);
+                  if (document.fonts && document.fonts.ready) document.fonts.ready.then(tell);
+                })();
+                """,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+
         private let height: Binding<CGFloat>
         private let failure: Binding<String?>
         /// The address the view holds now: a new one (a reload's fresh token) loads, the same one is left alone.
         private var loaded: URL?
-        private var seen: NSKeyValueObservation?
         /// The view whose page is measured, to let a page taller than the card's cap scroll inside it.
         private weak var view: WKWebView?
 
@@ -170,19 +207,19 @@ private struct WidgetWebView: UIViewRepresentable {
             self.failure = failure
         }
 
-        /// The page's height as it lays out.
-        func watch(_ view: WKWebView) {
-            self.view = view
-            seen = view.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, change in
-                let content = change.newValue?.height ?? 0
-                Task { @MainActor in self?.resized(content) }
-            }
-        }
-
         func load(_ address: URL, in view: WKWebView) {
+            self.view = view
             guard loaded != address else { return }
             loaded = address
             view.load(URLRequest(url: address))
+        }
+
+        /// A height the page posted: its body's, in its own CSS pixels (the page's viewport scale is 1).
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == Self.heightMessage, message.frameInfo.isMainFrame,
+                  let number = message.body as? NSNumber else { return }
+            let content = CGFloat(truncating: number)
+            Task { @MainActor in self.resized(content) }
         }
 
         @MainActor private func resized(_ content: CGFloat) {
