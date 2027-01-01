@@ -7,10 +7,13 @@ import SwiftUI
 struct MarkdownText: View {
     private let blocks: [Block]
     private let onStep: ((OpenStep, Bool) -> Void)?
+    private let settled: Bool
 
-    /// `onStep` checks a step off or opens it again; without it, checkboxes only show.
-    init(_ source: String, onStep: ((OpenStep, Bool) -> Void)? = nil) {
+    /// `onStep` checks a step off or opens it again; without it, checkboxes only show. `settled` is false while the
+    /// answer is still being written, which keeps a half-written genui fence as quiet code.
+    init(_ source: String, onStep: ((OpenStep, Bool) -> Void)? = nil, settled: Bool = true) {
         self.onStep = onStep
+        self.settled = settled
         blocks = Block.parse(source)
     }
 
@@ -52,7 +55,7 @@ struct MarkdownText: View {
                 case .quote(let text): Text(inline(text)).italic().foregroundStyle(.secondary).padding(.leading, 14)
                 case .code(let code): CodeBlock(code: code)
                 case .diagram(let code): DiagramView(code: code)
-                case .genui(let raw): GenuiView(raw: raw, theme: .pim)
+                case .genui(let raw): GenuiView(raw: raw, settled: settled, theme: .pim)
                 }
             }
         }
