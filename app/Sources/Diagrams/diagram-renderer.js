@@ -18,8 +18,14 @@
 		fontFamilyMono: "ui-monospace",
 	};
 
-	// An SVG the renderer should never have made: Pele escapes labels and links, and this checks after it.
-	var UNSAFE = /<script|<foreignObject|<iframe|[\s"']on[a-z]+\s*=|javascript:/i;
+	// A drawing taller than about thirteen phone screens is unreadable and makes a web view too big to lay out: its
+	// source stays as code instead.
+	var MAX_HEIGHT = 12000;
+
+	// Markup the renderer should never have made: Pele escapes labels and links, and this checks the SVG's own tags
+	// and attributes after it — never the words inside a label, which may well talk about scripts.
+	var UNSAFE_ELEMENT = /^<(?:script|foreignObject|iframe)\b/i;
+	var UNSAFE_SCHEME = /^\s*(?:javascript|vbscript|data)\s*:/i;
 
 	// Flowchart arrows. The lookahead keeps a sequence diagram's `-->>` message from passing as one.
 	var ARROW = /-->(?!>)|==>|-\.->/;
@@ -30,9 +36,20 @@
 	 */
 	function ensureFlowchartKind(source) {
 		var trimmed = source.trim();
-		var kind = /^[A-Za-z]+/.exec(trimmed);
-		if (kind && (kind[0] === "graph" || kind[0] === "flowchart")) return source;
+		if (detectKind(trimmed)) return source;
 		return ARROW.test(trimmed) ? "graph TD\n" + trimmed : source;
+	}
+
+	/**
+	 * Does Pele know this source's kind? Its own look skips `%%` comments, `%%{init}%%` directives and YAML front
+	 * matter before it matches a type, so a source it recognizes is drawn as written.
+	 */
+	function detectKind(text) {
+		try {
+			return root.pele.detectType(text) !== null;
+		} catch (error) {
+			return false;
+		}
 	}
 
 	/**
@@ -45,6 +62,25 @@
 		});
 	}
 
+	/** Do any of the SVG's tags or attributes carry script, a frame or an event handler? Labels are not markup. */
+	function unsafeMarkup(svg) {
+		var tags = svg.match(/<\/?[A-Za-z][^>]*>/g) || [];
+		for (var i = 0; i < tags.length; i += 1) {
+			var tag = tags[i];
+			if (UNSAFE_ELEMENT.test(tag)) return true;
+			var body = tag.replace(/^<\/?[A-Za-z][^\s/>]*/, "").replace(/\/?>$/, "");
+			var attributes = /([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+			var attribute;
+			while ((attribute = attributes.exec(body)) !== null) {
+				var name = attribute[1].toLowerCase();
+				var value = attribute[2] ?? attribute[3] ?? attribute[4] ?? "";
+				if (/^on[a-z]+$/.test(name)) return true;
+				if ((name === "href" || name === "xlink:href" || name === "src") && UNSAFE_SCHEME.test(value)) return true;
+			}
+		}
+		return false;
+	}
+
 	/** One draw of `source`, fitted to `maxWidth` points when it is wider than that column; `{ error }` when it fails. */
 	function draw(source, maxWidth) {
 		try {
@@ -53,7 +89,11 @@
 				drawn = root.pele.render(source, Object.assign({}, OPTIONS, { maxWidth: Math.floor(maxWidth) }));
 			}
 			if (typeof drawn.svg !== "string" || drawn.svg === "") return { error: "Pele drew nothing" };
-			if (UNSAFE.test(drawn.svg)) return { error: "The drawing was refused" };
+			if (typeof drawn.width !== "number" || typeof drawn.height !== "number" || !(drawn.width > 0) || !(drawn.height > 0)) {
+				return { error: "Pele drew no size" };
+			}
+			if (drawn.height > MAX_HEIGHT) return { error: "The drawing is too tall" };
+			if (unsafeMarkup(drawn.svg)) return { error: "The drawing was refused" };
 			return { svg: drawn.svg, width: drawn.width, height: drawn.height, type: drawn.type };
 		} catch (error) {
 			return { error: String(error && error.message ? error.message : error) };
@@ -62,7 +102,7 @@
 
 	/**
 	 * The source drawn as SVG, or why it could not be: `{ svg, width, height, type }` or `{ error }` as JSON, which is
-	 * what the app reads back from `callAsyncJavaScript`.
+	 * what the app reads back from `call(withArguments:)`.
 	 */
 	function pimDiagram(source, maxWidth) {
 		var text = typeof source === "string" ? source : "";

@@ -83,6 +83,7 @@ nonisolated enum Block: Equatable {
         var blocks: [Block] = []
         var paragraph: [String] = []
         var code: [String]?
+        var fence: String?
         var language = ""
         var table: [String] = []
         func endText() {
@@ -93,20 +94,22 @@ nonisolated enum Block: Equatable {
         }
         for (number, line) in source.components(separatedBy: "\n").enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if let open = code {
-                    let body = open.joined(separator: "\n")
+            if let open = fence {
+                if closesFence(trimmed, marker: open) {
+                    let body = (code ?? []).joined(separator: "\n")
                     // As Pi Roam's Markdown draws them: only a ```mermaid block, closed, is a diagram.
                     blocks.append(language == "mermaid" ? .diagram(body) : .code(body))
                     code = nil
+                    fence = nil
                     language = ""
                 } else {
-                    endText()
-                    code = []
-                    language = fenceWord(trimmed)
+                    code?.append(line)
                 }
-            } else if code != nil {
-                code?.append(line)
+            } else if let opened = openingFence(line) {
+                endText()
+                code = []
+                fence = opened.marker
+                language = opened.language
             } else if trimmed.isEmpty {
                 endText()
             } else if trimmed.hasPrefix("|") {
@@ -143,9 +146,24 @@ nonisolated enum Block: Equatable {
             .map { $0.trimmingCharacters(in: ["|"]).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) } }
     }
 
-    /// The first word of a fence's info string (`mermaid` in ```mermaid): the language, as Pi Roam's Markdown reads it.
-    private static func fenceWord(_ fence: String) -> String {
-        fence.dropFirst(3).trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+    /// An opening fence line: three or more backticks or tildes and the language after them (`mermaid` in
+    /// ```mermaid, or in ~~~mermaid, as CommonMark and Pi Roam's page read them). As CommonMark, a backtick fence's
+    /// info string holds no backtick.
+    private static func openingFence(_ line: String) -> (marker: String, language: String)? {
+        guard let match = line.wholeMatch(of: /(\s*)(`{3,}|~{3,})(.*)/) else { return nil }
+        let marker = String(match.2)
+        let info = String(match.3).trimmingCharacters(in: .whitespaces)
+        if marker.first == "`" && info.contains("`") { return nil }
+        let language = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        return (marker, language)
+    }
+
+    /// A closing fence line: the mark that opened the block, at least as many of it, and nothing else.
+    private static func closesFence(_ line: String, marker: String) -> Bool {
+        let mark = marker.first ?? "`"
+        let run = line.prefix { $0 == mark }
+        guard run.count >= marker.count else { return false }
+        return line.dropFirst(run.count).allSatisfy(\.isWhitespace)
     }
 }
 
