@@ -70,8 +70,17 @@ export function useAlertTaps(waiting: number): void {
 		if (!("serviceWorker" in navigator)) return;
 		const tapped = ({ data }: MessageEvent) => {
 			if (data?.pim !== "open" || typeof data.open !== "string") return;
-			// A path on this Pi only: never a protocol-relative address (`//host`) or a backslash reading as one.
-			if (data.open.startsWith("/") && !data.open.startsWith("//") && !data.open.startsWith("/\\")) navigate(data.open);
+			const open = data.open;
+			// A path on this Pi only: never a protocol-relative address (`//host`), a backslash reading as one, or a control
+			// character the browser's URL parser drops to make one.
+			if (
+				open.startsWith("/") &&
+				!open.startsWith("//") &&
+				!open.startsWith("/\\") &&
+				!/[\x00-\x1f\x7f]/.test(open) &&
+				new URL(open, location.origin).origin === location.origin
+			)
+				navigate(open);
 		};
 		navigator.serviceWorker.addEventListener("message", tapped);
 		navigator.serviceWorker.startMessages();

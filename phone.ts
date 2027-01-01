@@ -107,7 +107,7 @@ self.addEventListener("fetch", (event) => {
 		return (await it.match("${PAGE}")) ?? fresh;
 	}));
 });
-const safeOpen = (value) => typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\\\") ? value : "${PIM}";
+const safeOpen = (value) => typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\\\") && !/[\\x00-\\x1f\\x7f]/.test(value) && new URL(value, self.location.origin).origin === self.location.origin ? value : "${PIM}";
 self.addEventListener("push", (event) => {
 	let data;
 	try { data = event.data ? event.data.json() : null; } catch { return; }

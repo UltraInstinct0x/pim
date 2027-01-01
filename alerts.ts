@@ -259,7 +259,7 @@ async function keepFollowing(
 }
 
 /** Whether `person` still has a place at Pi (present or on the path to one below). */
-async function standingAtPi(host: Host<PiRoamPrincipal>, person: PersonId, ending: AbortSignal): Promise<boolean> {
+export async function standingAtPi(host: Host<PiRoamPrincipal>, person: PersonId, ending: AbortSignal): Promise<boolean> {
 	try {
 		return await host.root(
 			async (ctx) => {
@@ -270,7 +270,9 @@ async function standingAtPi(host: Host<PiRoamPrincipal>, person: PersonId, endin
 			{ principal: { kind: "person", person, name: "" } },
 		);
 	} catch (error) {
-		if (ending.aborted) throw error;
+		// Ending while the check is under way: not a refusal, so nothing of theirs is pruned; the loop sees `ending`
+		// at its next while check and leaves, as `keepFollowing` returns quietly on an abort.
+		if (ending.aborted) return true;
 		if (isChordError(error, "forbidden")) return false;
 		throw error;
 	}

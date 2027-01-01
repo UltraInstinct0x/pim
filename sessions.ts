@@ -239,7 +239,12 @@ export async function makeSpace(name: string, homeFolder: string, ctx: Caller) {
 	// The folder is the app's own, never the display name (which can collide or be a link): a fresh random one under
 	// the spaces folder, made only after the caller was let make here and removed again if the project is refused.
 	const spaces = join(homeFolder, SPACES);
-	await mkdir(spaces, { recursive: true });
+	try {
+		await mkdir(spaces, { recursive: true });
+	} catch (error) {
+		// A file already named like the folder is refused just below as no folder, not thrown as an EEXIST.
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
 	const base = await lstat(spaces);
 	if (base.isSymbolicLink() || !base.isDirectory()) throw invalid("args", "ios: the spaces folder is no folder");
 	for (let tries = 0; ; tries++) {
