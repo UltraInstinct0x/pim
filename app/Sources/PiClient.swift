@@ -121,6 +121,23 @@ nonisolated struct SessionModelList: Codable, Sendable {
         guard let current else { return nil }
         return providers.first { $0.id == current.provider }?.models.first { $0.id == current.model }
     }
+
+    /// The maker of the model in use, where the list has it.
+    var provider: Provider? {
+        guard let current else { return nil }
+        return providers.first { $0.id == current.provider }
+    }
+
+    /// A short word for how hard the model in use thinks; `nil` when it does not think.
+    var thinkingHint: String? {
+        guard let current, chosen?.reasoning == true, !current.thinking.isEmpty, current.thinking != "off" else { return nil }
+        return switch current.thinking {
+        case "minimal": "min"
+        case "medium": "med"
+        case "xhigh": "x-high"
+        default: current.thinking
+        }
+    }
 }
 
 nonisolated struct Home: Codable, Equatable, Sendable {
@@ -188,10 +205,15 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     let id: String
     var author: String?
     var mine: Bool?
+    /// Said by a plugin's thing, a bot: kept out of the chat; the plugin has a screen of its own for it.
+    var plugin: Bool?
     var text: String?
     var at: Double?
     var steps: [Step]?
     var files: [SentFile]?
+
+    /// Said by a plugin's thing, a bot. The app leaves it out of the chat.
+    var isPluginThing: Bool { kind == .input && plugin == true }
 }
 
 /// A file on a machine of Pi's, attached to a message.

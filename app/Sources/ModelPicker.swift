@@ -29,6 +29,71 @@ struct ModelButton: View {
     }
 }
 
+/// The model at rest: one small button on the right of the composer, the maker's mark and a hint of how hard it
+/// thinks. A tap opens the same picker the full button does.
+struct ModelMark: View {
+    let target: SessionsModel.ModelTarget
+    @Environment(SessionsModel.self) private var model
+    @Environment(\.scenePhase) private var phase
+    @State private var picks = false
+
+    var body: some View {
+        let list = model.models[target]
+        Button { picks = true } label: {
+            HStack(spacing: 3) {
+                ProviderMark(provider: list?.provider)
+                if let hint = list?.thinkingHint {
+                    Text(hint)
+                        .font(.pi(.caption2).weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Model")
+        .accessibilityValue(list?.chosen?.name ?? "")
+        // Read again on coming back: it may have been changed on the Mac. A failure shows in the picker.
+        .task(id: [AnyHashable(target), AnyHashable(phase)]) { if phase == .active { try? await model.loadModels(target) } }
+        .sheet(isPresented: $picks) { ModelPicker(target: target) }
+    }
+}
+
+/// A model maker's mark, small enough for the composer's resting button: its initials, or a generic chip when the
+/// maker is not known yet.
+struct ProviderMark: View {
+    let provider: SessionModelList.Provider?
+
+    var body: some View {
+        Group {
+            if let initials {
+                Text(initials)
+                    .font(.pi(.caption).weight(.bold))
+            } else {
+                Image(systemName: "cpu")
+                    .font(.pi(.caption))
+            }
+        }
+        .foregroundStyle(.secondary)
+        .frame(width: 24, height: 24)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 7))
+        .accessibilityHidden(true)
+    }
+
+    /// Up to two letters of the maker's name: "A" for Anthropic, "OC" for OpenAI Codex.
+    private var initials: String? {
+        guard let provider else { return nil }
+        let name = provider.name.isEmpty ? provider.id : provider.name
+        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        let letters = words.prefix(2).compactMap { $0.first }
+        guard !letters.isEmpty else { return nil }
+        return String(letters).uppercased()
+    }
+}
+
 /// The models Pi offers a session, and how hard the chosen one thinks.
 struct ModelPicker: View {
     let target: SessionsModel.ModelTarget

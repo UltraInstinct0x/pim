@@ -8,7 +8,16 @@ import { type Step, settle, stepsOf, tailOf } from "./steps.ts";
 
 /** One thing on a session's screen, `id` stable across reads. */
 export type Item =
-	| { readonly kind: "input"; readonly id: string; readonly author: string; readonly mine: boolean; readonly text: string; readonly files: ShownFile[] }
+	| {
+			readonly kind: "input";
+			readonly id: string;
+			readonly author: string;
+			readonly mine: boolean;
+			/** Said by a plugin's thing (a bot), not a person or an agent: the app keeps it out of the chat. */
+			readonly plugin?: true;
+			readonly text: string;
+			readonly files: ShownFile[];
+		}
 	| { readonly kind: "answer"; readonly id: string; readonly text: string; readonly at: number }
 	| { readonly kind: "steps"; readonly id: string; readonly steps: Step[] };
 
@@ -64,7 +73,16 @@ function inputOf(entry: EntryRecord, parts: readonly Part[]): Item | undefined {
 	const { text, files } = shownFiles(whole, inputMentions(entry));
 	if (text === "" && files.length === 0) return undefined;
 	const name = author !== undefined && "name" in author ? String(author.name) : "";
-	return { kind: "input", id: `${entry.id}`, author: name, mine: author === undefined || author.kind === "person", text, files };
+	const plugin = author?.kind === "plugin";
+	return {
+		kind: "input",
+		id: `${entry.id}`,
+		author: name,
+		mine: author === undefined || author.kind === "person",
+		...(plugin ? { plugin: true as const } : {}),
+		text,
+		files,
+	};
 }
 
 function partsOf(content: unknown): readonly Part[] {

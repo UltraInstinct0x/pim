@@ -22,9 +22,11 @@ struct SessionView: View {
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
+    /// What the chat draws: a plugin's thing (a bot) stays out, the plugin has a screen of its own for it.
+    private var shown: [Item] { items.filter { !$0.isPluginThing } }
     /// The steps under way: the last item's, while one of them runs.
     private var liveSteps: String? {
-        guard transcript?.working == true, let last = items.last, last.steps?.contains(where: { $0.state == .running }) == true else { return nil }
+        guard transcript?.working == true, let last = shown.last, last.steps?.contains(where: { $0.state == .running }) == true else { return nil }
         return last.id
     }
 
@@ -36,7 +38,7 @@ struct SessionView: View {
                         Text("Earlier messages are in Pi on your computer.")
                             .font(.pi(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
-                    ForEach(items) { item in
+                    ForEach(shown) { item in
                         ItemView(item: item, session: id, agent: agent, live: item.id == liveSteps, tail: transcript.tail ?? "")
                     }
                     if let pending {
@@ -95,7 +97,11 @@ struct SessionView: View {
                         throw error
                     }
                     await Notifier.askOnce()
-                } controls: { if agent == nil { ModelButton(target: .session(id)) } }
+                } controls: {
+                    if agent == nil { ModelButton(target: .session(id)) }
+                } resting: {
+                    if agent == nil { ModelMark(target: .session(id)) }
+                }
             }
             .animation(.snappy, value: atEnd)
         }
