@@ -21,7 +21,7 @@ export type Column = "needs-you" | "failed" | "working" | "unread" | "idle";
  */
 export const COLUMNS: readonly Column[] = ["needs-you", "failed", "working", "unread", "idle"];
 
-/** The columns the board always draws, empty or not: the three a session's own status has, and the rest. */
+/** The columns the board draws whenever it has any card, empty or not: the three a session's own status has, and the rest. */
 const ALWAYS: readonly Column[] = ["failed", "working", "unread", "idle"];
 
 /** The reader's read mark's name on a row (`pi.sessions.read-at`, the sessions plugin's mark). */
@@ -103,6 +103,8 @@ export function byColumn<R extends CardRow>(cards: readonly Card<R>[]): Readonly
  * The columns to draw, in `COLUMNS`' order: the four a session's status can be, always (an empty column says
  * "nothing here", which is worth reading), and `needs-you` only while it has cards: no plugin raises that
  * attention on a session today, so an always-empty column would only puzzle. It appears the moment one does.
+ * A place with no card at all (every row inert, or none) draws none of them: `BoardAppView` says "Nothing here
+ * yet" instead of four empty columns.
  */
 export function shownColumns(by: Readonly<Record<Column, readonly unknown[]>>): readonly Column[] {
 	return COLUMNS.filter((column) => ALWAYS.includes(column) || by[column].length > 0);

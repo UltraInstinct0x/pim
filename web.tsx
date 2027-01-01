@@ -4,14 +4,14 @@ import { Apps, AppsIcon, appView, homePath, useMessageText, useRegistry, ViewCol
 import { useEffect } from "react";
 import { BoardAppView } from "./board-app.tsx";
 import { BoardApp } from "./board-contract.ts";
-import { boardMessages } from "./board-messages.ts";
 import { boardRoute } from "./board-route.ts";
+import { messages } from "./messages.ts";
 import { iosPlugin } from "./plugin.ts";
 
-const messages = iosPlugin.messages({ en: { title: "Pim" } });
-
 export default defineFacet((_host, self) => {
-	self.contribute(Translations, [...messages.translations, ...boardMessages.translations]);
+	// The plugin's one catalog (`khosla.ios`): Pim's title and the board's texts, never a second catalog in the same
+	// namespace (the host reports a conflict and resolves messages from the first declaration alone).
+	self.contribute(Translations, messages.translations);
 	appView(self, {
 		id: iosPlugin.app("catalog"),
 		title: messages.message("title"),
@@ -23,7 +23,7 @@ export default defineFacet((_host, self) => {
 	// with it (Opens with). Its own piece is drawn in its main area.
 	appView(self, {
 		id: BoardApp,
-		title: boardMessages.message("app"),
+		title: messages.message("app"),
 		icon: ViewColumn2Icon,
 		component: BoardAppView,
 		route: boardRoute,

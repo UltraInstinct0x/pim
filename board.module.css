@@ -1,6 +1,16 @@
 /* The board app (board-app.tsx): four columns of cards, side by side where the pane is wide enough and
- * stacked on a phone. Only layout and the page's own semantic tokens: the columns' and cards' colours stay
- * the page's, so the board reads the same in light and dark. */
+ * stacked on a phone (five when `needs-you` joins them). Only layout and the page's own semantic tokens: the
+ * columns' and cards' colours stay the page's, so the board reads the same in light and dark.
+ *
+ * The board's own wrapper is the query container: neither the frame's main area nor the page is one, so a
+ * container query without one here would match no container and leave every column stacked.
+ */
+
+.board {
+	container-name: board;
+	container-type: inline-size;
+	min-inline-size: 0;
+}
 
 .columns {
 	display: grid;
@@ -9,9 +19,14 @@
 	align-items: start;
 }
 
-@container (width >= 40rem) {
+@container board (inline-size >= 40rem) {
 	.columns {
 		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+
+	/* `needs-you` makes a fifth column: all five side by side, never a lone one wrapped below. */
+	.columns[data-ios-board-count="5"] {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
 	}
 }
 
@@ -31,6 +46,7 @@
 
 .name {
 	font: var(--semantic-typography-ui-primary);
+	margin: 0;
 }
 
 .count {

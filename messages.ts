@@ -1,16 +1,20 @@
-// The board app's texts: its title in Switch app, its columns' names, and the few sentences it shows.
+// The plugin's one catalog (`khosla.ios`): Pim's title in the launcher, and the board app's title, columns and
+// sentences. One namespace, one catalog per locale: two catalogs in one namespace would be reported as a conflict
+// and the host's `renderMessage` would render a message of the other from the first declaration's keys only.
 
 import type { Column } from "./board-columns.ts";
 import { iosPlugin } from "./plugin.ts";
 
-export const boardMessages = iosPlugin.messages({
+export const messages = iosPlugin.messages({
 	en: {
+		title: "Pim",
 		app: "Board",
 		needsYou: "Needs you",
 		failed: "Failed",
 		working: "Working",
 		unread: "New answers",
 		idle: "Idle",
+		count: (n: number) => (n === 1 ? "1 place" : `${n} places`),
 		empty: "Nothing here yet",
 		loading: "Loading…",
 		colophon:
