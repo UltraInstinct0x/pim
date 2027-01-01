@@ -275,9 +275,31 @@ private struct WidgetWebView: UIViewRepresentable {
             if abs(next - height.wrappedValue) > 0.5 { height.wrappedValue = next }
         }
 
+        /// Whether two addresses name the same resource: scheme, host, port, path and query equal. `URL ==` is not
+        /// enough here: the address built from the plugin's relative path keeps the Pi as its base URL, while WebKit's
+        /// request URL is absolute without one, and Foundation counts the two unequal (the first load was cancelled).
+        static func sameAddress(_ a: URL, _ b: URL?) -> Bool {
+            guard let b,
+                  let ac = URLComponents(url: a.absoluteURL, resolvingAgainstBaseURL: true),
+                  let bc = URLComponents(url: b.absoluteURL, resolvingAgainstBaseURL: true) else { return false }
+            func port(_ c: URLComponents) -> Int? {
+                if let p = c.port { return p }
+                switch c.scheme?.lowercased() {
+                case "https": return 443
+                case "http": return 80
+                default: return nil
+                }
+            }
+            return ac.scheme?.lowercased() == bc.scheme?.lowercased()
+                && ac.host?.lowercased() == bc.host?.lowercased()
+                && port(ac) == port(bc)
+                && ac.percentEncodedPath == bc.percentEncodedPath
+                && ac.percentEncodedQuery == bc.percentEncodedQuery
+        }
+
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             // The frame stays on the one address its token was signed for: nothing it points at is followed here.
-            guard let url = action.request.url, url == loaded else { return .cancel }
+            guard let url = action.request.url, Self.sameAddress(url, loaded) else { return .cancel }
             return .allow
         }
 
