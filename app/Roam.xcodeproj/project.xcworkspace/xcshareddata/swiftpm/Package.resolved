@@ -1,0 +1,15 @@
+{
+  "originHash" : "4cc0f6e1e7314aeaf70d1ec55def620e14b430b1384b339273b2624607e19282",
+  "pins" : [
+    {
+      "identity" : "genui-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/UltraInstinct0x/genui-swift",
+      "state" : {
+        "revision" : "39b04b12eb7faa9637b5bce018e278d73ed3b5c6",
+        "version" : "0.1.1"
+      }
+    }
+  ],
+  "version" : 3
+}

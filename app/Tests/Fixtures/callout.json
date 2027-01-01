@@ -1,5 +1,0 @@
-{
-  "items": [
-    { "type": "callout", "tone": "success", "title": "Safe to merge", "content": "All 412 tests pass." }
-  ]
-}

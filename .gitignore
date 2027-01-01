@@ -1,6 +1,14 @@
 node_modules/
 .DS_Store
-app/Roam.xcodeproj/
+app/Roam.xcodeproj/*
+# The resolved GenuiKit pin is tracked: a clean build takes the version the app was tested with, not a newer 0.1.x.
+!app/Roam.xcodeproj/project.xcworkspace
+app/Roam.xcodeproj/project.xcworkspace/*
+!app/Roam.xcodeproj/project.xcworkspace/xcshareddata
+app/Roam.xcodeproj/project.xcworkspace/xcshareddata/*
+!app/Roam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+app/Roam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
+!app/Roam.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 app/Info.plist
 app/Widgets/Info.plist
 app/Local.xcconfig

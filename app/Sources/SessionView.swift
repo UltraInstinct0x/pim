@@ -52,7 +52,7 @@ struct SessionView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .opacity(0.6)
                     }
-                    if !transcript.writing.isEmpty { MarkdownText(transcript.writing) }
+                    if !transcript.writing.isEmpty { MarkdownText(transcript.writing, settled: false) }
                     if transcript.working || pending != nil, transcript.writing.isEmpty, liveSteps == nil { Working() }
                     if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
                     if agent == nil {
