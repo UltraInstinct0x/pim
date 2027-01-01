@@ -172,7 +172,10 @@ struct MainView: View {
         .onChange(of: phase) { _, now in
             if now == .background {
                 Notifier.schedule()
-                for host in model.hosts { Notifier.left(host.client) }
+                for host in model.hosts {
+                    Notifier.left(host.client)
+                    host.saveDrafts()
+                }
             }
         }
         .alert("Couldn’t remove host", isPresented: Binding(
@@ -201,8 +204,7 @@ private struct HostTabs: View {
     @State private var goalsPath: [Route] = []
     @State private var allPath: [Route] = []
     @State private var homeComposer = NewSessionComposerState()
-    @State private var spaceComposer = NewSessionComposerState()
-    @State private var spacePlace: Place?
+    @State private var spaceComposers: [String: NewSessionComposerState] = [:]
     @State private var goalsComposer = NewSessionComposerState()
     @State private var keyboardShown = false
 
@@ -213,7 +215,7 @@ private struct HostTabs: View {
             }
             .badge(model.hosts.reduce(0) { $0 + $1.needed })
             Tab("Home", systemImage: "square.grid.2x2", value: .home) {
-                SessionStack(path: $homePath) { HomeView() }
+                SessionStack(path: homePathBinding) { HomeView() }
             }
             .badge(current.needed)
             Tab("Goals", systemImage: "checklist", value: .goals) {
@@ -244,25 +246,31 @@ private struct HostTabs: View {
         .sensoryFeedback(.selection, trigger: tab)
         .onChange(of: asked, initial: true) { _, route in
             guard let route else { return }
-            homePath = route
+            setHomePath(route)
             asked = nil
         }
-        .onChange(of: homePath) { _, path in
-            guard let last = path.last, case .space(let place) = last, place != spacePlace else { return }
-            spacePlace = place
-            spaceComposer = NewSessionComposerState()
+    }
+
+    /// Home's stack: a space is given its composer as it is entered, so a draft and a pick stay with its space.
+    private var homePathBinding: Binding<[Route]> {
+        Binding(get: { homePath }, set: { setHomePath($0) })
+    }
+
+    private func setHomePath(_ path: [Route]) {
+        if let last = path.last, case .space(let place) = last {
+            let key = place?.id ?? ""
+            if spaceComposers[key] == nil { spaceComposers[key] = NewSessionComposerState() }
         }
+        homePath = path
     }
 
     /// The composer of the screen shown, when it has one: Home, a space, or Goals.
     private var composer: NewSessionComposerState? {
         switch tab {
         case .home:
-            if let last = homePath.last {
-                if case .space = last { return spaceComposer }
-                return nil
-            }
-            return homeComposer
+            guard let last = homePath.last else { return homeComposer }
+            if case .space(let place) = last { return spaceComposers[place?.id ?? ""] }
+            return nil
         case .goals: return goalsPath.isEmpty ? goalsComposer : nil
         default: return nil
         }
@@ -272,13 +280,15 @@ private struct HostTabs: View {
     private func composerView(_ state: NewSessionComposerState, style: ComposerStyle) -> some View {
         switch tab {
         case .home:
-            if let last = homePath.last, case .space(let place) = last {
-                NewSessionComposer(state, place: place, style: style) { id in
-                    homePath.append(.session(id: id, name: "New session"))
+            if let last = homePath.last {
+                if case .space(let place) = last, let state = spaceComposers[place?.id ?? ""] {
+                    NewSessionComposer(state, place: place, style: style) { id in
+                        setHomePath(homePath + [.session(id: id, name: "New session")])
+                    }
                 }
             } else {
                 NewSessionComposer(state, style: style) { id in
-                    homePath.append(.session(id: id, name: id == current.home.chief ? "Chief" : "New session"))
+                    setHomePath(homePath + [.session(id: id, name: id == current.home.chief ? "Chief" : "New session")])
                 }
             }
         case .goals:
@@ -368,8 +378,10 @@ extension View {
     func pimBottomAccessory<Content: View>(enabled: Bool, @ViewBuilder content: () -> Content) -> some View {
         if #available(iOS 26.1, *) {
             tabViewBottomAccessory(isEnabled: enabled, content: content)
+        } else if enabled {
+            tabViewBottomAccessory(content: content)
         } else {
-            tabViewBottomAccessory { if enabled { content() } }
+            self
         }
     }
 

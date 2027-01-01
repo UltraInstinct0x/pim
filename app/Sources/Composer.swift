@@ -43,14 +43,11 @@ struct Composer<Destination: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var focused: Bool
 
+    /// The dock/editor split (Home, a space, Goals): the dock rests in the tab bar, the editor opens above the
+    /// keyboard. A session's own composer and a sheet's are always whole.
+    private var splits: Bool { style != .inline }
     /// The editor is drawn: always in the editor's own place, never in the dock.
-    private var expanded: Bool {
-        switch style {
-        case .dock: false
-        case .editor: true
-        case .inline: draft.editing
-        }
-    }
+    private var expanded: Bool { style != .dock }
     private var radius: CGFloat { expanded ? 26 : 30 }
 
     var body: some View {
@@ -103,38 +100,34 @@ struct Composer<Destination: View>: View {
                 }
             }
             .padding(6)
-            // Not `.interactive()`: on iOS 27 such glass takes the taps meant for a menu lying over it.
-            .glassEffect(.regular.tint(Color(.secondarySystemBackground).opacity(0.35)), in: .rect(cornerRadius: radius))
-            .overlay {
-                RoundedRectangle(cornerRadius: radius)
-                    .strokeBorder(.separator, lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
+            .modifier(ComposerGlass(radius: radius, plain: style == .dock))
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.horizontal, style == .dock ? 0 : 14)
+        .padding(.bottom, style == .dock ? 0 : 8)
         .animation(reduceMotion ? nil : .snappy, value: expanded)
         .animation(reduceMotion ? nil : .snappy, value: draft.dictation.isOn)
         .sensoryFeedback(.impact(weight: .light), trigger: draft.dictation.isOn)
         .onChange(of: focused) { _, on in
-            guard expanded else { return }
+            guard splits, expanded else { return }
             if !on, draft.isEmpty, !draft.dictation.isOn, !typeSize.isAccessibilitySize { draft.editing = false }
         }
         .onChange(of: draft.files.count) { _, count in
+            guard splits else { return }
             if count > 0, !expanded { draft.editing = true }
             if count == 0, expanded, draft.isEmpty, !focused, !draft.dictation.isOn, !typeSize.isAccessibilitySize { draft.editing = false }
         }
         .onChange(of: draft.dictation.isOn) { _, on in
+            guard splits else { return }
             if !on, expanded, draft.isEmpty, !focused, !typeSize.isAccessibilitySize { draft.editing = false }
         }
         .onChange(of: typeSize) { _, size in
-            if size.isAccessibilitySize, !draft.editing { draft.editing = true }
+            if splits, size.isAccessibilitySize, !draft.editing { draft.editing = true }
         }
         .onAppear {
-            if style != .dock, typeSize.isAccessibilitySize, !draft.editing { draft.editing = true }
+            if splits, typeSize.isAccessibilitySize, !draft.editing { draft.editing = true }
         }
         .task(id: expanded) {
-            guard style != .dock, expanded, draft.wantsKeyboard else { return }
+            guard style == .editor, expanded, draft.wantsKeyboard else { return }
             draft.wantsKeyboard = false
             // The field has to be in the hierarchy before it can take the keyboard.
             try? await Task.sleep(for: .milliseconds(80))
@@ -195,7 +188,7 @@ struct Composer<Destination: View>: View {
     private func listen() {
         let before = draft.said.isEmpty ? "" : draft.said + " "
         draft.beforeDictation = draft.text
-        draft.editing = true
+        if splits { draft.editing = true }
         Task {
             do {
                 draft.error = nil
@@ -259,7 +252,29 @@ struct Composer<Destination: View>: View {
         }
         draft.attempt = nil
         focused = false
-        draft.editing = false
+        if splits { draft.editing = false }
+    }
+}
+
+/// The composer's own capsule. A docked one rests in the tab bar's bottom accessory, which draws the capsule
+/// itself; the others draw their own.
+private struct ComposerGlass: ViewModifier {
+    let radius: CGFloat
+    let plain: Bool
+
+    func body(content: Content) -> some View {
+        if plain {
+            content
+        } else {
+            content
+                // Not `.interactive()`: on iOS 27 such glass takes the taps meant for a menu lying over it.
+                .glassEffect(.regular.tint(Color(.secondarySystemBackground).opacity(0.35)), in: .rect(cornerRadius: radius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius)
+                        .strokeBorder(.separator, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+        }
     }
 }
 
@@ -268,8 +283,18 @@ private nonisolated struct ComposerLayout: Layout {
     let expanded: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 44)).width
+        let width = width(proposal, subviews)
         return CGSize(width: width, height: frames(width, subviews).map(\.maxY).max() ?? 0)
+    }
+
+    /// The width asked for; without one, the compact dock's own: as wide as its controls and prompt need, so the tab
+    /// bar's accessory shrinks around it beside the one tab left when the bar minimizes.
+    private func width(_ proposal: ProposedViewSize, _ views: Subviews) -> CGFloat {
+        if let given = proposal.width, given.isFinite, given > 0 { return given }
+        guard !expanded else { return 320 }
+        let hit: CGFloat = 44
+        let choices = min(views[2].sizeThatFits(.unspecified).width, hit)
+        return views[0].sizeThatFits(.unspecified).width + 2 * hit + choices + 4
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
