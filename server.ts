@@ -30,6 +30,7 @@ import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
+import { widgetFrame, widgetsOf } from "./widgets.ts";
 
 type Answer = Extract<HttpResponse, { readonly kind: "json" }>["value"];
 type Handler = (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>) => Promise<Answer>;
@@ -127,6 +128,10 @@ export default defineFacet((host) => {
 					await moveWork(request.params.session!, text(body, "machine", 200), text(body, "folder", 4096), ctx);
 					return {};
 				}),
+				[`GET ${iosPlugin.route("sessions/:session/widgets")}`]: route((request, ctx) => widgetsOf(request.params.session!, ctx)),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/frame")}`]: route((request, ctx) =>
+					widgetFrame(request.params.session!, request.params.widget!, versionOf(request.query.get("version")), ctx),
+				),
 				[`GET ${iosPlugin.route("sessions/:session/steps/:entry")}`]: route((request, ctx) => {
 					const entry = Number(request.params.entry);
 					if (!Number.isSafeInteger(entry) || entry < 1) throw invalid("args", "ios: no such step");
@@ -254,6 +259,14 @@ function seenOf({ query }: HttpRequest): Seen | undefined {
 	const items = query.get("items");
 	const live = query.get("live");
 	return items === null || live === null ? undefined : { items, live };
+}
+
+/** A widget version from the query (`?version=3`), if it names one: a version is 1 or more. */
+function versionOf(value: string | null): number | undefined {
+	if (value === null) return undefined;
+	const version = Number(value);
+	if (!Number.isSafeInteger(version) || version < 1) throw invalid("args", "ios: `version` is a widget version");
+	return version;
 }
 
 /** The request's body as an object. */

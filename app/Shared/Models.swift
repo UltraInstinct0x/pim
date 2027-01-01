@@ -200,7 +200,7 @@ nonisolated struct Location: Codable, Sendable {
 
 /// One thing on a session's screen, as the plugin's `Item`.
 nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case input, answer, steps }
+    enum Kind: String, Codable, Sendable { case input, answer, steps, widget }
     let kind: Kind
     let id: String
     var author: String?
@@ -211,9 +211,31 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     var at: Double?
     var steps: [Step]?
     var files: [SentFile]?
+    /// A widget's send (`.widget`): the widget it came from, its name then, the version its frame showed, and the value.
+    var widget: String?
+    var name: String?
+    var version: Int?
+    var json: String?
 
     /// Said by a plugin's thing, a bot. The app leaves it out of the chat.
     var isPluginThing: Bool { kind == .input && plugin == true }
+}
+
+/// A widget in a session, as the plugin lists it: its name, its newest version and the errors that version reported.
+nonisolated struct WidgetRow: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let version: Int
+    let errors: Int
+}
+
+/// A version of a widget and the one-time address of its sandboxed frame, relative to the Pi's origin.
+nonisolated struct WidgetFrame: Codable, Equatable, Sendable {
+    let version: Int
+    let url: String
+    /// The widget's newest version and how many errors that version reported: absent from an older plugin.
+    var newestVersion: Int?
+    var errors: Int?
 }
 
 /// A file on a machine of Pi's, attached to a message.
@@ -244,6 +266,30 @@ nonisolated struct Transcript: Codable, Equatable, Sendable {
     /// What the tool under way last printed.
     var tail: String?
     let failure: String
+
+    private enum CodingKeys: String, CodingKey { case id, name, versions, more, items, working, writing, tail, failure }
+
+    /// Decodes the fields, but each item on its own: a kind this app doesn't know (a newer plugin's) or a broken item is
+    /// left out instead of failing the whole read and leaving the session's screen empty.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        name = try fields.decode(String.self, forKey: .name)
+        versions = try fields.decode(Versions.self, forKey: .versions)
+        more = try fields.decode(Bool.self, forKey: .more)
+        items = try fields.decodeIfPresent([Lenient<Item>].self, forKey: .items).map { $0.compactMap(\.value) }
+        working = try fields.decode(Bool.self, forKey: .working)
+        writing = try fields.decode(String.self, forKey: .writing)
+        tail = try fields.decodeIfPresent(String.self, forKey: .tail)
+        failure = try fields.decode(String.self, forKey: .failure)
+    }
+}
+
+/// One item of a list, kept only when it decodes: a kind or shape this app does not know is skipped, not fatal.
+private nonisolated struct Lenient<Wrapped: Decodable>: Decodable {
+    let value: Wrapped?
+
+    init(from decoder: Decoder) throws { value = try? Wrapped(from: decoder) }
 }
 
 /// An open step: its line in its document, and its words.
