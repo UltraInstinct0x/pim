@@ -1,0 +1,353 @@
+import Foundation
+
+/// Persistent unit tests for the code the app and its widgets share, and for route building in `PiClient`.
+/// Run with `./app/Tests/run.sh` (macOS, Xcode's `swiftc`). No simulator or Pi is needed.
+@main
+struct WidgetTests {
+    @MainActor static func main() {
+        var failures = 0
+
+        func expect(_ condition: Bool, _ message: String) {
+            if !condition {
+                failures += 1
+                print("FAIL: \(message)")
+            }
+        }
+
+        func expectEqual<T: Equatable>(_ got: T, _ want: T, _ message: String) {
+            if got != want {
+                failures += 1
+                print("FAIL: \(message): got \(got), want \(want)")
+            }
+        }
+
+        // MARK: fixtures
+
+        final class Clock: @unchecked Sendable {
+            var date: Date
+            init(_ date: Date) { self.date = date }
+        }
+
+        final class Reloads: @unchecked Sendable {
+            var count = 0
+        }
+
+        struct Fixture {
+            let store: WidgetStore
+            let defaults: UserDefaults
+            let suite: String
+            let clock: Clock
+            let reloads: Reloads
+        }
+
+        func makeStore() -> Fixture {
+            let suite = "pim.tests." + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
+            let reloads = Reloads()
+            let store = WidgetStore(defaults: defaults, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
+            return Fixture(store: store, defaults: defaults, suite: suite, clock: clock, reloads: reloads)
+        }
+
+        let uuid = "01a2d1d7-e313-7499-9f0a-a9fb66c772ec"
+        func account(_ host: String) -> Account {
+            Account(origin: URL(string: host)!, token: "token")
+        }
+        func session(
+            _ id: String,
+            name: String? = nil,
+            place: Place? = nil,
+            touchedAt: Double = 1_000,
+            state: SessionRow.State = .idle,
+            unread: Bool = false,
+            work: Work? = nil
+        ) -> SessionRow {
+            var row = SessionRow(id: id, name: name ?? id, place: place, touchedAt: touchedAt, state: state, unread: unread)
+            row.work = work
+            return row
+        }
+        func question(_ id: String, session: String? = nil, text: String = "Which bed?", at: Double = 5) -> Question {
+            Question(id: id, session: session, place: "Garden", question: text, why: "why", choices: nil, answerable: true, at: at)
+        }
+
+        // MARK: PimLink
+
+        let roundTrip = PimLink.session(host: "legacy", id: uuid, name: "Plan & share? #2 / 東京")
+        expectEqual(
+            PimLink.parse(roundTrip),
+            .session(host: "legacy", id: uuid, name: "Plan & share? #2 / 東京"),
+            "PimLink round-trip"
+        )
+        expectEqual(PimLink.parse(PimLink.home), .home, "PimLink home parses")
+        expectEqual(
+            PimLink.parse(URL(string: "pim://session?host=legacy&id=\(uuid)")!),
+            .session(host: "legacy", id: uuid, name: uuid),
+            "PimLink missing name falls back to id"
+        )
+        expectEqual(
+            PimLink.parse(PimLink.session(host: "legacy", id: uuid, name: "")),
+            .session(host: "legacy", id: uuid, name: uuid),
+            "PimLink empty name falls back to id"
+        )
+        let longName = String(repeating: "a", count: 500)
+        expectEqual(
+            PimLink.parse(PimLink.session(host: "legacy", id: uuid, name: longName)),
+            .session(host: "legacy", id: uuid, name: String(repeating: "a", count: PimLink.maxNameLength)),
+            "PimLink caps name length"
+        )
+        expect(PimLink.parse(URL(string: "https://session?host=legacy&id=\(uuid)")!) == nil, "PimLink rejects another scheme")
+        expect(PimLink.parse(URL(string: "pim://other?host=legacy&id=\(uuid)")!) == nil, "PimLink rejects another host")
+        expect(PimLink.parse(URL(string: "pim://session?host=legacy")!) == nil, "PimLink requires id")
+        expect(PimLink.parse(URL(string: "pim://session?id=\(uuid)")!) == nil, "PimLink requires host")
+        expect(PimLink.parse(URL(string: "pim://session?host=legacy&id=%ZZ")!) == nil, "PimLink rejects broken percent-encoding")
+        expect(PimLink.parse(URL(string: "pim://session?host=legacy&id=%2e%2e%2fsecret")!) == nil, "PimLink rejects encoded traversal")
+        expect(PimLink.parse(URL(string: "pim://session?host=legacy&id=%2e%2e")!) == nil, "PimLink rejects encoded dot-dot")
+
+        for bad in ["", "..", ".", "../x", "a/b", "a\\b", "a b", "a?b", "sessions%2F", "é", String(repeating: "a", count: 129)] {
+            let encoded = bad.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? bad
+            let url = URL(string: "pim://session?host=legacy&id=\(encoded)")
+            expect(url.flatMap(PimLink.parse) == nil, "PimLink rejects id \(bad.debugDescription)")
+            expect(PimLink.session(host: "legacy", id: bad, name: "x") == PimLink.home, "PimLink builder refuses id \(bad.debugDescription)")
+        }
+        for badHost in ["", "..", "a/b", "a b", String(repeating: "h", count: 129)] {
+            let encoded = badHost.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? badHost
+            expect(
+                URL(string: "pim://session?host=\(encoded)&id=\(uuid)").flatMap(PimLink.parse) == nil,
+                "PimLink rejects host \(badHost.debugDescription)"
+            )
+        }
+
+        let sessionLink = PimLink.session(host: "h1", id: uuid, name: "One")
+        expectEqual(
+            PimLink.destination(for: sessionLink, hosts: ["h1", "h2"]),
+            .session(host: "h1", id: uuid, name: "One"),
+            "destination opens a session on a known host"
+        )
+        expect(PimLink.destination(for: sessionLink, hosts: ["h2"]) == nil, "destination rejects an unknown host")
+        expect(PimLink.destination(for: sessionLink, hosts: []) == nil, "destination rejects when no host is signed in")
+        expectEqual(PimLink.destination(for: PimLink.home, hosts: ["h1", "h2"]), .home(host: "h1"), "home opens the first host")
+        expect(PimLink.destination(for: PimLink.home, hosts: []) == nil, "home needs a first host")
+        expect(PimLink.destination(for: URL(string: "https://example.com")!, hosts: ["h1"]) == nil, "destination rejects other schemes")
+
+        // MARK: PiClient route URLs
+
+        let origin = URL(string: "https://pi.example:8443")!
+        expectEqual(
+            PiClient.route(origin: origin, path: "sessions/\(uuid)")?.absoluteString,
+            "https://pi.example:8443/x/khosla.ios/sessions/\(uuid)",
+            "route builds the plugin prefix and path"
+        )
+        expectEqual(
+            PiClient.route(origin: origin, path: "sessions/\(uuid)/steps/2")?.absoluteString,
+            "https://pi.example:8443/x/khosla.ios/sessions/\(uuid)/steps/2",
+            "route keeps subpaths"
+        )
+        for bad in ["", "sessions/../admin", "sessions/../../admin", "sessions/./x", "sessions//x", "sessions/a\\b", "/home"] {
+            expect(PiClient.route(origin: origin, path: bad) == nil, "route refuses \(bad.debugDescription)")
+        }
+        let encodedDotDot = PiClient.route(origin: origin, path: "sessions/%2e%2e")
+        expectEqual(
+            encodedDotDot?.absoluteString,
+            "https://pi.example:8443/x/khosla.ios/sessions/%252e%252e",
+            "route percent-encodes a percent sign instead of decoding it"
+        )
+        expectEqual(
+            PiClient.fileURL(origin: origin, id: uuid, machine: "mac", path: "a/b.txt")?.absoluteString,
+            "https://pi.example:8443/x/pi.files/download/\(uuid)/mac/a/b.txt",
+            "fileURL builds a download URL"
+        )
+        expect(PiClient.fileURL(origin: origin, id: uuid, machine: "mac", path: "../../etc/passwd") == nil, "fileURL refuses dot-dot")
+        expect(PiClient.fileURL(origin: origin, id: "../x", machine: "mac", path: "a") == nil, "fileURL refuses dot-dot id")
+        expect(PiClient.fileURL(origin: origin, id: uuid, machine: "mac", path: "./a") == nil, "fileURL refuses dot")
+
+        // MARK: WidgetStore: App Group name and no-App-Group store
+
+        expectEqual(WidgetStore.groupName("group.dev.pim"), "group.dev.pim", "group name accepted")
+        expect(WidgetStore.groupName("group.") == nil, "empty group suffix refused")
+        expect(WidgetStore.groupName("dev.pim") == nil, "prefixless group refused")
+        expect(WidgetStore.groupName("") == nil, "empty group refused")
+        expect(WidgetStore.groupName(nil) == nil, "absent group refused")
+
+        do {
+            let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
+            let reloads = Reloads()
+            let store = WidgetStore(defaults: nil, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
+            let a = account("https://a.example")
+            let home = Home(sessions: [session("s1", state: .working)], questions: [question("q1")])
+            expectEqual(store.save([a]), false, "no App Group: save hosts is a no-op")
+            expectEqual(store.save(home, account: a), false, "no App Group: save home is a no-op")
+            expectEqual(store.seed(home, account: a), false, "no App Group: seed is a no-op")
+            store.forget(a)
+            expect(store.snapshots().isEmpty, "no App Group: snapshots empty")
+            expect(store.primary == nil, "no App Group: primary nil")
+            expectEqual(reloads.count, 0, "no App Group: no reload")
+        }
+
+        // MARK: WidgetStore: hosts list dedupe and order
+
+        do {
+            let f = makeStore()
+            defer { f.defaults.removePersistentDomain(forName: f.suite) }
+            let a = account("https://a.example")
+            let b = account("https://b.example")
+            expectEqual(f.store.save([a, b]), true, "hosts: first save writes")
+            expectEqual(f.reloads.count, 1, "hosts: first save reloads once")
+            expectEqual(f.store.save([a, b]), false, "hosts: same list does not write")
+            expectEqual(f.reloads.count, 1, "hosts: same list does not reload")
+            expectEqual(f.store.save([b, a]), true, "hosts: order change writes")
+            expectEqual(f.reloads.count, 2, "hosts: order change reloads")
+            expectEqual(f.store.save([b, a]), false, "hosts: repeated order does not write")
+            expectEqual(f.reloads.count, 2, "hosts: repeated order does not reload")
+
+            // MARK: WidgetStore: projection dedupe and reload throttle
+
+            let place = Place(id: "garden", name: "Garden")
+            let h1 = Home(
+                places: [place],
+                sessions: [session("s1", name: "Plan", place: place, touchedAt: 900, state: .working)],
+                questions: [question("q1", session: "s1", text: "Which bed?")]
+            )
+            expectEqual(f.store.save(h1, account: a), true, "home: first save writes")
+            expectEqual(f.reloads.count, 3, "home: first save reloads")
+            let savedFirst = f.store.snapshot(for: a.id)
+            expectEqual(savedFirst?.home, h1, "home: stored")
+            expectEqual(savedFirst?.savedAt, 1_000_000_000, "home: savedAt is the read time")
+
+            // 3 seconds later: only fields the widget does not draw change (tool in use, question's words, chief).
+            f.clock.date = f.clock.date.addingTimeInterval(3)
+            var h2 = h1
+            h2.sessions[0].work = Work(tools: ["bash", "read"], since: 1_234, agents: 2)
+            h2.questions = [question("q1", session: "s1", text: "A different question entirely")]
+            h2.chief = "s1"
+            expectEqual(f.store.save(h2, account: a), false, "hidden change: no write")
+            expectEqual(f.reloads.count, 3, "hidden change: no reload")
+            expectEqual(f.store.snapshot(for: a.id)?.savedAt, savedFirst?.savedAt, "hidden change: savedAt waits for throttled reload")
+
+            // Same 3-second poll, but what the widget draws changes: needed goes up.
+            var h3 = h2
+            h3.sessions = [session("s1", name: "Plan", place: place, touchedAt: 900, state: .failed, work: Work(tools: ["bash", "read"], since: 1_234, agents: 2))]
+            expectEqual(f.store.save(h3, account: a), true, "drawn change: writes")
+            expectEqual(f.reloads.count, 4, "drawn change: reloads at once")
+            expectEqual(f.store.snapshot(for: a.id)?.savedAt, 1_000_003_000, "drawn change: savedAt is now")
+            expectEqual(f.store.snapshot(for: a.id)?.home, h3, "drawn change: stored")
+
+            // Unchanged read inside the interval: still nothing.
+            f.clock.date = f.clock.date.addingTimeInterval(3)
+            expectEqual(f.store.save(h3, account: a), false, "unchanged inside interval: no reload")
+            expectEqual(f.reloads.count, 4, "unchanged inside interval: reload count")
+
+            // Unchanged read after the interval: one reload refreshes the "last read" time.
+            f.clock.date = f.clock.date.addingTimeInterval(WidgetStore.reloadInterval)
+            expectEqual(f.store.save(h3, account: a), true, "unchanged after interval: refreshes")
+            expectEqual(f.reloads.count, 5, "unchanged after interval: reloads once")
+            let expectedMs = f.clock.date.timeIntervalSince1970 * 1000
+            expectEqual(f.store.snapshot(for: a.id)?.savedAt, expectedMs, "unchanged after interval: savedAt refreshed")
+            f.clock.date = f.clock.date.addingTimeInterval(3)
+            expectEqual(f.store.save(h3, account: a), false, "after refresh: no reload again")
+            expectEqual(f.reloads.count, 5, "after refresh: reload count")
+
+            // A visible change right before the interval still reloads at once.
+            var h4 = h3
+            h4.sessions = [session("s1", name: "Plan", place: place, touchedAt: 900, state: .needsYou, work: Work(tools: ["bash", "read"], since: 1_234, agents: 2))]
+            expectEqual(f.store.save(h4, account: a), true, "visible change inside interval: reloads")
+            expectEqual(f.reloads.count, 6, "visible change inside interval: reload count")
+
+            // Throttle is per store/app, not per host: a hidden change on b inside the interval does not reload.
+            let hb = Home(sessions: [session("b1", state: .working)])
+            expectEqual(f.store.save(hb, account: b), true, "second host first save writes")
+            expectEqual(f.reloads.count, 7, "second host first save reloads")
+            var hb2 = hb
+            hb2.sessions[0].work = Work(tools: ["edit"], since: 5, agents: nil)
+            expectEqual(f.store.save(hb2, account: b), false, "second host hidden change: no reload")
+            expectEqual(f.reloads.count, 7, "second host hidden change: reload count")
+        }
+
+        // MARK: WidgetStore: snapshots order, strict primary, seed, forget
+
+        do {
+            let f = makeStore()
+            defer { f.defaults.removePersistentDomain(forName: f.suite) }
+            let a = account("https://a.example")
+            let b = account("https://b.example")
+            let homeA = Home(sessions: [session("a1", state: .working)])
+            let homeB = Home(sessions: [session("b1", state: .failed)])
+            f.store.save([a, b])
+            f.store.save(homeB, account: b)
+            expectEqual(f.store.snapshots().map(\.id), [b.id], "snapshots: skips hosts without a Home, keeps host order")
+            expect(f.store.primary == nil, "primary: nil when the first host has no Home, though the second has one")
+            f.store.save(homeA, account: a)
+            expectEqual(f.store.snapshots().map(\.id), [a.id, b.id], "snapshots: app host order")
+            expectEqual(f.store.primary?.id, a.id, "primary: first host's Home")
+            expectEqual(f.store.primary?.home, homeA, "primary: first host's content")
+
+            // F1: a cold start's cache seed must not overwrite a newer background snapshot.
+            let reloadsBeforeSeed = f.reloads.count
+            f.clock.date = f.clock.date.addingTimeInterval(10)
+            expectEqual(f.store.seed(Home(sessions: [session("stale")]), account: a), false, "seed: does not overwrite existing snapshot")
+            expectEqual(f.reloads.count, reloadsBeforeSeed, "seed: no reload when snapshot exists")
+            expectEqual(f.store.snapshot(for: a.id)?.home, homeA, "seed: existing snapshot stays")
+
+            // Seed on an empty host writes once.
+            let c = account("https://c.example")
+            f.store.save([a, b, c])
+            expectEqual(f.store.seed(homeA, account: c), true, "seed: writes when no snapshot")
+            expectEqual(f.store.snapshot(for: c.id)?.home, homeA, "seed: snapshot stored")
+
+            // Forget removes one host's Home and reloads once.
+            let reloadsBeforeForget = f.reloads.count
+            f.store.forget(a)
+            expect(f.store.snapshot(for: a.id) == nil, "forget: removes snapshot")
+            expectEqual(f.reloads.count, reloadsBeforeForget + 1, "forget: reloads once")
+            f.store.forget(a)
+            expectEqual(f.reloads.count, reloadsBeforeForget + 1, "forget: absent host does not reload")
+            expectEqual(f.store.snapshots().map(\.id), [b.id, c.id], "forget: remaining hosts stay in order")
+            expect(f.store.primary == nil, "forget: primary nil when first host is forgotten")
+        }
+
+        // MARK: Home rules (needed, working, summary, active, widgetRows)
+
+        do {
+            let place = Place(id: "p", name: "Garden")
+            let empty = Home()
+            expectEqual(empty.needed, 0, "empty needed")
+            expectEqual(empty.working, 0, "empty working")
+            expectEqual(empty.summary, "Nothing needs you", "empty summary")
+            expect(empty.active.isEmpty, "empty active")
+            expect(empty.widgetRows.isEmpty, "empty widgetRows")
+
+            let failed = session("f1", name: "Failed", touchedAt: 200, state: .failed)
+            let one = Home(sessions: [failed], questions: [])
+            expectEqual(one.needed, 1, "failed counts as needed")
+            expectEqual(one.summary, "1 needs you", "singular needed summary")
+            expectEqual(one.active.map(\.id), ["f1"], "active holds failed first")
+
+            let idle = session("i1", name: "Idle", touchedAt: 900, state: .idle, unread: true)
+            let needs = session("n1", name: "Needs", touchedAt: 100, state: .needsYou)
+            let working1 = session("w1", name: "Work 1", touchedAt: 300, state: .working)
+            let working2 = session("w2", name: "Work 2", touchedAt: 400, state: .working)
+            let full = Home(
+                places: [place],
+                sessions: [idle, working1, failed, working2, needs],
+                questions: [question("q1"), question("q2")]
+            )
+            expectEqual(full.needed, 3, "needed counts questions + failed")
+            expectEqual(full.working, 2, "working counts working sessions")
+            expectEqual(full.summary, "3 need you, 2 working", "full summary")
+            expectEqual(full.active.map(\.id), ["f1", "n1", "w1", "w2"], "active: needs-you first then working, Pi order")
+            expectEqual(full.widgetRows.map(\.id), ["f1", "n1", "w1"], "widgetRows: active prefix 3")
+
+            let quiet = Home(sessions: [
+                session("old", touchedAt: 100), session("new", touchedAt: 500),
+                session("mid", touchedAt: 300), session("low", touchedAt: 200),
+            ])
+            expectEqual(quiet.widgetRows.map(\.id), ["new", "mid", "low"], "widgetRows: newest three when nothing active")
+        }
+
+        if failures > 0 {
+            print("\(failures) test(s) failed")
+            exit(1)
+        }
+        print("All widget tests passed.")
+    }
+}

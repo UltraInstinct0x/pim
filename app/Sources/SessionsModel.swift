@@ -29,6 +29,9 @@ final class SessionsModel {
         documents = cache.read([DocumentRow].self, "documents") ?? []
         savedDrafts = cache.read([String: String].self, "drafts") ?? [:]
         loaded = kept != nil
+        // Widgets at once have what the app opens with, before the first read lands; a snapshot a background look
+        // left is newer than the cache and stays.
+        if let kept { WidgetStore.shared.seed(kept, account: client.account) }
         if let saved = cache.read(HomeLayout.self, "layout"), saved.valid { layout = saved }
     }
 
@@ -54,7 +57,7 @@ final class SessionsModel {
     var questions: [Question] { home.questions ?? [] }
     var chief: SessionRow? { home.chief.flatMap { id in home.sessions.first { $0.id == id } } }
     /// The badge: what stands still until the person does something.
-    var needed: Int { questions.count + home.sessions.count { $0.state == .failed } }
+    var needed: Int { home.needed }
 
     func session(_ id: String?) -> SessionRow? { home.sessions.first { $0.id == id } }
     func questions(in session: String) -> [Question] { questions.filter { $0.session == session } }
@@ -126,6 +129,7 @@ final class SessionsModel {
         drafts = [:]
         savedDrafts = [:]
         cache.clear()
+        WidgetStore.shared.forget(client.account)
     }
 
     func refreshLayout() async {
@@ -162,6 +166,8 @@ final class SessionsModel {
             if home != self.home {
                 self.home = home
                 cache.write(home, "home")
+                // The one write widgets see while the app is on screen.
+                WidgetStore.shared.save(home, account: client.account)
             }
             if documents != self.documents {
                 self.documents = documents
@@ -184,24 +190,6 @@ final class SessionsModel {
             await refresh()
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-}
-
-nonisolated extension SessionRow {
-    var waits: Bool { unread || state == .failed || state == .needsYou }
-
-    /// What it needs from the person, in the order lists show it.
-    enum Group: String, CaseIterable, Identifiable {
-        case needsYou = "Needs you", working = "Working", new = "New answers", earlier = "Earlier"
-        var id: Self { self }
-    }
-
-    var group: Group {
-        switch state {
-        case .needsYou, .failed: .needsYou
-        case .working: .working
-        case .idle: unread ? .new : .earlier
         }
     }
 }
