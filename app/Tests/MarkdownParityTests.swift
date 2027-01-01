@@ -242,6 +242,15 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
               "listNestedIndent")
     }
 
+    func testDeeplyNestedDetailsAreBounded() {
+        // 30 000 nested details used to re-read every remaining line at every level (12 s). The marker scan is a
+        // short byte read per line, and nesting stops at the limit.
+        let nested = String(repeating: "<details>\n", count: 30_000) + "</details>\n"
+        XCTAssertFalse(Block.parse(nested).isEmpty)
+        let closed = String(repeating: "<details>\n", count: 200) + String(repeating: "</details>\n", count: 200)
+        XCTAssertFalse(Block.parse(closed).isEmpty)
+    }
+
     func testHostileNestingIsBounded() {
         // 30 000 nested quote markers used to overflow the stack; past the nesting limit what is left is text.
         let deep = String(repeating: "> ", count: 30_000) + "x"
@@ -303,6 +312,16 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         let x = try XCTUnwrap(mismatch.runs.first { String(mismatch[$0.range].characters) == "x" })
         XCTAssertTrue(x.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
         XCTAssertTrue(x.inlinePresentationIntent?.contains(.emphasized) == true)
+
+        // Only web and mail links stay links: javascript: and data: lose the link, keeping their words.
+        let unsafe = inlineMarkdown("[click](javascript:alert(1)) and <a href=\"data:text/html,hi\">data</a>")
+        XCTAssertEqual(String(unsafe.characters), "click and data")
+        XCTAssertTrue(unsafe.runs.allSatisfy { $0.link == nil })
+
+        // An <a> left open is swallowed, never shown as a bracket or a tag.
+        let open = inlineMarkdown("a <a href=\"https://example.com\">open only")
+        XCTAssertEqual(String(open.characters), "a open only")
+        XCTAssertTrue(open.runs.allSatisfy { $0.link == nil })
 
         // Strikethrough is ~~ only: a single ~ stays its character, as Elanor reads it.
         let tilde = inlineMarkdown("~~gone~~ and ~one~")

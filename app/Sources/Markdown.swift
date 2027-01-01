@@ -97,6 +97,39 @@ nonisolated private struct MarkdownParser {
     private var nextTask = 0
     /// How many containers (quote, list, details) are open around this parse, top level 0.
     private var depth = 0
+    /// The bytes of the two details tags, and a scanner for them: a line's markers are counted without a lowercased
+    /// copy, so a deep pile of details costs one short read per line at each level, not an allocation per line.
+    private static let detailsTagBytes: [UInt8] = Array("<details".utf8)
+    private static let detailsCloseBytes: [UInt8] = Array("</details".utf8)
+
+    private static func detailMarkers(_ text: String) -> (opens: Int, closes: Int) {
+        let bytes = text.utf8
+        var opens = 0
+        var closes = 0
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            if bytes[i] == 60, Self.matchesBytes(bytes, at: i, detailsTagBytes) {
+                opens += 1
+            } else if bytes[i] == 60, Self.matchesBytes(bytes, at: i, detailsCloseBytes) {
+                closes += 1
+            }
+            i = bytes.index(after: i)
+        }
+        return (opens, closes)
+    }
+
+    /// Whether `needle` (lower case ASCII) stands at `index`, matched without regard to ASCII case.
+    private static func matchesBytes<Bytes: Collection>(_ bytes: Bytes, at index: Bytes.Index, _ needle: [UInt8]) -> Bool where Bytes.Element == UInt8 {
+        var i = index
+        for expected in needle {
+            guard i < bytes.endIndex else { return false }
+            let byte = bytes[i]
+            let lowered = byte >= 65 && byte <= 90 ? byte + 32 : byte
+            guard lowered == expected else { return false }
+            i = bytes.index(after: i)
+        }
+        return true
+    }
 
     struct Parsed {
         var blocks: [Block]
@@ -379,12 +412,13 @@ nonisolated private struct MarkdownParser {
     private func detailsOpen(_ text: String) -> Bool {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return false }
-        let s = String(text.dropFirst(lead.count))
-        let lower = s.lowercased()
-        guard lower.hasPrefix("<details") else { return false }
-        let after = lower.dropFirst("<details".count)
-        guard let first = after.first, first == ">" || first == " " || first == "\t" || first == "/" else { return false }
-        return s.contains(">")
+        // A cheap ASCII check: most lines are no HTML at all, and a deep pile of details is read level by level.
+        let bytes = text.utf8.dropFirst(lead.count)
+        let tag = Self.detailsTagBytes
+        guard bytes.count > tag.count, Self.matchesBytes(bytes, at: bytes.startIndex, tag) else { return false }
+        let after = bytes[bytes.index(bytes.startIndex, offsetBy: tag.count)]
+        guard after == 62 || after == 32 || after == 9 || after == 47 else { return false }
+        return text.contains(">")
     }
 
     /// A GitHub details element: its summary, its inner blocks (with the lines' own numbers and whether Pi's step
@@ -416,9 +450,7 @@ nonisolated private struct MarkdownParser {
         }
         while !done, j < lines.count {
             let line = lines[j]
-            let lower = line.text.lowercased()
-            let opens = occurrences(lower, "<details")
-            let closes = occurrences(lower, "</details>")
+            let (opens, closes) = Self.detailMarkers(line.text)
             if open + opens - closes <= 0 {
                 if let range = line.text.range(of: "</details>", options: [.caseInsensitive]) {
                     let before = String(line.text[..<range.lowerBound])
@@ -465,16 +497,6 @@ nonisolated private struct MarkdownParser {
         let blocks = parser.parse(raw).blocks
         nextTask = parser.nextTask
         return (.details(summary: summary, blocks: blocks, open: initialOpen), j, trailing)
-    }
-
-    private func occurrences(_ text: String, _ needle: String) -> Int {
-        var count = 0
-        var range = text.startIndex..<text.endIndex
-        while let found = text.range(of: needle, range: range) {
-            count += 1
-            range = found.upperBound..<text.endIndex
-        }
-        return count
     }
 
     private func containsAttribute(_ tag: String, _ name: String) -> Bool {
@@ -1181,7 +1203,7 @@ nonisolated enum MarkdownInline {
                 guard let href = links.popLast(), !href.isEmpty else { return ("", tag.end) }
                 return ("](\(linkDestination(href)))", tag.end)
             }
-            guard !tag.selfClosing else { return ("", tag.end) }
+            guard !tag.selfClosing, hasClosingAnchor(chars, from: tag.end) else { return ("", tag.end) }
             let href = (attribute(tag.attributes, "href") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             links.append(href)
             return (href.isEmpty ? "" : "[", tag.end)
@@ -1216,6 +1238,20 @@ nonisolated enum MarkdownInline {
         }
         stack.append(inline)
         return (String(inline.open), tag.end)
+    }
+
+    /// Whether a closing </a> stands later in the text: a link left open is swallowed, not shown as a bracket.
+    private static func hasClosingAnchor(_ chars: [Character], from start: Int) -> Bool {
+        var i = start
+        while i + 2 < chars.count {
+            if chars[i] == "<", chars[i + 1] == "/", chars[i + 2] == "a" || chars[i + 2] == "A" {
+                var j = i + 3
+                while j < chars.count, chars[j] == " " || chars[j] == "\t" { j += 1 }
+                if j < chars.count, chars[j] == ">" { return true }
+            }
+            i += 1
+        }
+        return false
     }
 
     /// GitHub's allowed HTML tags that Pim draws as their content (the elements of elanor's `githubTags` that are
