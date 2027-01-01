@@ -1,7 +1,9 @@
 // A conversation as the iOS app draws it: what was said, by whom, and between that the steps an agent took, one short
 // line each (`steps.ts`). Tool outputs, thinking and system entries stay on the server until they are asked for. A
 // widget's send (`pi.html-widgets.send`, the person's frame sent a value to the agent) is its own item: the app draws
-// the widget in a card instead of the words the agent was sent.
+// the widget in a card instead of the words the agent was sent. Another plugin's entries (a bot's notices, comms'
+// checkpoints, a coordinator's report, a voice call's turns, a reaction) become quiet `notice` lines: plain text taken
+// from the plugin's own data, never HTML.
 
 import type { PersonId } from "@earendil-works/pi-roam/v1";
 import { drawnInput, inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
@@ -10,6 +12,12 @@ import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/p
 import { type ShownFile, shownFiles } from "./attachments.ts";
 import { type Step, settle, stepsOf, tailOf } from "./steps.ts";
 
+/** What a notice's icon stands for, as the app draws it. Unknown ones fall back to `info`. */
+export type NoticeIcon = "info" | "bot" | "comms" | "report" | "voice" | "reaction" | "ask";
+
+/** A notice's tone: `quiet` (the default) or `warning`. */
+export type NoticeTone = "quiet" | "warning";
+
 /** One thing on a session's screen, `id` stable across reads. */
 export type Item =
 	| {
@@ -17,13 +25,25 @@ export type Item =
 			readonly id: string;
 			readonly author: string;
 			readonly mine: boolean;
-			/** Said by a plugin's thing (a bot), not a person or an agent: the app keeps it out of the chat. */
+			/** Said by the bots plugin, not a person or an agent: the app keeps it out of the chat. */
 			readonly plugin?: true;
 			readonly text: string;
 			readonly files: ShownFile[];
 		}
 	| { readonly kind: "answer"; readonly id: string; readonly text: string; readonly at: number }
 	| { readonly kind: "steps"; readonly id: string; readonly steps: Step[] }
+	| {
+			readonly kind: "notice";
+			readonly id: string;
+			readonly icon: NoticeIcon;
+			/** The quiet line, plain words. */
+			readonly text: string;
+			/** A small heading above the line: the thread a report is of. */
+			readonly title?: string;
+			/** What it holds when unfolded, plain text (never HTML). */
+			readonly detail?: string;
+			readonly tone?: NoticeTone;
+		}
 	| {
 			readonly kind: "widget";
 			readonly id: string;
@@ -50,6 +70,12 @@ export function itemsOf(entries: readonly EntryRecord[], me?: PersonId): Item[] 
 				items.push(sent);
 				continue;
 			}
+		}
+		// Another plugin's own entry, or a routine's post: drawn from its data, not from the words the agent was sent.
+		const special = noticeOf(entry) ?? routinePostOf(entry);
+		if (special !== undefined) {
+			items.push(special);
+			continue;
 		}
 		const message = entry.model?.[0];
 		if (message?.role === "user") {
@@ -86,6 +112,18 @@ export function liveOf(view: ConversationView): { working: boolean; writing: str
 
 /** The longest widget id, name or person name a drawn send may carry: past it the record is not one the app draws. */
 const NAME_MAX = 256;
+
+/** The plugin whose written inputs (a bot talking on its own) stay out of the chat: the bot has a screen of its own. */
+const BOTS_PLUGIN = "howaboua.bots";
+
+/** A routine's post in the chat: its own entry kind, its words in its data. */
+const ROUTINE_POST = "howaboua.routines.post";
+
+/** Bounds on what a notice carries, so one stored entry can never fill the app's screen or memory. */
+const NOTICE_TITLE_MAX = 256;
+const NOTICE_LINE_MAX = 1_000;
+const NOTICE_DETAIL_MAX = 8_000;
+const ROUTINE_TEXT_MAX = 100_000;
 
 /** `value` as a JSON object (`undefined` for anything else: null, an array, a primitive). */
 function recordOf(value: unknown): Record<string, unknown> | undefined {
@@ -140,7 +178,9 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 	const { text, files } = shownFiles(whole, inputMentions(entry));
 	if (text === "" && files.length === 0) return undefined;
 	const name = textOfField(author?.name, NAME_MAX) ?? "";
-	const plugin = author?.kind === "plugin";
+	// Only the bots plugin's own inputs stay out: automation's scheduled prompts and every other plugin's send are
+	// messages people see.
+	const plugin = author?.kind === "plugin" && author.plugin === BOTS_PLUGIN;
 	const mine = author?.kind === "person" && typeof author.person === "string" && author.person === me;
 	return {
 		kind: "input",
@@ -150,6 +190,234 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 		...(plugin ? { plugin: true as const } : {}),
 		text,
 		files,
+	};
+}
+
+/** A notice, its fields cut to the bounds every notice keeps. */
+function notice(
+	id: string,
+	icon: NoticeIcon,
+	text: string,
+	extra: { title?: string | undefined; detail?: string | undefined; tone?: NoticeTone | undefined } = {},
+): Item {
+	const title = extra.title === undefined ? "" : clip(extra.title.trim(), NOTICE_TITLE_MAX);
+	const detail = extra.detail === undefined ? "" : clip(extra.detail.trim(), NOTICE_DETAIL_MAX);
+	return {
+		kind: "notice",
+		id,
+		icon,
+		text: clip(text.trim(), NOTICE_LINE_MAX),
+		...(title === "" ? {} : { title }),
+		...(detail === "" ? {} : { detail }),
+		...(extra.tone !== undefined && extra.tone !== "quiet" ? { tone: extra.tone } : {}),
+	};
+}
+
+/** `text` in at most `max` UTF-16 units, an ellipsis where it was cut, no half character before it. */
+function clip(text: string, max: number): string {
+	if (text.length <= max) return text;
+	return `${text
+		.slice(0, max - 1)
+		.replace(/[\uD800-\uDBFF]$/, "")
+		.trimEnd()}…`;
+}
+
+/** `entry`'s system or user message content when it is one string (the page shows some notices' content only then). */
+function contentString(entry: EntryRecord): string | undefined {
+	const content = (entry.model?.[0] as { content?: unknown } | undefined)?.content;
+	return typeof content === "string" ? content : undefined;
+}
+
+/** Who wrote a drawn input, its name (the thread a report is of). */
+function authorName(entry: EntryRecord): string | undefined {
+	const author = recordOf(inputAuthor(entry));
+	return typeof author?.name === "string" ? author.name : undefined;
+}
+
+/** The line the coordinator's report card leads with, from the report's text (`words.ts` `lineOf` on the page). */
+function reportLine(text: string): string {
+	let line = "";
+	for (const raw of text.split("\n")) {
+		const words = raw
+			.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*|```.*$)/, "")
+			.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+			.replace(/[*`]{1,3}(\S(?:.*?\S)?)[*`]{1,3}/g, "$1")
+			.replace(/(?<![\p{L}\p{N}_])_{1,2}(\S(?:.*?\S)?)_{1,2}(?![\p{L}\p{N}_])/gu, "$1")
+			.trim();
+		if (!/[\p{L}\p{N}]/u.test(words)) continue;
+		line = line === "" ? words : `${line} ${words}`;
+		if (!line.endsWith(":")) break;
+	}
+	return clip(line, 200);
+}
+
+/** The comms board's notice of posts: one line of who posted where, its detail the posts' previews. */
+function boardPosts(value: unknown): { line: string; detail: string } {
+	const posts: { label: string; preview: string }[] = [];
+	if (Array.isArray(value)) {
+		for (const item of value.slice(0, 50)) {
+			const post = recordOf(item);
+			if (post === undefined) continue;
+			if (typeof post.author !== "string" || typeof post.channel !== "string" || typeof post.preview !== "string") continue;
+			posts.push({ label: `${post.author} in #${post.channel}`, preview: post.preview });
+		}
+	}
+	const labels = [...new Set(posts.map((post) => post.label))].slice(0, 20);
+	return {
+		line: labels.length === 0 ? "Board update" : ["Board update", ...labels].join(" · "),
+		detail: posts.map((post) => post.preview).join("\n"),
+	};
+}
+
+/** The lines of a bot's chat news: who said what, bounded in count. */
+function chatLines(...sources: unknown[]): string {
+	const lines: string[] = [];
+	for (const source of sources) {
+		if (!Array.isArray(source)) continue;
+		for (const item of source) {
+			const line = recordOf(item);
+			if (line === undefined || typeof line.who !== "string" || typeof line.text !== "string") continue;
+			lines.push(`${line.who}: ${line.text}`);
+			if (lines.length >= 30) return lines.join("\n");
+		}
+	}
+	return lines.join("\n");
+}
+
+/**
+ * Another plugin's entry this app draws as a quiet notice, from the plugin's own data (its `entryRenderer` on the page);
+ * `undefined` for every other entry. Every value is checked: a stored entry is a trust boundary as any text is.
+ */
+function noticeOf(entry: EntryRecord): Item | undefined {
+	const id = `${entry.id}`;
+	// A drawn input keeps the plugin's data beside the harness's author mark; any other entry holds it as its data.
+	const drawn = drawnInput(entry);
+	const data = recordOf(drawn === undefined ? entry.data : drawn.data);
+	switch (entry.kind) {
+		// howaboua.bots: one quiet line for what a bot is told, not what somebody says.
+		case "howaboua.bots.from-chat": {
+			if (data === undefined || typeof data.name !== "string" || data.name === "") return undefined;
+			const by = typeof data.by === "string" && data.by !== "" ? data.by : undefined;
+			return notice(id, "bot", by === undefined ? data.name : `${by} tagged me in ${data.name}`, {
+				detail: chatLines(data.before, data.lines),
+			});
+		}
+		case "howaboua.bots.rest": {
+			if (data === undefined || (data.reason !== "quiet" && data.reason !== "full")) return undefined;
+			return notice(
+				id,
+				"bot",
+				data.reason === "quiet"
+					? "Nobody around. It takes some time for itself and starts fresh."
+					: "A lot was said. It writes itself a note and starts fresh.",
+			);
+		}
+		case "howaboua.bots.wake-up":
+			return notice(id, "bot", "Everybody has left, so it looks for something to do");
+		case "howaboua.bots.job": {
+			// Going on with it is no news; the page draws a job's turn only when it says why.
+			if (data === undefined || typeof data.title !== "string" || typeof data.why !== "string" || data.why === "") return undefined;
+			return notice(id, "bot", `Working on: ${data.title}`);
+		}
+		case "howaboua.bots.told": {
+			if (data === undefined || typeof data.name !== "string" || data.name === "") return undefined;
+			if (data.line === "made") return notice(id, "bot", `${data.name} is here now`);
+			if (data.line === "declined") return notice(id, "bot", `No bot called ${data.name}`);
+			return undefined;
+		}
+		case "howaboua.bots.reaction": {
+			if (data === undefined || typeof data.name !== "string" || typeof data.emoji !== "string") return undefined;
+			const line = `${data.name} ${data.emoji}`.trim();
+			return line === "" ? undefined : notice(id, "bot", line);
+		}
+		// howaboua.comms and the context plugin: checkpoints, context windows and board notices.
+		case "howaboua.comms.context-window": {
+			if (data === undefined || typeof data.number !== "number" || !Number.isInteger(data.number) || data.number <= 1) return undefined;
+			return notice(id, "comms", `Context window ${data.number} · Notes and history`, { detail: contentString(entry) });
+		}
+		case "howaboua.context.advisory":
+			return notice(id, "comms", "Checkpoint reminder", { detail: contentString(entry) });
+		case "howaboua.context.checkpoint-request": {
+			const instructions = typeof data?.instructions === "string" ? data.instructions.trim() : "";
+			return notice(id, "comms", ["Saving notes before compacting", instructions].filter((part) => part !== "").join(" · "));
+		}
+		case "howaboua.agents.board.notice": {
+			const { line, detail } = boardPosts(data?.posts);
+			return notice(id, "comms", line, { detail });
+		}
+		case "howaboua.agents.board.wake": {
+			const { line, detail } = boardPosts(data?.posts);
+			return notice(id, "comms", line, { detail });
+		}
+		// badlogic.coordinator: a thread's report, under the thread's name.
+		case "badlogic.coordinator.report": {
+			if (data === undefined) return undefined;
+			const outcome = typeof data.outcome === "string" ? data.outcome : "";
+			const text = typeof data.text === "string" ? data.text : "";
+			const line =
+				outcome === "failed"
+					? "It failed."
+					: outcome === "missed"
+						? "Something happened here unseen. The coordinator reads up on it."
+						: reportLine(text) || "Done, without a word.";
+			return notice(id, "report", line, {
+				title: authorName(entry),
+				detail: text,
+				...(outcome === "failed" ? { tone: "warning" as const } : {}),
+			});
+		}
+		// howaboua.live-voice: a call's life and what was said on it.
+		case "howaboua.live-voice.call": {
+			if (data === undefined || typeof data.name !== "string" || data.name === "") return undefined;
+			const line =
+				data.state === "ended"
+					? `${data.name}’s voice call ended`
+					: typeof data.from === "string" && data.from !== ""
+						? `${data.name} was passed here from ${data.from}`
+						: `${data.name} started a voice call`;
+			return notice(id, "voice", line);
+		}
+		case "howaboua.live-voice.turn": {
+			if (data === undefined || typeof data.text !== "string" || data.text.trim() === "") return undefined;
+			if (data.role === "user") {
+				if (typeof data.name !== "string" || data.name === "") return undefined;
+				return notice(id, "voice", `${data.name}, on the call: ${data.text}`);
+			}
+			return notice(id, "voice", `Voice: ${data.text}`);
+		}
+		case "howaboua.live-voice.request":
+			return data === undefined ? undefined : notice(id, "voice", "Asked by voice", { detail: typeof data.text === "string" ? data.text : undefined });
+		// howaboua.reactions: the short line of a delivered reaction; a delivery's own record is never drawn.
+		case "howaboua.reactions.immediate": {
+			if (data === undefined) return undefined;
+			if (typeof data.shown === "string" && data.shown.trim() !== "") return notice(id, "reaction", data.shown);
+			if (typeof data.content !== "string") return undefined;
+			const shown = data.content.slice(data.content.lastIndexOf(": ") + 2).trim();
+			return shown === "" ? undefined : notice(id, "reaction", shown);
+		}
+		// howaboua.ask: which commands' instructions were loaded.
+		case "howaboua.ask.command-instructions": {
+			const commands = Array.isArray(data?.commands)
+				? data.commands.flatMap((name) => (typeof name === "string" && name !== "" ? [`/${name}`] : []))
+				: [];
+			return commands.length === 0 ? undefined : notice(id, "ask", `Loaded instructions for ${commands.join(", ")}`);
+		}
+	}
+	return undefined;
+}
+
+/** A routine's post in the chat: its own name and words from the entry's data, as the page's post shows them. */
+function routinePostOf(entry: EntryRecord): Item | undefined {
+	if (entry.kind !== ROUTINE_POST) return undefined;
+	const data = recordOf(entry.data);
+	if (data === undefined || typeof data.text !== "string" || data.text.trim() === "") return undefined;
+	return {
+		kind: "input",
+		id: `${entry.id}`,
+		author: clip(typeof data.name === "string" ? data.name : "", NAME_MAX),
+		mine: false,
+		text: clip(data.text, ROUTINE_TEXT_MAX),
+		files: [],
 	};
 }
 

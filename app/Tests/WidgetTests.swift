@@ -477,6 +477,21 @@ struct WidgetTests {
             expectEqual(quiet.widgetRows.map(\.id), ["new", "mid", "low"], "widgetRows: newest three when nothing active")
         }
 
+        // MARK: Transcript items (a notice, and a kind this app doesn't know)
+
+        do {
+            let json = #"{"id":"s1","name":"Chat","versions":{"items":"1","live":"1"},"more":false,"working":false,"writing":"","failure":"","items":[{"kind":"notice","id":"9","icon":"report","title":"Fix login","text":"Fixed login","detail":"Details","tone":"warning"},{"kind":"future","id":"10"}]}"#
+            let decoded = try? JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+            expectEqual(decoded?.items?.count, 1, "transcript: the notice decodes, an unknown kind is skipped")
+            expectEqual(decoded?.items?.first?.kind, .notice, "notice kind")
+            expectEqual(decoded?.items?.first?.icon, "report", "notice icon")
+            expectEqual(decoded?.items?.first?.title, "Fix login", "notice title")
+            expectEqual(decoded?.items?.first?.text, "Fixed login", "notice text")
+            expectEqual(decoded?.items?.first?.detail, "Details", "notice detail")
+            expectEqual(decoded?.items?.first?.tone, "warning", "notice tone")
+            expectEqual(decoded?.items?.first?.isPluginThing, false, "a notice is never a plugin's hidden input")
+        }
+
         if failures > 0 {
             print("\(failures) test(s) failed")
             exit(1)
