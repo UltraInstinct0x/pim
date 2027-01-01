@@ -19,6 +19,7 @@ struct SessionView: View {
     @State private var finished = 0
     @State private var agents: [Agent] = []
     @State private var showsAgents = false
+    @State private var draft = ComposerDraft()
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
@@ -84,7 +85,8 @@ struct SessionView: View {
                     prompt: agent == nil ? "Message Pi" : "Message \(name)",
                     working: transcript?.working == true,
                     onStop: { try await model.client.stop(id, agent: agent) },
-                    modelTarget: agent == nil ? .session(id) : nil
+                    modelTarget: agent == nil ? .session(id) : nil,
+                    draft: draft
                 ) { text, files, requestId, after in
                     let before = pending
                     pending = (text, files, inputs(items))

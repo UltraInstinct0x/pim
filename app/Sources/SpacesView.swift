@@ -129,7 +129,6 @@ struct SpaceView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) { NewSessionComposer(place: place) { open(.session(id: $0, name: "New session")) } }
         .onCanvas()
         .navigationTitle(place?.name ?? "Unsorted")
         .pimTabs()
