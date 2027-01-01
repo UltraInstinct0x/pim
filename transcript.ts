@@ -119,6 +119,14 @@ function textOfField(value: unknown, max: number): string | undefined {
 	return typeof value === "string" && value.length <= max ? value : undefined;
 }
 
+/** A string the app may send as one route component (as `PiClient.isRouteComponent` checks): no empty part, no `.`
+ * or `..`, no separator or control character, and no longer than `max`. */
+function routeComponentOf(value: unknown, max: number): string | undefined {
+	const text = textOfField(value, max);
+	if (text === undefined || text === "" || text === "." || text === ".." || /[/\\]/.test(text)) return undefined;
+	return /[\u0000-\u001f]/.test(text) ? undefined : text;
+}
+
 /** A widget's send as an item, `undefined` for one whose record lacks a field the app draws (it stays its words). */
 function widgetOf(entry: EntryRecord): Item | undefined {
 	const drawn = drawnInput(entry);
@@ -166,7 +174,7 @@ function inputOf(entry: EntryRecord, parts: readonly Part[]): Item | undefined {
 	const kind = typeof author?.kind === "string" && AUTHOR_KINDS.has(author.kind) ? (author.kind as AuthorKind) : undefined;
 	const plugin = kind === "plugin";
 	const conversation = kind === "subagent" || kind === "conversation" ? keyOf(author?.conversation) : undefined;
-	const session = kind === "agent" ? textOfField(author?.session, NAME_MAX) : undefined;
+	const session = kind === "agent" ? routeComponentOf(author?.session, NAME_MAX) : undefined;
 	const outcome =
 		kind === "subagent" && typeof author?.outcome === "string" && OUTCOMES.has(author.outcome)
 			? (author.outcome as Outcome)

@@ -196,6 +196,18 @@ struct WidgetTests {
             expectEqual(items[3].senderName, "Robo", "and its sender")
             expectEqual(items[4].outcome, .stopped, "stopped outcome")
             expectEqual(items[4].outcome?.word, "stopped", "stopped outcome word")
+            let unnamed = try JSONDecoder().decode([Item].self, from: Data("""
+            [
+              {"kind": "input", "id": "u1", "mine": false, "authorKind": "plugin", "text": "x"},
+              {"kind": "input", "id": "u2", "mine": false, "authorKind": "agent", "text": "x"},
+              {"kind": "input", "id": "u3", "mine": false, "authorKind": "subagent", "text": "x"}
+            ]
+            """.utf8))
+            expectEqual(unnamed[0].senderName, "Plugin", "an unnamed plugin sender is named Plugin")
+            expectEqual(unnamed[1].senderName, "Agent", "an unnamed agent sender is named Agent")
+            expectEqual(unnamed[2].senderName, "Agent", "an unnamed subagent sender is named Agent")
+            expectEqual(PiClient.threadFailure(PiError.noPlugin), "This thread couldn’t be read. It may no longer be in Pi.", "a thread 404 does not claim the plugin is missing")
+            expectEqual(PiClient.threadFailure(PiError.refused("No such agent.")), "No such agent.", "another failure keeps its words")
             expectEqual(Item(kind: .input, id: "pending", mine: true, text: "Sent").authorKind == nil, true, "memberwise init still builds an input")
             let widget = try JSONDecoder().decode(Item.self, from: Data("{\"kind\":\"widget\",\"id\":\"6\",\"widget\":\"w\",\"name\":\"Counter\",\"version\":2,\"json\":\"{}\"}".utf8))
             expectEqual(widget.version, 2, "widget items still decode")

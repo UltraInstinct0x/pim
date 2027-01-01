@@ -70,6 +70,13 @@ nonisolated struct PiClient: Sendable {
         return try await ask("GET", "sessions/\(id)", query: query)
     }
 
+    /// Why reading a subagent's thread failed: the route's 404 is `PiError.noPlugin`, but here it is the thread not
+    /// being there to read, not this Pi lacking the plugin.
+    static func threadFailure(_ error: Error) -> String {
+        guard case PiError.noPlugin = error else { return error.localizedDescription }
+        return "This thread couldn’t be read. It may no longer be in Pi."
+    }
+
     /// The widgets living in session `id`, with the newest version and the errors it reported.
     func widgets(in id: String) async throws -> [WidgetRow] {
         struct Widgets: Decodable { let widgets: [WidgetRow] }

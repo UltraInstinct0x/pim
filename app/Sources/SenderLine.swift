@@ -13,7 +13,7 @@ struct SenderLine: View {
         if let route {
             Button { open(route) } label: {
                 line
-                    .frame(minHeight: 32)
+                    .frame(minHeight: 44)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -128,7 +128,7 @@ struct SubagentThread: View {
                         .multilineTextAlignment(.leading)
                 }
             }
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -208,7 +208,7 @@ struct SubagentThread: View {
             do {
                 transcript = try await model.client.session(session, agent: conversation)
             } catch {
-                failure = error.localizedDescription
+                failure = PiClient.threadFailure(error)
             }
             loading = false
         }
