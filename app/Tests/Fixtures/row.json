@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "type": "row",
+      "wrap": true,
+      "items": [
+        { "type": "badge", "label": "stable", "tone": "success" },
+        { "type": "badge", "label": "v2.4", "tone": "accent" }
+      ]
+    }
+  ]
+}

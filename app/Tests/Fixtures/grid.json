@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "type": "grid",
+      "cols": 3,
+      "items": [
+        { "type": "card", "span": 2, "title": "Wide", "items": [{ "type": "text", "content": "Takes two columns." }] },
+        { "type": "card", "title": "Narrow", "items": [{ "type": "text", "content": "Takes one." }] }
+      ]
+    }
+  ]
+}
