@@ -169,17 +169,24 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
             return link.scheme == "mailto"
         }, "local links must lose their link attribute")
 
-        // Inline code wears the code face on a soft fill.
-        let code = inlineMarkdown("a \u{60}code\u{60} b")
-        let codeRun = try XCTUnwrap(code.runs.first { String(code[$0.range].characters) == "code" })
-        XCTAssertNotNil(codeRun.backgroundColor)
+        // Inline code wears the code face; its soft chip is drawn by InlineBoxRenderer from the box style.
+        let code = inlineStyled("a \u{60}code\u{60} b")
+        XCTAssertEqual(String(code.markdown.characters), "a code b")
+        let codeRun = try XCTUnwrap(code.markdown.runs.first { String(code.markdown[$0.range].characters) == "code" })
         XCTAssertNotNil(codeRun.font)
+        XCTAssertEqual(Array(code.boxes[2..<6]), [.code, .code, .code, .code])
 
         // GitHub's inline formatting tags are drawn, not shown as tags.
-        let tags = inlineMarkdown("<kbd>Cmd</kbd> <sub>a</sub> <sup>2</sup> <mark>hi</mark> <u>u</u> <s>s</s> <small>sm</small>")
-        XCTAssertEqual(String(tags.characters), "Cmd a 2 hi u s sm")
+        let tagged = inlineStyled("<kbd>Cmd</kbd> <sub>a</sub> <sup>2</sup> <mark>hi</mark> <u>u</u> <s>s</s> <small>sm</small> <code>x</code>")
+        let tags = tagged.markdown
+        XCTAssertEqual(String(tags.characters), "Cmd a 2 hi u s sm x")
+        XCTAssertEqual(Array(tagged.boxes[0..<3]), [.keycap, .keycap, .keycap])
+        XCTAssertNil(tagged.boxes[3])
+        let keycap = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "Cmd" })
+        XCTAssertNotNil(keycap.font)
         let mark = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "hi" })
         XCTAssertNotNil(mark.backgroundColor)
+        XCTAssertEqual(mark.foregroundColor, Color.black)
         let underline = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "u" })
         XCTAssertNotNil(underline.underlineStyle)
         let strike = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "s" })
@@ -188,6 +195,11 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertGreaterThan(sup.baselineOffset ?? 0, 0)
         let sub = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "a" })
         XCTAssertLessThan(sub.baselineOffset ?? 0, 0)
+        let small = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "sm" })
+        XCTAssertNotNil(small.font)
+        let tagCode = try XCTUnwrap(tags.runs.first { String(tags[$0.range].characters) == "x" })
+        XCTAssertNotNil(tagCode.font)
+        XCTAssertEqual(tagged.boxes.last, .code)
 
         XCTAssertEqual(String(inlineMarkdown("a<br>b").characters), "a\nb")
         let bold = inlineMarkdown("<b>bold</b> and <i>it</i>")
@@ -195,6 +207,10 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         let boldRun = try XCTUnwrap(bold.runs.first { String(bold[$0.range].characters) == "bold" })
         XCTAssertEqual(boldRun.inlinePresentationIntent, .stronglyEmphasized)
         XCTAssertEqual(String(inlineMarkdown("a <!-- hidden --> b").characters), "a  b")
+
+        // An unclosed formatting tag runs to the end, keycaps and code included.
+        let open = inlineStyled("plain <kbd>K")
+        XCTAssertEqual(Array(open.boxes), [nil, nil, nil, nil, nil, nil, .keycap])
     }
 
 
@@ -408,10 +424,10 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
     func testQuoteHelpers() {
         XCTAssertEqual(QuoteText.blockquote("one\n\ntwo"), "> one\n>\n> two")
         XCTAssertEqual(QuoteText.blockquote(""), "")
-        XCTAssertEqual(QuoteText.inserted("", into: "draft"), "draft")
-        XCTAssertEqual(QuoteText.inserted("> a\n> b", into: ""), "> > a\n> > b\n\n")
-        XCTAssertEqual(QuoteText.inserted("hi", into: "draft"), "draft\n\n> hi\n\n")
-        XCTAssertEqual(QuoteText.inserted("hi", into: "draft\n\n"), "draft\n\n> hi\n\n")
+        XCTAssertEqual(QuoteText.outgoing(quote: "one", reply: "reply"), "> one\n\nreply")
+        XCTAssertEqual(QuoteText.outgoing(quote: "one", reply: ""), "> one")
+        XCTAssertEqual(QuoteText.outgoing(quote: "", reply: "reply"), "reply")
+        XCTAssertEqual(QuoteText.outgoing(quote: "", reply: "  "), "")
 
         XCTAssertEqual(QuoteText.messageParts("hello"), [.text("hello")])
         XCTAssertEqual(QuoteText.messageParts("hello\n> one\n> two\nbye"), [.text("hello"), .quote("one\ntwo"), .text("bye")])
@@ -419,13 +435,14 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertEqual(QuoteText.messageParts("> a\n\u{60}\n\ncode\n\u{60}"), [.quote("a"), .text("\u{60}\n\ncode\n\u{60}")])
         XCTAssertEqual(QuoteText.plain("## Title\n\n**bold** [link](https://x)\n- a\n> b"), "Title bold link a b")
 
-        // Without a limit the quote is whole; with one it is cut short (with an ellipsis) to fit it.
-        XCTAssertEqual(QuoteText.inserted("hi", into: "draft", limit: 1_000), "draft\n\n> hi\n\n")
+        // A quote within the limit is whole; past it, it is cut short with an ellipsis.
+        XCTAssertEqual(QuoteText.fitted("  hi  ", limit: 10), "hi")
+        XCTAssertEqual(QuoteText.fitted("", limit: 10), "")
         let long = String(repeating: "a", count: 200)
-        let fitted = QuoteText.inserted(long, into: "", limit: 60)
-        XCTAssertLessThanOrEqual(fitted.count, 60)
-        XCTAssertTrue(fitted.hasPrefix("> aaa"))
-        XCTAssertTrue(fitted.hasSuffix("\u{2026}\n\n"))
-        XCTAssertEqual(QuoteText.inserted(long, into: "draft"), "draft\n\n> " + long + "\n\n")
+        let fitted = QuoteText.fitted(long, limit: 60)
+        XCTAssertEqual(fitted.count, 60)
+        XCTAssertTrue(fitted.hasPrefix("aaa"))
+        XCTAssertTrue(fitted.hasSuffix("\u{2026}"))
+        XCTAssertEqual(QuoteText.fitted(long, limit: 0), "")
     }
 }

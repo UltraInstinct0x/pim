@@ -9,20 +9,43 @@ struct MarkdownText: View {
     private let blocks: [Block]
     private let onStep: ((OpenStep, Bool) -> Void)?
     private let settled: Bool
+    private let selectable: Bool
 
     /// onStep checks a step off or opens it again; without it, checkboxes tick in place. settled is false while the
-    /// answer is still being written, which keeps a half-written genui fence as quiet code.
-    init(_ source: String, onStep: ((OpenStep, Bool) -> Void)? = nil, settled: Bool = true) {
+    /// answer is still being written, which keeps a half-written genui fence as quiet code. selectable is false where
+    /// a long press opens the message's tools instead of selecting the text in place.
+    init(_ source: String, selectable: Bool = true, onStep: ((OpenStep, Bool) -> Void)? = nil, settled: Bool = true) {
         self.onStep = onStep
         self.settled = settled
+        self.selectable = selectable
         blocks = Block.parse(source)
     }
 
     var body: some View {
         BlockStack(blocks: blocks, onStep: onStep)
             .environment(\.markdownSettled, settled)
-            .textSelection(.enabled)
+            .environment(\.markdownSelectable, selectable)
+            .selectableText(selectable)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MarkdownSelectableKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Whether a Markdown answer's text selects in place; false where a long press opens the message's tools.
+    var markdownSelectable: Bool {
+        get { self[MarkdownSelectableKey.self] }
+        set { self[MarkdownSelectableKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Selectable when `enabled`; `.textSelection` takes a type, not a flag.
+    @ViewBuilder func selectableText(_ enabled: Bool) -> some View {
+        if enabled { textSelection(.enabled) } else { textSelection(.disabled) }
     }
 }
 
@@ -61,9 +84,9 @@ private struct BlockView: View {
     var body: some View {
         switch block {
         case .paragraph(let text):
-            Text(inlineMarkdown(text)).lineSpacing(3)
+            InlineText(text).lineSpacing(3)
         case .heading(let level, let text):
-            Text(inlineMarkdown(text))
+            InlineText(text)
                 .font(headingFont(level))
                 .padding(.top, 4)
         case .thematicBreak:
@@ -209,7 +232,7 @@ private struct MarkdownTableView: View {
                 ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-                            Text(inlineMarkdown(cell))
+                            InlineText(cell)
                                 .fontWeight(index == 0 ? .semibold : nil)
                                 .multilineTextAlignment(textAlignment(column))
                                 .frame(maxWidth: 260, alignment: frameAlignment(column))
@@ -277,7 +300,7 @@ private struct MarkdownDetailsView: View {
                 .padding(.top, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Text(summary.flatMap { $0.isEmpty ? nil : inlineMarkdown($0) } ?? AttributedString("Details"))
+            InlineText(summary.flatMap { $0.isEmpty ? nil : $0 } ?? "Details")
                 .font(.pi(.subheadline).weight(.medium))
         }
         .padding(12)
@@ -285,17 +308,98 @@ private struct MarkdownDetailsView: View {
     }
 }
 
-/// Bold, code, links and such in one run of text, as Pi Roam's answers draw them: images as links to what they name,
-/// web and mail addresses linkable (a path stays its words), GitHub's formatting tags drawn natively, inline code in
-/// the code face on a soft fill.
-nonisolated func inlineMarkdown(_ text: String) -> AttributedString {
+/// How a boxed inline run looks: a keycap for `<kbd>`, a soft chip for code.
+nonisolated enum InlineBoxStyle: Hashable, Sendable {
+    case keycap
+    case code
+}
+
+/// Marks a run of inline text for `InlineBoxRenderer`: it draws the keycap or code chip behind that run.
+nonisolated struct InlineBoxAttribute: TextAttribute, Hashable {
+    let style: InlineBoxStyle
+}
+
+/// Draws inline text and, behind keycap and code runs, the rounded fill (and border, for a keycap) Pi Roam's page gives
+/// elanor's `KeyboardKey` and `InlineCode`: a keycap key is monospaced, padded and outlined; code sits on a soft chip.
+nonisolated struct InlineBoxRenderer: TextRenderer {
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                guard let box = run[InlineBoxAttribute.self] else {
+                    context.draw(run)
+                    continue
+                }
+                let bounds = run.typographicBounds.rect
+                switch box.style {
+                case .keycap:
+                    let path = Path(roundedRect: bounds.insetBy(dx: -2.5, dy: -1.5), cornerRadius: 4.5)
+                    context.fill(path, with: .color(Color(uiColor: .tertiarySystemFill)))
+                    context.stroke(path, with: .color(Color(uiColor: .separator)), lineWidth: 1)
+                case .code:
+                    let path = Path(roundedRect: bounds.insetBy(dx: -2, dy: -0.5), cornerRadius: 3.5)
+                    context.fill(path, with: .color(Color(uiColor: .secondarySystemFill)))
+                }
+                context.draw(run)
+            }
+        }
+    }
+}
+
+/// One run of inline text, drawn as Pi Roam's answers draw it: images as links to what they name, web and mail
+/// addresses linkable (a path stays its words), GitHub's formatting tags drawn natively, keycaps and inline code as
+/// rounded chips. Plain text draws without the box renderer.
+struct InlineText: View {
+    private let styled: (markdown: AttributedString, boxes: [InlineBoxStyle?])
+
+    init(_ source: String) {
+        styled = inlineStyled(source)
+    }
+
+    var body: some View {
+        let text = inlineText(styled)
+        if styled.boxes.contains(where: { $0 != nil }) {
+            text.textRenderer(InlineBoxRenderer())
+        } else {
+            text
+        }
+    }
+}
+
+/// The inline source as styled Markdown, with one entry per character saying whether it is a keycap or code chip.
+nonisolated func inlineStyled(_ text: String) -> (markdown: AttributedString, boxes: [InlineBoxStyle?]) {
     let source = MarkdownInline.transform(text)
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
     let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
     return styledInline(parsed)
 }
 
-private nonisolated func styledInline(_ parsed: AttributedString) -> AttributedString {
+nonisolated func inlineMarkdown(_ text: String) -> AttributedString {
+    inlineStyled(text).markdown
+}
+
+/// The styled inline text as a SwiftUI `Text`, each keycap or code run marked with `InlineBoxAttribute` so the box
+/// renderer draws its chip behind it.
+private nonisolated func inlineText(_ styled: (markdown: AttributedString, boxes: [InlineBoxStyle?])) -> Text {
+    let attr = styled.markdown
+    let boxes = styled.boxes
+    guard attr.characters.count == boxes.count, boxes.contains(where: { $0 != nil }) else { return Text(attr) }
+    var result = Text("")
+    var offset = 0
+    while offset < boxes.count {
+        let box = boxes[offset]
+        var end = offset + 1
+        while end < boxes.count, boxes[end] == box { end += 1 }
+        let start = attr.characters.index(attr.startIndex, offsetBy: offset)
+        let finish = attr.characters.index(attr.startIndex, offsetBy: end)
+        let slice = AttributedString(attr[start..<finish])
+        let piece = box.map { Text(slice).customAttribute(InlineBoxAttribute(style: $0)) } ?? Text(slice)
+        result = Text("\(result)\(piece)")
+        offset = end
+    }
+    return result
+}
+
+private nonisolated func styledInline(_ parsed: AttributedString) -> (markdown: AttributedString, boxes: [InlineBoxStyle?]) {
     var attr = parsed
 
     // The HTML tags' marker characters become attributes; the markers themselves go.
@@ -306,6 +410,15 @@ private nonisolated func styledInline(_ parsed: AttributedString) -> AttributedS
             markers.append((offset, marker.tag, marker.close))
         }
         offset += 1
+    }
+    var boxes = [InlineBoxStyle?](repeating: nil, count: attr.characters.count - markers.count)
+    func markBoxes(_ style: InlineBoxStyle, _ range: Range<AttributedString.Index>, onlyEmpty: Bool = false) {
+        let start = attr.characters.distance(from: attr.startIndex, to: range.lowerBound)
+        let end = attr.characters.distance(from: attr.startIndex, to: range.upperBound)
+        guard start >= 0, end <= boxes.count, start < end else { return }
+        for index in start..<end where !onlyEmpty || boxes[index] == nil {
+            boxes[index] = style
+        }
     }
     if !markers.isEmpty {
         for marker in markers.reversed() {
@@ -321,7 +434,9 @@ private nonisolated func styledInline(_ parsed: AttributedString) -> AttributedS
                     stack.removeSubrange(found...)
                     if at > open {
                         let range = attr.characters.index(attr.startIndex, offsetBy: open)..<attr.characters.index(attr.startIndex, offsetBy: at)
-                        applyTag(marker.tag, to: &attr, range: range)
+                        if let style = applyTag(marker.tag, to: &attr, range: range) {
+                            markBoxes(style, range)
+                        }
                     }
                 }
             } else {
@@ -332,18 +447,20 @@ private nonisolated func styledInline(_ parsed: AttributedString) -> AttributedS
         let textEnd = attr.characters.count
         for entry in stack where entry.at < textEnd {
             let range = attr.characters.index(attr.startIndex, offsetBy: entry.at)..<attr.characters.index(attr.startIndex, offsetBy: textEnd)
-            applyTag(entry.tag, to: &attr, range: range)
+            if let style = applyTag(entry.tag, to: &attr, range: range) {
+                markBoxes(style, range)
+            }
         }
     }
 
-    // Inline code in the code face on a soft fill.
+    // Inline code (backticks) in the code face, on a chip the box renderer draws.
     var codeRanges: [Range<AttributedString.Index>] = []
     for run in attr.runs where run.inlinePresentationIntent?.contains(.code) == true {
         codeRanges.append(run.range)
     }
     for range in codeRanges {
         attr[range].font = .system(.subheadline, design: .monospaced)
-        attr[range].backgroundColor = Color(UIColor.secondarySystemBackground)
+        markBoxes(.code, range, onlyEmpty: true)
     }
 
     // Only web and mail addresses link; a path or a fragment keeps its words as plain text.
@@ -357,36 +474,40 @@ private nonisolated func styledInline(_ parsed: AttributedString) -> AttributedS
     }
     for range in unlinked { attr[range].link = nil }
 
-    return attr
+    return (attr, boxes)
 }
 
-private nonisolated func applyTag(_ tag: InlineTag, to attr: inout AttributedString, range: Range<AttributedString.Index>) {
+/// Styles one HTML formatting tag's run and answers the chip the box renderer draws behind it, if any.
+private nonisolated func applyTag(_ tag: InlineTag, to attr: inout AttributedString, range: Range<AttributedString.Index>) -> InlineBoxStyle? {
     switch tag {
     case .kbd:
-        attr[range].font = .system(.subheadline, design: .monospaced)
-        attr[range].backgroundColor = Color(UIColor.secondarySystemBackground)
+        attr[range].font = .system(.subheadline, design: .monospaced).weight(.medium)
+        return .keycap
     case .sub:
-        attr[range].font = .system(.footnote)
+        attr[range].font = .pi(.footnote)
         attr[range].baselineOffset = -2
     case .sup:
-        attr[range].font = .system(.footnote)
+        attr[range].font = .pi(.footnote)
         attr[range].baselineOffset = 3
     case .u:
         attr[range].underlineStyle = .single
     case .s:
         attr[range].strikethroughStyle = .single
     case .mark:
-        attr[range].backgroundColor = Color.yellow.opacity(0.35)
+        // As a browser draws `<mark>`: a bright yellow highlight with dark words, readable in either appearance.
+        attr[range].backgroundColor = Color(uiColor: .systemYellow)
+        attr[range].foregroundColor = Color.black
     case .small:
-        attr[range].font = .system(.footnote)
+        attr[range].font = .pi(.footnote)
     case .bold:
         addIntent(.stronglyEmphasized, to: &attr, range: range)
     case .italic:
         addIntent(.emphasized, to: &attr, range: range)
     case .code:
         attr[range].font = .system(.subheadline, design: .monospaced)
-        attr[range].backgroundColor = Color(UIColor.secondarySystemBackground)
+        return .code
     }
+    return nil
 }
 
 private nonisolated func addIntent(_ intent: InlinePresentationIntent, to attr: inout AttributedString, range: Range<AttributedString.Index>) {
@@ -406,6 +527,7 @@ struct CodeBlock: View {
     var language: String? = nil
     var open = false
     @State private var copied = false
+    @Environment(\.markdownSelectable) private var selectable
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -433,7 +555,7 @@ struct CodeBlock: View {
                 Text(code)
                     .font(.footnote.monospaced())
                     .padding(12)
-                    .textSelection(.enabled)
+                    .selectableText(selectable)
             }
             .scrollIndicators(.hidden)
         }

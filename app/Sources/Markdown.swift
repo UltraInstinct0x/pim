@@ -1463,36 +1463,23 @@ nonisolated enum QuoteText {
         return text.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
     }
 
-    /// The draft with the markdown quoted into it and a blank line to reply in, as Quote inserts it. With a `limit`,
-    /// a quote too long for it is cut short (with an ellipsis) so the draft stays within the length the app keeps:
-    /// quoting a long answer must not push the draft past it, where a restart would cut it in the middle.
-    static func inserted(_ markdown: String, into draft: String, limit: Int = .max) -> String {
-        let full = insert(markdown, into: draft)
-        guard full.count > limit else { return full }
-        var low = 0
-        var high = markdown.count
-        var best: String?
-        while low <= high {
-            let mid = (low + high) / 2
-            let prefix = String(markdown.prefix(mid)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let candidate = prefix.isEmpty ? draft : insert(prefix + "\u{2026}", into: draft)
-            if candidate.count <= limit {
-                best = candidate
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        return best ?? draft
+    /// The message a quote sends with a reply: the quote as a Markdown blockquote, a blank line, then what the person
+    /// wrote (just the blockquote when they wrote nothing).
+    static func outgoing(quote: String, reply: String) -> String {
+        let quoted = blockquote(quote)
+        let words = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !quoted.isEmpty else { return words }
+        guard !words.isEmpty else { return quoted }
+        return quoted + "\n\n" + words
     }
 
-    private static func insert(_ markdown: String, into draft: String) -> String {
-        let quoted = blockquote(markdown)
-        guard !quoted.isEmpty else { return draft }
-        if draft.isEmpty { return quoted + "\n\n" }
-        if draft.hasSuffix("\n\n") { return draft + quoted + "\n\n" }
-        if draft.hasSuffix("\n") { return draft + "\n" + quoted + "\n\n" }
-        return draft + "\n\n" + quoted + "\n\n"
+    /// A quote cut to `limit` characters (with an ellipsis) so a draft stays within the length the app keeps on disk:
+    /// quoting a long answer must not make a restart cut it in the middle.
+    static func fitted(_ markdown: String, limit: Int = .max) -> String {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        guard limit > 0 else { return "" }
+        return String(trimmed.prefix(limit - 1)) + "\u{2026}"
     }
 
     /// A quote as a reference shows it: plain text, its lines joined by spaces, without Markdown markers.

@@ -75,6 +75,8 @@ struct SubagentThread: View {
     let item: Item
     /// The session the report is in: the subagent is one of its own.
     let session: String
+    /// The composer draft a Quote from a message in its thread writes into.
+    var draftKey = ""
     @Environment(SessionsModel.self) private var model
     @Environment(\.open) private var open
     @State private var expanded = false
@@ -160,7 +162,7 @@ struct SubagentThread: View {
                     Text(report).textSelection(.enabled)
                 } else {
                     ForEach(items) { item in
-                        ItemView(item: item, session: session, agent: conversation, tail: transcript.tail ?? "", nested: true)
+                        ItemView(item: item, session: session, agent: conversation, draftKey: draftKey, tail: transcript.tail ?? "", nested: true)
                     }
                 }
             }

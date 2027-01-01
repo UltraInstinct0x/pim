@@ -8,6 +8,8 @@ struct AnswerFoot: View {
     var at: Double? = nil
     /// The session whose composer Quote writes into.
     let draftKey: String
+    /// Where the quote came from, shown on the composer's quote chip ("Pi · 14:05").
+    var source: String? = nil
 
     @Environment(SessionsModel.self) private var model
     @State private var copied = false
@@ -51,7 +53,7 @@ struct AnswerFoot: View {
 
     private func quote() {
         guard draftKey.isEmpty == false else { return }
-        model.quote(text, for: draftKey)
+        model.quote(text, source: source, for: draftKey)
         quoted = true
         Task {
             try? await Task.sleep(for: .seconds(2))
@@ -93,14 +95,14 @@ struct UserBubbleText: View {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                     switch part {
                     case .text(let words):
-                        Text(words).textSelection(.enabled)
+                        Text(words)
                     case .quote(let quoted):
                         QuoteReference(text: QuoteText.plain(quoted))
                     }
                 }
             }
         } else {
-            Text(text).textSelection(.enabled)
+            Text(text)
         }
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 /// Type and ground as Pi Roam’s page has them: Atkinson Hyperlegible Next, which its own face is made from, and its two
 /// canvases. Sizes stay the system’s, so text follows the size the person reads at.
 extension Font {
-    static func pi(_ style: TextStyle) -> Font {
+    nonisolated static func pi(_ style: TextStyle) -> Font {
         let size: CGFloat = switch style {
         case .largeTitle: 34
         case .title: 28

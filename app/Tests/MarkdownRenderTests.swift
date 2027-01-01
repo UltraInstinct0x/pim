@@ -72,4 +72,12 @@ final class MarkdownRenderTests: XCTestCase {
         draw(UserBubbleText(text: "hello\n> quoted line\n> second line\nmy reply"))
         draw(MarkdownText("- [ ] open step\n- [x] done\n\nIntro\n\n> a quote", onStep: { _, _ in }))
     }
+
+    @MainActor
+    func testInlineTagsDrawWithTheirBoxes() {
+        // Keycaps and code chips go through InlineBoxRenderer; the rest are attributes on the same run.
+        draw(InlineText("Press <kbd>K</kbd> or <kbd>Cmd</kbd>+<kbd>S</kbd>: <code>let x = 1</code> and `foo()`"))
+        draw(InlineText("<mark>hi</mark> H<sub>2</sub>O x<sup>2</sup> <u>u</u> <s>s</s> <small>sm</small><br>next"))
+        draw(MarkdownText("Press <kbd>K</kbd> for **bold** and `code`.\n\n> quoted <kbd>Q</kbd>\n\n| A | B |\n|---|---|\n| <kbd>X</kbd> | <mark>m</mark> |"))
+    }
 }

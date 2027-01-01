@@ -1,11 +1,20 @@
 import PhotosUI
 import SwiftUI
 
+/// A quoted message waiting in a composer: shown above the field as a reference chip and sent as a Markdown blockquote
+/// ahead of what the person writes. `source` says where it came from (who and when), when known.
+nonisolated struct ComposerQuote: Codable, Equatable, Sendable {
+    var text: String
+    var source: String?
+}
+
 /// What is written in a composer and how sending it went, kept apart from where the composer is drawn: the same
-/// draft rests in the dock and opens in the editor above the keyboard, so every word and file stays put.
+/// draft rests in the dock and opens in the editor above the keyboard, so every word, file and quote stays put.
 @Observable final class ComposerDraft {
     var text = ""
     var files: [Attachment] = []
+    /// The message being replied to, kept above the field as a chip; sent as a blockquote ahead of the words typed.
+    var quote: ComposerQuote?
     var error: String?
     var busy = false
     /// The editor is open, to write and send in. Otherwise the dock rests in its place.
@@ -19,7 +28,7 @@ import SwiftUI
     let dictation = Dictation()
 
     var said: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var isEmpty: Bool { said.isEmpty && files.isEmpty }
+    var isEmpty: Bool { said.isEmpty && files.isEmpty && quote == nil }
 }
 
 /// Where a composer is drawn: both parts in place, resting in the tab bar's dock, or open as the editor above the
@@ -45,6 +54,7 @@ struct Composer<Destination: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var focused: Bool
+    @State private var editsQuote = false
 
     /// The dock/editor split (Home, a space, Goals): the dock rests in the tab bar, the editor opens above the
     /// keyboard.
@@ -55,7 +65,7 @@ struct Composer<Destination: View>: View {
         switch style {
         case .dock: false
         case .editor: true
-        case .inline: focused || !draft.text.isEmpty || !draft.files.isEmpty || draft.dictation.isOn || typeSize.isAccessibilitySize
+        case .inline: focused || !draft.text.isEmpty || !draft.files.isEmpty || draft.quote != nil || draft.dictation.isOn || typeSize.isAccessibilitySize
         }
     }
     /// The prompt is a field to write in straight away; only the dock rests as a button that opens the editor.
@@ -67,6 +77,10 @@ struct Composer<Destination: View>: View {
             if let error = draft.error { Notice(text: error).padding(.horizontal, 6) }
             if draft.dictation.isOn { DictationMeter(dictation: draft.dictation).padding(.horizontal, 16).padding(.vertical, 6).glassEffect(.regular, in: .capsule) }
             VStack(alignment: .leading, spacing: 0) {
+                if let quote = draft.quote {
+                    QuoteChip(quote: quote, onEdit: { editsQuote = true }, onRemove: { withAnimation(.snappy) { draft.quote = nil } })
+                        .padding(.top, 4)
+                }
                 if !draft.files.isEmpty { AttachmentStrip(files: $draft.files).padding(.top, 4) }
                 ComposerLayout(expanded: expanded) {
                     if hasField {
@@ -135,6 +149,21 @@ struct Composer<Destination: View>: View {
             guard splits else { return }
             if count > 0, !expanded { draft.editing = true }
             if count == 0, expanded, draft.isEmpty, !focused, !draft.dictation.isOn, !typeSize.isAccessibilitySize { draft.editing = false }
+        }
+        .onChange(of: draft.quote != nil) { _, hasQuote in
+            guard splits else { return }
+            if hasQuote, !expanded { draft.editing = true }
+            if !hasQuote, expanded, draft.isEmpty, !focused, !draft.dictation.isOn, !typeSize.isAccessibilitySize { draft.editing = false }
+        }
+        .sheet(isPresented: $editsQuote) {
+            if let quote = draft.quote {
+                QuoteEditorSheet(text: quote.text, source: quote.source) { edited in
+                    let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+                    withAnimation(.snappy) {
+                        draft.quote = trimmed.isEmpty ? nil : ComposerQuote(text: trimmed, source: quote.source)
+                    }
+                }
+            }
         }
         .onChange(of: draft.dictation.isOn) { _, on in
             guard splits else { return }
@@ -256,18 +285,23 @@ struct Composer<Destination: View>: View {
 
     private func send(after: Bool = false) async throws {
         draft.dictation.stop(discarding: true)
-        let sending = draft.said
+        let reply = draft.said
+        let quote = draft.quote
+        let sending = QuoteText.outgoing(quote: quote?.text ?? "", reply: reply)
         let sent = draft.files
+        guard !sending.isEmpty || !sent.isEmpty else { return }
         let id = draft.attempt?.text == sending ? draft.attempt!.id : UUID().uuidString
         draft.attempt = (sending, id)
         draft.text = ""
+        draft.quote = nil
         draft.files = []
         do {
             try await onSend(sending, sent, id, after)
         } catch {
-            // Not sent: the words come back, before any typed meanwhile.
+            // Not sent: the words, files and quote come back, before any typed meanwhile.
             draft.files = sent + draft.files
-            draft.text = draft.said.isEmpty ? sending : draft.said + "\n" + draft.text
+            draft.quote = draft.quote ?? quote
+            draft.text = draft.said.isEmpty ? reply : draft.said + "\n" + draft.text
             throw error
         }
         draft.attempt = nil
