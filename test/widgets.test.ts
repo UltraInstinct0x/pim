@@ -131,6 +131,9 @@ it("lists a session's widgets, frames a version under the widget route's policy,
 	const frame = await ask(token, "GET", `sessions/${session}/widgets/${widget}/frame`);
 	assert.equal(frame.status, 200, JSON.stringify([frame.json, t.errors]));
 	assert.equal(frame.json.version, 1);
+	// The frame carries the newest version and its errors too: a card needs no second request for them.
+	assert.equal(frame.json.newestVersion, 1);
+	assert.equal(frame.json.errors, 0);
 	const url = new URL(frame.json.url, base());
 	assert.equal(url.pathname, `/x/pi.html-widgets/frame/${session}/${widget}/1`);
 	assert.ok(url.searchParams.get("pi-roam-token"), frame.json.url);
@@ -150,6 +153,15 @@ it("lists a session's widgets, frames a version under the widget route's policy,
 	// A version the widget doesn't have, and an address that is no version: refused.
 	assert.equal((await ask(token, "GET", `sessions/${session}/widgets/${widget}/frame?version=9`)).status, 400);
 	assert.equal((await ask(token, "GET", `sessions/${session}/widgets/${widget}/frame?version=1.5`)).status, 400);
+	// A widget not living in this session: not framed through it, whether it does not exist or lives above it.
+	assert.equal((await ask(token, "GET", `sessions/${session}/widgets/nope/frame`)).status, 403);
+	const above = await as(owner, async (ctx) => {
+		const sessionRef = await ctx.get(Workspace, { workspace: session as WorkspaceId });
+		const ref = await ctx.get(Workspace, { workspace: sessionRef.info.value.parent! });
+		const out = await withTicks(ref, "make")!.makeThing({ kind: WidgetKind.name, name: "Above", input: { html: HTML } }, ctx);
+		return out.thing;
+	});
+	assert.equal((await ask(token, "GET", `sessions/${session}/widgets/${above}/frame`)).status, 403);
 
 	// A value the widget's frame sent (`pi.send`): the agent reads it, the app draws the widget and the value.
 	const sent = await as(owner, async (ctx) => {

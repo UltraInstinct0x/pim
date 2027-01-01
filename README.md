@@ -46,7 +46,7 @@ Your agents, chats and files stay on your Mac. The app does nothing without Pi R
 
 **You need**
 
-- A Mac running [Pi Roam](https://pi.dev/download) 1.10 or newer
+- A Mac running [Pi Roam](https://pi.dev/download) 1.11 or newer
 - [Xcode](https://apps.apple.com/app/xcode/id497799835) 26 or newer, opened once
 - An iPhone with iOS 26 or newer, and a cable
 - [Tailscale](https://tailscale.com/download), free, on both the Mac and the iPhone, signed in to the same account
@@ -203,7 +203,7 @@ once use more of your model budget.
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
 | `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported |
-| `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame |
+| `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame, with the widget's newest version and its errors |
 
 </details>
 
@@ -221,7 +221,7 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
 
 `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented projects.
 
-Not there yet: push notifications, widgets, a share sheet, and scrolling back past the newest messages. Issues and pull
+Not there yet: push notifications, a share sheet, and scrolling back past the newest messages. Issues and pull
 requests are welcome.
 
 ## Credits

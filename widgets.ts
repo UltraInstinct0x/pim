@@ -58,13 +58,24 @@ async function widgetRow(session: string, thing: string, name: string, ctx: Call
 
 /**
  * Version `version` (the newest when left out) of widget `widget` in session `session`: its number and the one-time
- * address of the widget route that serves it into its sandboxed frame, signed in as the person asking.
+ * address of the widget route that serves it into its sandboxed frame, signed in as the person asking, with the
+ * newest version and the errors it reported. Only a widget living in the session: the same ones `widgetsOf` lists.
  */
 export async function widgetFrame(session: string, widget: string, version: number | undefined, ctx: Caller) {
-	const ref = withTicks(
-		await ctx.get(WidgetKind.contract, { workspace: session as WorkspaceId, thing: widget as WidgetId }),
-		"read",
-	);
+	const workspace = session as WorkspaceId;
+	const things = await ctx.get(ThingsList, { workspace, kind: WidgetKind.name, from: "here" });
+	const { rows } = await until(things.list, () => true, ctx);
+	if (!rows.some((row) => row.thing === widget)) throw forbidden("ios: you may not read this widget");
+	const ref = withTicks(await ctx.get(WidgetKind.contract, { workspace, thing: widget as WidgetId }), "read");
 	if (ref === undefined) throw forbidden("ios: you may not read this widget");
-	return ref.frame(version === undefined ? {} : { version }, ctx);
+	const frame = await ref.frame(version === undefined ? {} : { version }, ctx);
+	const newest = ref.newest.value;
+	const reported = ref.errors.value;
+	return {
+		version: frame.version,
+		url: frame.url,
+		// The newest version and its errors, from the same read: a card needs no second request for the session's list.
+		newestVersion: newest.version,
+		errors: reported.version === newest.version ? reported.errors.length : 0,
+	};
 }

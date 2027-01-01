@@ -233,6 +233,9 @@ nonisolated struct WidgetRow: Codable, Hashable, Identifiable, Sendable {
 nonisolated struct WidgetFrame: Codable, Equatable, Sendable {
     let version: Int
     let url: String
+    /// The widget's newest version and how many errors that version reported: absent from an older plugin.
+    var newestVersion: Int?
+    var errors: Int?
 }
 
 /// A file on a machine of Pi's, attached to a message.
@@ -263,6 +266,30 @@ nonisolated struct Transcript: Codable, Equatable, Sendable {
     /// What the tool under way last printed.
     var tail: String?
     let failure: String
+
+    private enum CodingKeys: String, CodingKey { case id, name, versions, more, items, working, writing, tail, failure }
+
+    /// Decodes the fields, but each item on its own: a kind this app doesn't know (a newer plugin's) or a broken item is
+    /// left out instead of failing the whole read and leaving the session's screen empty.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        name = try fields.decode(String.self, forKey: .name)
+        versions = try fields.decode(Versions.self, forKey: .versions)
+        more = try fields.decode(Bool.self, forKey: .more)
+        items = try fields.decodeIfPresent([Lenient<Item>].self, forKey: .items).map { $0.compactMap(\.value) }
+        working = try fields.decode(Bool.self, forKey: .working)
+        writing = try fields.decode(String.self, forKey: .writing)
+        tail = try fields.decodeIfPresent(String.self, forKey: .tail)
+        failure = try fields.decode(String.self, forKey: .failure)
+    }
+}
+
+/// One item of a list, kept only when it decodes: a kind or shape this app does not know is skipped, not fatal.
+private nonisolated struct Lenient<Wrapped: Decodable>: Decodable {
+    let value: Wrapped?
+
+    init(from decoder: Decoder) throws { value = try? Wrapped(from: decoder) }
 }
 
 /// An open step: its line in its document, and its words.

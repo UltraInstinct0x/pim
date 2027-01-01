@@ -53,3 +53,38 @@ it("draws a widget's send as the widget, not as the words the agent was sent", (
 		{ kind: "input", id: "2", author: "Goku", mine: true, text: "<widget-send>{}</widget-send>", files: [] },
 	]);
 });
+
+it("keeps a malformed widget's send as words, never a throw", () => {
+	const goku = { kind: "person", person: "p1", name: "Goku" };
+	const ok = { widget: "w1", name: "Counter", version: 2, json: "{}" };
+	const raw = (id: string, data: unknown): EntryRecord =>
+		({ ...sent(id, goku, ok), id, data }) as unknown as EntryRecord;
+	const records: EntryRecord[] = [
+		raw("1", null),
+		sent("2", null, ok),
+		sent("3", goku, null),
+		sent("4", goku, { ...ok, version: 1.5 }),
+		sent("5", goku, { ...ok, version: 0 }),
+		sent("6", goku, { ...ok, version: "2" }),
+		sent("7", goku, { ...ok, version: 1e300 }),
+		sent("8", goku, { widget: "w1", name: "Counter", version: 1 }),
+		sent("9", goku, { ...ok, name: "x".repeat(300) }),
+		sent("10", goku, { ...ok, json: "x".repeat(70 * 1024) }),
+		sent("11", { kind: "person", person: "p1", name: 7 }, ok),
+		// The one well-formed record among them still draws as the widget.
+		sent("12", goku, ok),
+	];
+	let items: ReturnType<typeof itemsOf> = [];
+	assert.doesNotThrow(() => {
+		items = itemsOf(records);
+	});
+	// The data-less record has no sender either, so it is no item; the other broken ones stay their words.
+	assert.equal(items.filter((item) => item.kind === "input").length, 10);
+	assert.equal(items.filter((item) => item.kind === "widget").length, 1);
+	for (const item of items) {
+		if (item.kind === "input") assert.equal(item.text, "<widget-send>{}</widget-send>");
+		else assert.deepEqual(item, { kind: "widget", id: "12", author: "Goku", mine: true, ...ok });
+	}
+	// The items the app decodes carry only whole versions and bounded text.
+	assert.ok(items.every((item) => item.kind !== "widget" || (Number.isSafeInteger(item.version) && item.version >= 1)));
+});
