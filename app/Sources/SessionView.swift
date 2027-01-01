@@ -20,8 +20,10 @@ struct SessionView: View {
     @State private var agents: [Agent] = []
     @State private var showsAgents = false
 
-    /// The session's composer, kept in the model: what is typed stays when the chat is left and entered again.
-    private var draft: ComposerDraft { model.draft(for: agent.map { "\(id)/\($0)" } ?? id) }
+    /// The composer's draft for this session (or subagent): where a Quote writes and what is typed stays while the
+    /// app runs.
+    private var draftKey: String { agent.map { "\(id)/\($0)" } ?? id }
+    private var draft: ComposerDraft { model.draft(for: draftKey) }
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
@@ -42,7 +44,7 @@ struct SessionView: View {
                             .font(.pi(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
                     ForEach(shown) { item in
-                        ItemView(item: item, session: id, agent: agent, live: item.id == liveSteps, tail: transcript.tail ?? "")
+                        ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript.tail ?? "")
                     }
                     if let pending {
                         VStack(alignment: .trailing, spacing: 8) {
@@ -189,6 +191,8 @@ struct ItemView: View {
     /// The session it was said in, where its files are.
     var session = ""
     var agent: String?
+    /// The composer draft a Quote from its answer writes into.
+    var draftKey = ""
     /// Its steps are under way, and what they last printed.
     var live = false
     var tail = ""
@@ -198,7 +202,13 @@ struct ItemView: View {
     var body: some View {
         switch item.kind {
         case .input: input
-        case .answer: MarkdownText(item.text ?? "")
+        case .answer:
+            VStack(alignment: .leading, spacing: 6) {
+                MarkdownText(item.text ?? "")
+                if !draftKey.isEmpty {
+                    AnswerFoot(text: item.text ?? "", at: item.at, draftKey: draftKey)
+                }
+            }
         case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
         case .widget: WidgetCard(item: item, session: session)
         case .notice: NoticeRow(item: item)
@@ -218,8 +228,7 @@ struct ItemView: View {
         VStack(alignment: .trailing, spacing: 4) {
             ForEach(item.files ?? [], id: \.path) { SentFileView(file: $0, session: session) }
             if let text = item.text, !text.isEmpty {
-                Text(text)
-                    .textSelection(.enabled)
+                UserBubbleText(text: text)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 20))

@@ -10,9 +10,9 @@ final class GenuiPackageTests: XCTestCase {
     func testMarkdownRoutesDshUiFencesToGenui() {
         let blocks = Block.parse("Hello\n\n```dsh-ui\n{\"items\":[]}\n```\n\n```swift\nlet x = 1\n```\n\n```dsh-ui>\n{\"items\":[]}\n```")
         XCTAssertEqual(blocks.count, 4)
-        XCTAssertEqual(blocks[0], .text("Hello"))
+        XCTAssertEqual(blocks[0], .paragraph("Hello"))
         XCTAssertEqual(blocks[1], .genui("{\"items\":[]}"))
-        XCTAssertEqual(blocks[2], .code("let x = 1"))
+        XCTAssertEqual(blocks[2], .code(CodeInfo(code: "let x = 1", language: "swift", open: false)))
         XCTAssertEqual(blocks[3], .genui("{\"items\":[]}"))
     }
 

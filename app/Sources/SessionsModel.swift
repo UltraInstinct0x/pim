@@ -95,6 +95,13 @@ final class SessionsModel {
     func session(_ id: String?) -> SessionRow? { home.sessions.first { $0.id == id } }
     func questions(in session: String) -> [Question] { questions.filter { $0.session == session } }
 
+    /// Quotes an answer into the session's composer: a blockquote of it after what is written, ready for a reply.
+    func quote(_ markdown: String, for session: String) {
+        let draft = draft(for: session)
+        draft.text = QuoteText.inserted(markdown, into: draft.text)
+        draft.quoteRequests += 1
+    }
+
     /// Goals with steps left first, each group as Pi lists them: the newest worked on first.
     var goals: [DocumentRow] {
         let goals = documents.filter(\.isGoal)

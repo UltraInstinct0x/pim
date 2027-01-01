@@ -12,6 +12,8 @@ import SwiftUI
     var editing = false
     /// The editor should take the keyboard as it opens: the person tapped the dock to write.
     fileprivate var wantsKeyboard = false
+    /// Bumped when a Quote writes into this draft, so its composer takes the field and the keyboard.
+    var quoteRequests = 0
     fileprivate var attempt: (text: String, id: String)?
     fileprivate var beforeDictation = ""
     let dictation = Dictation()
@@ -39,6 +41,7 @@ struct Composer<Destination: View>: View {
     let onSend: (_ text: String, _ files: [Attachment], _ requestId: String, _ after: Bool) async throws -> Void
     @ViewBuilder var destination: Destination
 
+    @Environment(SessionsModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var focused: Bool
@@ -116,6 +119,14 @@ struct Composer<Destination: View>: View {
         .animation(reduceMotion ? nil : .snappy, value: expanded)
         .animation(reduceMotion ? nil : .snappy, value: draft.dictation.isOn)
         .sensoryFeedback(.impact(weight: .light), trigger: draft.dictation.isOn)
+        .onChange(of: draft.quoteRequests) { _, _ in
+            // A quote lands first, then the field opens and takes the keyboard to reply.
+            if splits { draft.editing = true }
+            Task {
+                try? await Task.sleep(for: .milliseconds(60))
+                focused = true
+            }
+        }
         .onChange(of: focused) { _, on in
             guard splits, expanded else { return }
             if !on, draft.isEmpty, !draft.dictation.isOn, !typeSize.isAccessibilitySize { draft.editing = false }
