@@ -1,193 +1,236 @@
-# Pim roadmap
+# Pim roadmap — Goals-driven, low-resource development
 
-> **Product direction:** a reliable, private mobile control surface for Pi Roam — see which agents need you, understand what they are doing, and intervene safely from anywhere.
+> **Mission:** make Pim the lightweight mobile control surface for Pi Roam and make Pim itself possible to develop through Pi Roam Coding and Pim Goals, with parallel agents, minimal hardware dependency and predictable resource use.
 >
-> **Planning baseline:** 2 January 2027 · `main` at [`b6b45bd`](https://github.com/UltraInstinct0x/pim/commit/b6b45bddd98529a475632f27441e75fb39e97e76) · plugin 0.9.0 · proposed roadmap, not a release commitment.
+> Planning baseline: 2 January 2027 · [main b6b45bd](https://github.com/UltraInstinct0x/pim/commit/b6b45bddd98529a475632f27441e75fb39e97e76) · plugin 0.9.0 · native project 0.8.0 · proposed targets, not measured results.
 
-This is a living, outcome-driven plan for this fork. The milestones are ordered by prerequisites, not calendar promises. An item is complete only when its acceptance criteria are met on an integrated revision; a merged PR alone is not proof of device behavior.
+## 1. The direction
 
-## 1. Product strategy
+**Optimize both sides of the product.** The person operating agents should not need a second, expensive orchestration platform. The agents developing Pim should not need their own Mac, simulator, heavyweight environment or exhaustive test run for each task. Development should work from small, independently reviewable Goals in Pi Roam; the phone should be sufficient to direct, interrupt, review and resume that work.
 
-Pim should be the place to **operate** Pi Roam on a phone, not a second implementation of the Pi Roam runtime or a generic chat client.
+- Linux/headless-first development for contracts, plugin, web, fixtures and portable Swift logic. Prefer static inspection and existing focused evidence over repeated environments. Keep Apple-specific code as a thin, intentional boundary.
+- **Simulator-free by default; Mac on demand.** Native compilation, entitlements, WebKit behavior, SwiftUI layout and iOS lifecycle still require appropriate Apple tooling. Batch genuinely native work into a small number of integrated checkpoints; never claim an unrun device check passed.
+- **Pi-native, not another project manager.** Pi's sessions, workspaces, permissions, Markdown documents and goal checkboxes are authoritative during execution. Git is the durable code/review record. Pim's board is a projection, not a second scheduler or database.
+- **Swarm by decomposition, not by spawning more agents.** Use parallelism for independent edits and analysis, serialize shared contracts, integration, builds and expensive operations. An idle agent or a running model with nothing to do is a cost.
+- **Bound resources before adding features.** Prefer fewer requests, bounded pages, stable IDs, incremental rendering, narrow payloads, evictable caches and native views. Every new dependency, cache, persistent worker or polling loop must justify its RAM, SSD, network and maintenance cost.
+- Privacy and correctness are non-negotiable: do not trade away authorization, host isolation, reliable sends, drafts or accessibility to hit a resource or testing target. Reuse the Pi API, preserve plugin identity `khosla.ios`, and keep existing clients usable across versions.
 
-| User job | Desired experience |
+Development portability is not a promise of Pi Roam runtime portability. The current [README](README.md) documents a Mac running Pi Roam; a Linux host/runtime and its harness must be verified against the actual supported Pi release and package availability. Even if the live host remains a Mac, remote/headless agents can do most implementation and review without access to it. A browser/PWA is a useful functional reference, not an iOS simulator replacement for platform-specific behavior.
+
+**Non-goals:** a parallel agent runtime, compulsory paid service, new control-plane database, autonomous device deployment, full native reproduction of every Pi view, always-on test grid, Docker/VM fleet for lightweight work, speculative cross-platform rewrite, or full renderer parity at the expense of performance.
+
+## 2. What the fork already has and where to act
+
+| Surface | Existing foundation | Next leverage point |
+| --- | --- | --- |
+| Pi-native Goals | [documents.ts](documents.ts), [steps-of.ts](steps-of.ts), [GoalsView](app/Sources/GoalsView.swift), web Goals; real Markdown documents with checkboxes, progress, next step and permission-checked edits | Use these today for coordinated development; improve bounded discovery and explicit blocked/dependency UX only where needed. |
+| Swarm/mobile operations | Multi-host navigation, chief, subagent threads, tool steps, questions, read-only [board](docs/board.md) | Put goal, owner, agent, destination and waiting decisions together without additional runtime or full-transcript scans. |
+| Plugin and delivery | TypeScript contracts, test harness, Apps/PWA, role protections; Node >=26.15.1 and Pi peer ^1.11.0; Apps target 1.12 | Confirm supported package/runtime matrix and reuse existing contract fixtures; don't turn every edit into a live Pi integration run. |
+| Sync and storage | [sessions.ts](sessions.ts) recent-entry window and live versions, [SessionView](app/Sources/SessionView.swift) lazy stack, [Cache](app/Sources/Cache.swift) account-scoped atomic snapshots, existing request IDs | Page older history on demand, coalesce updates/writes, bound snapshots, keep unsent drafts durable and distinguish offline/stale/acknowledged state. |
+| Goal discovery | [SessionsModel](app/Sources/SessionsModel.swift) refreshes Home and documents together, every 3s while working / 10s otherwise; documents scans up to 80 recent sessions plus places and reads their Markdown with Promise.all; DocumentScreen polls at 4s when active | Separate freshness of goal summaries from Home, cap concurrent reads, avoid rereading unchanged documents; show scope. This is a concrete swarm-scale cost, not merely a UI concern. |
+| Rich rendering | Markdown, Pele diagrams, plugin notices, widget cards, [GenuiKit](https://github.com/UltraInstinct0x/genui-swift) exact 0.1.1 in [app/project.yml](app/project.yml) (25 of 62 components at that pin; package development has progressed) | Reuse pure parsers/fixtures, use a bounded diagram cache, keep offscreen WebViews out of memory and prioritize high-value native components over coverage count. |
+| Mobile continuity | PWA Web Push, native best-effort background refresh, privacy-reduced WidgetKit snapshots | Maintain a zero-Mac web path where supported; avoid frequent background polling, expensive infrastructure and unproven delivery promises. |
+
+Open at baseline: [#23](https://github.com/UltraInstinct0x/pim/pull/23) widget viewport/margin/corner fix; [#24](https://github.com/UltraInstinct0x/pim/pull/24) quote UX is merged with 30 passing native tests reported, but real-device long-press/selection remains to be checked. Neither warrants requiring every parallel agent to start a simulator. Reconcile both in the next appropriate Apple checkpoint; use existing evidence rather than starting over.
+
+## 3. The Pim development loop
+
+### 3.1 One goal, one accountable owner, one bounded change
+
+A real Pim Goal is **a Pi Roam Markdown document**. GoalsView.plan asks Pi to create a session document with ordered checklist steps, with dependent steps nested where appropriate. The server's progressOf and linesOf recognize checklist lines, and setStep validates the line and its text before editing an authorized document. Goal IDs in this roadmap are durable identifiers for coordination, not API IDs or an already implemented dependency engine.
+
+1. From Pim, create a Goal in the appropriate Pi workspace/session using the roadmap ID and the corresponding acceptance criteria. Use a small Markdown document per active wave or work package, not this whole file in every agent's context. Ask Pi to create the document and check it off as evidence arrives.
+2. Chief/coordinator reads the document, resolves prerequisites, allocates a named agent/session, file scope, baseline SHA, verification tier and resource class. Agents may work in independent Pi Coding sessions; use only workspace/runtime capabilities actually available. Do not assume Pi supports automatic leases, arbitrary remote dispatch, document import/sync, or a dependency scheduler.
+3. The owner agent reads only the relevant code and contracts, makes one coherent change in its branch/worktree, runs only the justified bounded verification, and returns the changed files, commit/PR, results and limitations to the goal session.
+4. Chief integrates ready PRs in dependency order, resolves overlap, records evidence, and updates the live goal. Pending Mac checks stay visible as pending. The owner of a session can stop or redirect its agents using existing Pim actions.
+5. For the next wave, reconcile against main; mirror milestone completion and evidence links into Git's roadmap at integration time. Do not maintain an independent live GitHub issue/Beads backlog for the same steps.
+
+An example copy-ready prompt for the existing Goals flow (illustrative, not an extra roadmap checkbox):
+
+```text
+Make this a goal: [F0-02] Establish bounded worktree workflow.
+Create a Markdown document here with a short ordered checklist.
+Read ROADMAP.md and the minimum relevant files at the current base SHA.
+State dependencies, file ownership, resource class and verification tier.
+Assign independent work to Pi Coding sessions only if they do not conflict.
+Use one worktree/branch per change; do not run Xcode, a simulator or a full
+suite unless the verification policy requires it and the owner agrees.
+Report the commit/PR, exact checks and results, unrun checks, blockers,
+peak RAM/disk delta when applicable, and the next step.
+Check off only accepted steps; do not claim native verification from Linux.
+```
+
+Example handoff shape (plain text in the goal/session, no new service):
+
+```text
+[F0-02] owner=<Pi session/agent> base=<SHA> branch=<ref>
+depends=<IDs> owns=<paths> tier=<V0/V1/V2/V3> class=<light/heavy/apple>
+state=<ready | claimed | blocked | review | native-pending | accepted>
+result=<PR/commit> evidence=<command/result/SHA or reason not run>
+resource=<peak RSS/process-tree where measured, disk delta, duration>
+next=<decision or handoff>
+```
+
+**Concurrency rules.** Chief owns the active wave checklist and shared contract/integration changes. A worker owns only its declared files; cross-cutting changes or dependency pin changes need a new assignment first. Prefer separate small goal documents for independent agents; keep shared checklist line texts stable and refresh before updating (the existing API guards against stale line/text, not a task-lock protocol). One chief writes coordination status; workers report to it. No duplicate work, blind auto-retry, background services, uncontrolled nested swarms, auto-merge, shared writable build outputs, or force-pushes. A blocker goes to the chief, not to five replacement agents. The owner controls machines, signing, spending and releases.
+
+### 3.2 Verification is risk-based, not a second product
+
+| Tier | When | Smallest sufficient evidence |
+| --- | --- | --- |
+| V0 — inspect | Docs, comments, simple non-runtime edits | Read changed diff, check links/format and scope. No build, fixtures, live Pi or simulator. |
+| V1 — portable focused | Pure data/schema/parser/formatting, web logic, bounded UI-independent change | Static reasoning + smallest relevant existing case/typecheck/compile or synthetic fixture on the headless host. A change to an invariant needs one targeted regression; reuse existing coverage rather than duplicate it. Browser functional check only if it adds evidence. |
+| V2 — contract / correctness | API, authorization, write/send/retry, persistence, concurrency, cache eviction, new bridge | Relevant positive and negative cases on affected boundary, including the real disposable Pi harness when mock/fixture evidence cannot validate Pi permissions or semantics. Run the relevant subset first; run broader existing coverage once on the integrated candidate when shared contracts change. |
+| V3 — Apple-specific | SwiftUI/UIKit/WebKit layout or interaction, entitlements, OS APIs, iOS lifecycle, signing, native dependency or project integration | Implement and review headlessly; group into a named Apple checkpoint, compile the combined candidate incrementally without booting a simulator where feasible, then check only the affected behavior on a representative real device or simulator when necessary. Run the relevant native tests if changed or if behavior cannot otherwise be verified. |
+
+A diff touching Swift does not automatically require a full native suite; a portable Swift check does not certify an iOS build. V3 may also require V1/V2. Do not remove valuable existing tests simply to show a lower count. Add a test only when it protects a changed invariant, a regression or a boundary that inspection alone cannot establish. Prefer compact deterministic fixtures with clear assertions to UI automation, broad snapshots, duplicated cases or screen recordings. Long-running and flaky scenarios are opt-in/reproduced when warranted, not background jobs.
+
+**Evidence and merge:** the PR records tier, reason, relevant checks and tested SHA, impact, unrun checks and residual risks. Reuse results only for the same revision or an unchanged relevant input with provenance. The integration owner runs a focused integrated check for interacting changes, not the entire suite after every cherry-pick. Low-risk native changes may be prepared/reviewed with a visible native-pending status; do not ship a native candidate before its required Apple gate, or merge an unvalidated high-risk auth/data/action change into the release path. If a required capability/test machine is unavailable, report blocked/native-pending and defer or isolate the change; do not substitute a green label. A full integrated regression/build is reserved for releases, shared-boundary changes, or a concrete regression requiring it.
+
+**Apple checkpoint:** one owner, one compatible Xcode toolchain, one integrated SHA, one incremental generic iOS build where possible (no simulator boot), then a narrow device checklist. Reuse compatible build artifacts for that checkpoint; do not clean or download runtimes routinely. If a simulator is indispensable, use one installed supported runtime/device, stop it afterward, retain only useful diagnostics. Do not start a Mac job, access a remote machine, sign, deploy, install runtimes or change provisioning without owner approval. Record native build and device evidence separately. Physical-device review is preferred for gesture, keyboard, actual memory pressure, WebKit and notification issues that simulation cannot resolve. The existing `app/Tests/run.sh` uses xcrun swiftc on macOS without a simulator; a Linux equivalent is a proposed portability task, not a current command.
+
+### 3.3 Resource policy for agents and build hosts
+
+- Start on the existing Pi Coding host(s); use `git worktree` with one object database where the filesystem permits it, otherwise a minimal normal checkout. Keep branches and writes isolated. Reuse the existing compatible parent installation of Pi packages (documented in README) or a pinned dependency cache; use separate writable outputs, no shared writable node_modules mutations and no repeated installs per agent. Avoid copying the full toolchain, media, simulator runtimes or DerivedData for each task.
+- Light jobs: reading, targeted edits, diff review, small fixture checks. Heavy jobs: dependency installation, real Pi harness, large compile/bundle/benchmark. Apple jobs: Xcode, signing and simulator/device. One heavy job per small host by default, one Apple checkpoint at a time. Choose light concurrency from measured peak process-tree memory, not the number of available agents. Reserve at least 20% RAM (or 2 GiB when feasible), and 15% SSD (or 10 GiB when feasible); owner may adjust for the actual host. Pause new heavy work under swap/memory pressure or insufficient disk. Never degrade the user's active Pi session to gain agent throughput.
+- F0 measures actual host and toolchain; use available free-memory/pressure, disk and process metrics (`free`, `df`, `du`, `/usr/bin/time -v` where supported; macOS equivalents) before and after expensive work. Measure total job/process-tree cost when possible, not just one parent process. Record dependency footprint, scratch space and warm/cold timings. Cap build/test workers and use timeouts; do not hide failures with retries.
+- Keep a single reusable small synthetic fixture corpus; fetch only required files; do not commit build products, DerivedData, simulator data, dependency trees, production transcripts, videos or screenshots by default. Use short-lived, bounded logs and on-demand failure artifacts. Retain result/command/SHA, not every raw log. Clean only known-owned completed worktrees/temp output after integration and review; never indiscriminately delete the user's cache, files, credentials, branches or device data. No automatic destructive cleanup.
+
+## 4. Architecture and dependency order
+
+| Boundary | Owns | Avoid |
+| --- | --- | --- |
+| Pi Roam | Workspaces, sessions, agent execution, documents, permissions, authoritative state | A second copy of Pi's state |
+| Pim plugin / web | Small authenticated projections/actions, compatible web/PWA, bounded progress queries | Provider runtime duplication, unbounded fan-out, background orchestration worker |
+| Portable Swift logic | Foundation-compatible DTOs, reductions, cursor/merge, cache policies, parser fixtures where practical | SwiftUI, WebKit, UIKit, device APIs in pure logic |
+| iOS adapter | SwiftUI rendering, platform lifecycle, signing, Keychain, notifications and file presentation | Full parallel renderer or networking inside each view |
+| GenuiKit | Independently pinned reusable parser/schema/layout/renderers, safe callbacks | Pi credentials, Pi session/network state, copied parser in Pim |
+
+Work flows in waves; dependencies, not dates, determine readiness. A goal may be split into smaller PRs and separate Pi documents if necessary. **P0** protects the development foundation, user data or core swarm workflows; **P1** expands practical value; **P2** is an explicit go/no-go spike. All checklist items are proposed, not claims of completed work. Within each milestone, independence is conditional on the listed prerequisites and file ownership. Native confirmation can be a separate goal so that headless implementation does not wait on the Mac queue.
+
+| Wave | Outcome | Critical prerequisites |
+| --- | --- | --- |
+| F0 — Bootstrap | Develop Pim through Pim, low-cost worktree and verification policy, known portability limits | Existing Goals + repository |
+| F1 — Lean core | Bounded goal/session sync, storage and portable client logic | F0 contracts/resource baseline |
+| F2 — Swarm control | Reliable mobile Goal-to-agent-to-PR loop | F0 coordination, F1 identity/freshness/delivery |
+| F3 — Rich content | Render useful answers without bloating device memory or requiring continuous Mac access | F1 budgets, portable fixtures; F2 action safety |
+| F4 — Continuity | Lightweight web/native release and installation | Integrated candidate gates |
+
+## 5. F0 — Bootstrap: operate development through Pim
+
+- [ ] F0-01 (P0) — Pilot a Goal-native swarm on Pim itself.
+    - Owned surface: existing Goals/README, coordination playbook. No code required for the pilot. Create a real Pi session Goal from this roadmap; use the chief as coordinator and two independent scoped coding tasks if resources permit. Do not create an extra tracker.
+    - Acceptance (V0): a user on Pim can see the active goal, inspect the assigned worker(s), ask/steer an agent, review evidence and see an accepted checkbox update; any missing support is recorded rather than faked. Produce the small repo-local coding playbook/AGENTS.md guidance after reviewing existing instructions. Record a conflict/blocker handoff.
+- [ ] F0-02 (P0) — Reuse development environments and enforce a swarm resource budget.
+    - Owned surface: development docs/scripts, Git worktree/bootstrap configuration. Baseline a small host's toolchain disk use, peak RAM, shared dependency footprint, and one vs two light agents when capacity allows. Propose repo-local non-destructive bootstrap and worktree workflow; expose maximum concurrent expensive jobs and ownership. Existing installs first; no new container layer or always-on process unless proven necessary.
+    - Acceptance (V0/V1): independent edits/branches with no shared mutable outputs, one dependency install where compatible, predictable cleanup and bounded concurrency. Preserve a user's active worktree. Record actual measurements and resource class.
+- [ ] F0-03 (P0) — Establish the Linux/headless capability matrix.
+    - Owned surface: package.json, README and narrowly scoped portable tooling. Probe the declared Node/Pi version, existing harness package availability, TypeScript checks, web bundle and Swift compiler availability. Distinguish local Pi Roam runtime support, remote coding support, pure source/fixture validation and Apple-only APIs. Document the minimal reproducible invocation for each verified path; use a targeted runner/filter if available, not a new test framework.
+    - Acceptance (V1): a fresh approved headless environment can perform at least source/fixture work without Xcode; each missing dependency or runtime is a named blocker with a manual fallback. Current repo test entry is `npm test` with Pi packages and Node; don't invent a verified Linux Pi install.
+- [ ] F0-04 (P0) — Introduce a change-aware verification dispatcher.
+    - Depends: F0-03. Owned surface: dev scripts and optional CI workflow. Map changed paths/contracts to V0/V1/V2/V3, make a compact command/report plan, allow explicit overrides with a recorded reason. Prefer one lightweight headless PR job with cancellation of obsolete runs and bounded artifacts, if compatible packages are available; Apple checks explicitly dispatched/queued, not mandatory per PR. Do not auto-install Xcode or start a simulator.
+    - Acceptance (V1): doc-only changes run no build; plugin/pure changes select relevant checks; native boundary shows native-pending until the Apple checkpoint. Existing security/data-loss regressions still run when affected. Demonstrate the path on a doc change and a changed contract without launching unnecessary jobs.
+- [ ] F0-05 (P0) — Record compatibility and establish measured budgets.
+    - Depends: F0-02/F0-03. Owned surface: lightweight baseline/compatibility docs and explicit dependency pins. Separate plugin/native/GenuiKit versions; retain identity and old-client fallback. Record a reproducible synthetic scenario with one host, then several hosts/sessions, a large conversation, active/inactive goals, diagrams and widget content. Measure headless host cost first; actual iPhone counters at the next Apple checkpoint, not as a prerequisite for portable implementation.
+    - Acceptance (V1 + queued V3): measured baseline plus a proposed ceiling, workload size and measurement method for each budget in section 10; missing iOS measurements marked pending. No heavyweight performance harness or telemetry.
+
+**Exit:** at least one bounded Goal-driven change has been implemented/reviewed from a headless session; chief can allocate subsequent work without a Mac per agent. F0-01/02/03 are the initial independent lanes (coordinate docs ownership); F0-04/05 follow their inputs. The remaining waves can proceed without waiting for unrelated V3 evidence.
+
+## 6. F1 — Lean core: portable logic, bounded I/O, safe persistence
+
+- [ ] F1-01 (P0) — Separate portable model and policy code from Apple rendering.
+    - Depends: F0-03. Start with `app/Shared/Models.swift`, SessionRules, PimLink, WidgetSnapshot and relevant PiClient route/delivery logic already compiled by `app/Tests/run.sh`. Inventory imports, actor/platform assumptions and file-protection APIs; move only truly reusable pure logic behind small seams. Keep Apple-only adapters in the app. Do not fork the models or create an unnecessary second Swift app.
+    - Acceptance (V1): at least one meaningful pure model/reducer/route check runs with an available headless Swift toolchain or documented portable fixture check without an iOS SDK; unsupported pieces remain explicit. Share the same fixtures across languages where they validate a contract. Native wiring is queued for V3 once, not per refactor.
+- [ ] F1-02 (P0) — Eliminate redundant goal-document discovery work.
+    - Depends: F0-05. Owned surface: documents.ts, Goals API; coordinate SessionsModel changes with F1-04. Use authorized bounded summary discovery; limit simultaneous workspace/document reads, treat recent-session cap and omitted results honestly, reuse a Pi change signal/version only if supported, otherwise time-bounded on-demand refresh. Invalidate on the current document's change/check-off and membership changes; do not use stale cached privileges to allow reads or writes.
+    - Acceptance (V2): one/many-session fixture demonstrates requests and peak work do not fan out unboundedly; unchanged goals are not reread on each Home refresh where supported; stale line/text, forbidden access and older goals have clear behavior. No server-side shadow goal database.
+- [ ] F1-03 (P0) — Window transcript data and make history demand-driven.
+    - Depends: F1-01 + F0-05. Owned surface: sessions.ts, transcript.ts, portable transcript reduction, client paging contract. Extend the existing recent-window/more and item/live versions with a bounded, validated cursor. Stable ordering and IDs, tool call/result boundary handling, deduplication of live/backfill, per-agent scope; older hosts remain recent-window only. Load earlier items only on request and evict offscreen in-memory pages without losing reading position.
+    - Acceptance (V2): a small deterministic fixture covers interleaved live/backfill, cursor end and unauthorized scope; large synthetic transcript demonstrates bounded returned/retained entries and bytes. V3 only for scroll-anchor/device presentation.
+- [ ] F1-04 (P0) — Coalesce updates, writes and per-host tasks.
+    - Depends: F1-02 API shape + F1-01. Owned surface: SessionsModel, PiClient, SessionView lifecycle. Decouple Home from document refresh; refresh open goal on demand/known invalidation rather than blanket periodic documents load. Preserve live item versions; cancel inactive hosts and views, limit concurrent refreshes, back off offline, merge updates before redraw/serialization. Only update disk snapshots when changed and at controlled cadence; avoid whole-transcript writes for every streaming chunk.
+    - Acceptance (V1/V2): synthetic active/idle/offline/reconnect and sign-out show bounded requests, cancellation and no stale host actions; demonstrate lower request/write counts versus baseline. V3 for actual background/foreground behavior.
+- [ ] F1-05 (P0) — Bound caches and make unsent drafts durable.
+    - Depends: F0-05, coordinate F1-04 cache interface. Owned surface: Cache.swift, SessionsModel drafts, cache policy. Existing cache folder is per-account and OS-evictable; separate durable protected unsent draft state from dispensable snapshots. Atomic migration, per-host/global byte+count caps, age/LRU eviction of disposable content, safe corrupted/missing-file recovery, no credential copies. Never evict an unsent draft silently; show a full-storage condition and let user decide. Clear only the requested account at logout as documented.
+    - Acceptance (V2): small quota/migration/restart tests cover bounds, legacy quote restore, failed write, sign-out and host isolation. Report bytes before/after a synthetic many-session workload. V3 for data-protection and actual disk behavior if changed.
+- [ ] F1-06 (P0) — Make delivery and host identity explicit.
+    - Depends: F1-01/F1-04 interfaces. Owned surface: send/start contract, Composer, SessionActions and PiClient. Build on existing requestId deduplication; distinguish pending, acknowledged, failed and ambiguous send. Preserve text/quote/attachment draft until reliable acknowledgement; do not automatically repeat ambiguous/destructive actions. Confirm host/space/session/subagent and steer/follow-up intent; unknown, stale, offline and expired auth are distinct. Start-session idempotency must be verified separately.
+    - Acceptance (V2): focused lost-response/retry and cross-host/role negative cases with existing Pi harness where necessary. No duplicate accepted sends or wrong-host actions; preserved drafts and visible pending outcome. V3 only for changed native UI/device behavior.
+
+**Exit:** one bounded synthetic workload demonstrates less polling, fan-out and write amplification than baseline; old hosts remain usable, draft/send correctness holds, native adapter obligations are explicitly queued. F1-01/02/03/05 may be researched independently, but serialize shared model/API changes. Do not run a full harness separately for each related PR; chief schedules the integrated relevant cases.
+
+## 7. F2 — Swarm control in Pim: observe, decide, resume
+
+- [ ] F2-01 (P0) — Improve Goal discovery and handoff for active coding work.
+    - Depends: F0-01, F1-02. Owned surface: GoalsView, Goals web, goal document summary. Prioritize a user's active wave/Goal and its owning session/space, show blocked or needs-review handoff notes from the document, and reopen the Pi session directly. If dependencies/ownership are not structured in the Pi contract, display plain notes, never infer or enforce a fake lock. Prefer short summaries and lazy document loading.
+    - Acceptance (V1/V2): coordinator and worker see the same live checklist, can resume the correct session, and stale/unauthorized checkbox edits are rejected. Avoid scanning all histories for the status. V3 for native interaction only.
+- [ ] F2-02 (P1) — Build a compact cross-host attention queue.
+    - Depends: F1-02/F1-04/F1-06. Owned surface: Home/hosts/chief, bounded summary feed. Focus on questions, permission/decision requests, failures, unreviewed handoffs, active goals and agents that genuinely need the user. Key by host/session/agent/question; preserve freshness and actionable context. Render in the existing Home architecture; no global transcript prefetch, generic dashboard polling or invented status.
+    - Acceptance (V2): two-host disposable scenario identifies the correct waiting agent/goal, opens the right context, accepts a scoped answer once, and returns without losing the user's selection. Show offline/stale honestly; no new unbounded request per row.
+- [ ] F2-03 (P1) — Extend the existing board and session relationships.
+    - Depends: F2-01/F1-03 contracts. Owned surface: board.ts/board web and corresponding native navigation. Read-only state projection remains the initial design; show Goal links, parent/subagent, review/waiting and archive status only where authoritative data exists. Add filtering and a direct action path into Pi. Avoid treating archive as success or converting the board into a second task CRUD store.
+    - Acceptance (V1/V2): representative parallel work maps to its Pi sessions and goals with bounded data; archive and failure aren't confused; board updates are consistent with source facts. No extra scheduler. Optional Beads integration is deferred until a distinct need is established, never as a required workflow.
+- [ ] F2-04 (P0) — Safe swarm actions and resource visibility.
+    - Depends: F1-06/F2-02. Owned surface: chief, manage/messages, SessionActions and scoped batch UX. Reuse Pi permissions and user intent for answer/steer/stop/move/archive; preview exact affected targets, confirm destructive or costly actions, expose partial results. Show only trustworthy host/model usage or resource information actually available; missing metrics remain unknown. No autonomous cross-host authority, arbitrary shell-execution control or background spending.
+    - Acceptance (V2): targeted owner/editor/viewer, wrong-host, stale and mixed-result cases, ideally through existing authorized disposable Pi harness. No cross-host credential or role leakage. One integrated V3 check for changed native action UX.
+
+**Exit:** the maintainer can use Pim to select a Goal, inspect a small parallel Coding wave, respond to a blocker, read the agent's commit evidence and resume/accept the goal without operating a desktop UI. Native interaction evidence is separate from headless contract evidence. Test the real workflow once on a representative integrated candidate rather than scripted UI tests for every step.
+
+## 8. F3 — High-value rendering without memory inflation
+
+- [ ] F3-01 (P1) — Create a compact portable render contract.
+    - Depends: F1-01/F0-05. Owned surface: existing Markdown/Genui fixtures and GenuiKit contract. Reuse synthetic examples from current tests; add small cases for streaming/unclosed fences, task lists, plugin notices, malformed blocks and safe fallback only where relevant. Separate parse/normalization from SwiftUI rendering where practical. Avoid duplicated suites and image snapshots per component.
+    - Acceptance (V1): same input produces meaningful parse/fallback on the available portable path; no silent text loss. Produce a short list of native-only rendering differences for one V3 checkpoint.
+- [ ] F3-02 (P1) — Bound diagram and WebView lifetimes.
+    - Depends: F0-05/F1-04. Owned surface: DiagramView, WidgetCard, PiPage. Current Pele JSContext is serial and reused, NSCache is not explicitly cost-limited, widget WKWebViews are nonpersistent. Add measured cache cost/count ceilings, cancellation/coalescing of obsolete work, lazy render only near visible content, deterministic teardown/clear on pressure; cap expensive simultaneously resident rich views, use fallback/open-in-Pi for the rest. Keep sandbox, one-use frame URLs, navigation restrictions and credential isolation.
+    - Acceptance (V1/V2 + V3): synthetic queue/cache policy shows bounded entries and no stale content; on device scroll through many rich answers and verify view/process memory settles, no clipping regression and fallback stays readable. Include #23 in the same native checkpoint if still applicable.
+- [ ] F3-03 (P1) — Integrate the next verified GenuiKit release incrementally.
+    - Depends: F3-01/F0-05. Owned surface: genui-swift package, pin and Pim adapter as separate coordinated changes. Prefer portable schema/parser work in the package; do not duplicate in Pim. Main had 31 components after wave 3 while Pim's 0.1.1 pin integrates 25. Review actual release/change set, exact pin, package size and dependency graph; prioritize charts/compare/cards/diagrams and safe fallback by user value, not count of 62.
+    - Acceptance (V1 + V3): focused affected fixtures and package pin compatibility; native adapter built in a batched checkpoint. No unrelated package dependencies or unsupported remote media auto-load.
+- [ ] F3-04 (P1) — Add useful interactions with strict action boundaries.
+    - Depends: F1-06/F2-04/F3-03. Owned surface: Genui action adapter, widgets only where justified. Local form/accordion/tab first; verify upstream action protocol before enabling explicit submits. Correct current host/session/agent, bounded validated payload, disabled/stale state, no auto-submission on rendering, normal Pi permission and acknowledgement. HTML card remains display-only unless scoped sandbox/bridge can be made safe; fallback to Open in Pi Roam rather than building generic execution machinery.
+    - Acceptance (V2 + V3): one supported action renders and submits once; replay, unauthorized/foreign-frame, expiry and malformed data can't act. Minimal focused device interaction review at the checkpoint. No load of arbitrary native code.
+
+**Exit:** a useful set of transcript content renders or explicitly falls back; measured memory and disk stay within the agreed workload budget. GenuiKit and Pim remain independently pinned/evolvable. Don't make full component parity or screenshot automation a release gate.
+
+## 9. F4 — Low-friction continuity and release
+
+- [ ] F4-01 (P1) — Keep the web/PWA and remote development escape hatch useful.
+    - Depends: F0-03 and relevant F2 capabilities. Owned surface: web/phone, README install path. Ensure core goals, questions, agent navigation and supported state-changing actions work through the existing web experience/fallback. Verify headless browser where applicable without demanding Chromium per agent; do not advertise unsupported Linux runtime. Document the actual host/connectivity/versions and small fork setup/update/rollback path; preserve attribution and identity.
+    - Acceptance (V1/V2): one supported setup path on an authorized host, short user flow through Goals and answering a question, explicit offline/version mismatch states. No compulsory paid infrastructure.
+- [ ] F4-02 (P1) — Make notifications and attachments conservative.
+    - Depends: F1-04/F1-06. Owned surface: existing Web Push, native Notifier, WidgetKit and attachment flow. Reuse PWA notifications and best-effort iOS delivery; avoid poll loops for each agent, dedup and use privacy-reduced host-aware routing. Download/upload on explicit user intent, size limits, streaming where feasible, cleanup/retry/cancel; do not cache unbounded media or expose credentials.
+    - Acceptance (V2 + V3 for platform behavior): correct host/deep link, revoke/logout, denied permission and oversized file cases; measure idle background cost. No instant native push SLA or relay commitment.
+- [ ] F4-03 (P0 release gate) — Batch the first Apple checkpoint on a named candidate.
+    - Depends: accepted portable/contract work for the selected candidate; can be scheduled earlier when native fixes justify it. Integrate/reconcile #23 and merged #24 where applicable. One owner-approved Apple session, incremental compile of the selected app + exact package pin, relevant native checks only, representative iPhone smoke: goal/check-off, correct agent question/send, quote/selection/keyboard, host switch, widget geometry and relevant lifecycle. Use physical device where it adds evidence; only boot a simulator if indispensable. Record real RAM/disk observations, changed behavior and remaining omissions.
+    - Acceptance (V3): exact SHA, Xcode/iOS version, build outcome, focused device evidence, measurements and unresolved risk. No blocked critical issue or unverified native release. Don't repeat the full matrix for every non-native follow-up. A release, not each coding PR, is the natural point for broad integration evidence.
+- [ ] F4-04 (P2 decision) — Expand only where the measured workflow demands it.
+    - Depends: F4-03, owner decision. Consider native APNs/relay, Live Activities, iPad/landscape, wider platforms, deeper board integration and remaining GenuiKit families separately. Compare actual user value, added RAM/SSD/runtime/dependency cost and ongoing Mac requirement; prefer PWA/existing host page before duplicating native surfaces.
+    - Acceptance (V0 decision): recorded go/no-go with an explicit resource and maintenance cost; no infrastructure, paid plan, signing/distribution or background process added by default.
+
+## 10. Resource and quality scorecard
+
+These are **initial engineering budgets to calibrate in F0-05**, not measurements, enforced limits today, or guarantees for every host/device. Capture version/SHA, workload, toolchain, hardware, OS, cold/warm state and sampling method; compare like with like. If an initial ceiling is infeasible, tune it with evidence and document why before adding features. Never reduce correctness or delete user data to satisfy a numeric budget.
+
+| Measure | Proposed initial target / policy |
 | --- | --- |
-| Catch up | Open Pim and immediately know which host, space and session need attention, what changed, and how fresh the information is. |
-| Intervene | Answer a question, steer or stop the right agent, select its model, attach a file and resume work without a desktop. |
-| Understand | Read the same substantive answer, code, diagram, tool output, plugin contribution and subagent context available in Pi Roam. |
-| Coordinate | Move between hosts, inspect goals and work, and supervise parallel agents from a single view without losing their individual context. |
-| Trust | Know which identity and host an action uses, what it will change, whether it succeeded, and whether a response is live or cached. |
+| Mac independence | >=80% of ordinary implementation/review work packages complete their headless evidence without Mac use; V3 work is tracked separately. Count both completed headless work and native-pending items, not merely PRs opened. |
+| Simulator use | Zero boots for V0–V2 work; at most one simulator active per Apple checkpoint if one is actually needed. Record why each boot is necessary. |
+| Verification work | Zero builds/tests for doc-only PRs; one relevant verification pass per changed boundary/candidate where possible; measure cumulative test/build minutes, reruns and Mac reservations per wave. Target at least 50% fewer repeated build/test minutes after the first measured baseline, not fewer safety cases. |
+| Dev RAM | One heavy job per small host by default; reserve memory as in section 3.3, adjust concurrency from measured peak. Track peak job RSS/process tree plus aggregate host pressure. No sustained avoidable swapping. |
+| Dev SSD | One compatible dependency cache/toolchain per host as feasible; no duplicate full checkout/build products per agent; measure incremental bytes per light worktree (initial target <=100 MiB excluding shared caches/toolchains and explicitly approved artifacts). Retain bounded failure logs only. |
+| Plugin load | Bounded concurrent document reads (start at 4 simultaneous reads per host across overlapping refreshes, confirm with workload and prevent an unbounded queue), bounded page size and payload; no periodic scan of all goal documents just because agents are working. Measure request count, bytes, peak memory and latency for many sessions. |
+| Product RAM | Aim for <=150 MiB app resident/physical-footprint target in reference normal use as measured on device; track WebKit subprocesses separately and total where measurable; use a fixed idle/home/session scenario and device model. After extended scrolling/streaming, no monotonic growth in retained views/cache/pages; target <=10% comparable-workload regression without justified trade-off. |
+| Product SSD | Start with a 32 MiB per-host + 128 MiB global budget for evictable app-managed snapshot/render caches; count actual bytes, exclude protected unsent drafts/Keychain/install and explicitly requested downloads (track separately). Bounded migration and cache eviction; no unbounded persistent transcript mirror. |
+| App/PWA footprint | Track installed native package size, plugin/dependency size, PWA cache/storage and downloaded media separately. Target <=10% increase versus comparable baseline without an approved, measured user-value justification. No automatic media downloads or large offline assets. |
+| Product activity | Target at least 50% fewer idle Home/Goals requests and snapshot writes in comparable multi-host synthetic workload; no unnecessary work after switching host, dismissing rich view or signing out. Keep active streaming responsive. |
+| Correctness / responsiveness | Zero lost unsent drafts, duplicate accepted sends, wrong-host actions or high-severity auth/data-loss findings in release evidence; no missing/duplicated history in relevant fixtures. Cached Home target <=1s on a chosen supported iPhone; report network separately. Unknown capabilities/fallbacks remain visible. |
 
-### Principles and scope
+Use existing OS tools and compact local measurements before introducing a profiler/performance dependency. For expensive comparisons use one shared synthetic workload, not multi-hour agent farms or production data. No telemetry by default, no transcript/credential-bearing logs sent off-host. Record exceptions with owner, rationale, ceiling, expiry and rollback.
 
-- **Native first, web when appropriate.** SwiftUI for frequent workflows and accessible, performant transcript content; use the host's actual Pi Roam page for specialized apps and unsupported features. Keep the Pi web app/PWA useful without requiring Xcode.
-- **Pi is the source of truth.** Reuse its auth, role checks, session/space IDs, documents, events and plugin contracts. Do not invent a separate agent runtime, task database or cloud control plane.
-- **Private by default.** Agents, files and conversations stay with their host. Keychain credentials never enter widget HTML, generated UI, logs or another host; remote media and external notification services must be deliberate, documented choices.
-- **Stable across upgrades.** Version or negotiate capabilities, decode unknown content safely, keep the existing `khosla.ios` identity and preserve sign-ins/drafts when updating. Never imply an old server supports a new action.
-- **Each fork change should earn its maintenance cost.** Prefer small, tested changes that can be contributed upstream when applicable; keep fork-specific product choices separate from upstream fixes.
+## 11. First execution wave and maintenance
 
-**Not planned for this roadmap:** a proprietary inference backend, automatic agent execution on the phone, replacing Pi's permissions or agent orchestration, arbitrary downloaded native code, a public internet relay, or desktop-web feature parity at any cost. App Store distribution is a decision, not a promise.
+Start immediately with F0-01 (chief/Goal pilot), F0-02 (dev resource/worktree measurement), F0-03 (portable capability investigation). Choose two active light lanes plus the chief on a small host only if memory permits; reduce to one worker if necessary. F0-04 follows the capability report; F0-05 establishes budget/compatibility evidence. Next delegate F1-01 (portable boundary) and F1-02 (documents fan-out) in independent file scopes; prepare F1-05 cache policy after budgets. Then integrate F1-03/F1-04/F1-06 in the declared order. Defer additional features until the development loop works.
 
-## 2. Current foundation
+For every wave, chief should publish a short Goal update: accepted IDs + PRs, active owners, blockers, native-pending IDs, next dependencies, Pi/host resource cost, and any risky change awaiting owner review. A native-pending task is not a failed headless task; it is simply not yet native-verified. Keep release gates separate from worker progress. On release, record exact native/plugin/package versions and evidence, compare upstream on a dedicated integration branch, preserve upstream MIT attribution, and document rollback.
 
-The following describes the baseline, not a claim that all runtime paths are verified.
-
-| Area | Landed / available at baseline | Remaining gap |
-| --- | --- | --- |
-| Hosts and app navigation | Multi-host sign-ins, per-host Home/Goals/All, versioned Home sections, Apps catalog and pushed Roam pages ([#1](https://github.com/UltraInstinct0x/pim/pull/1), [#8](https://github.com/UltraInstinct0x/pim/pull/8)). | Host health, capability discovery, recovery and global triage need stronger guarantees and tests. |
-| Composer and chat | Compact tab accessory, provider marks, sender lines, inline subagent threads, Copy/Quote, persisted quote chips and selection tools ([#3](https://github.com/UltraInstinct0x/pim/pull/3), [#4](https://github.com/UltraInstinct0x/pim/pull/4), [#9](https://github.com/UltraInstinct0x/pim/pull/9), [#19](https://github.com/UltraInstinct0x/pim/pull/19), [#24](https://github.com/UltraInstinct0x/pim/pull/24)). | On-device quote gesture validation, reliable delivery and older transcript history. |
-| Rendering | Markdown parity work, safe fallbacks, Pele diagrams, plugin notices and HTML widget cards ([#7](https://github.com/UltraInstinct0x/pim/pull/7), [#11](https://github.com/UltraInstinct0x/pim/pull/11), [#16](https://github.com/UltraInstinct0x/pim/pull/16), [#17](https://github.com/UltraInstinct0x/pim/pull/17), [#21](https://github.com/UltraInstinct0x/pim/pull/21), [#22](https://github.com/UltraInstinct0x/pim/pull/22)). | Real-device and streaming parity; widget bridge is display-only; remaining plugin entry types. |
-| Generative UI | Independent [GenuiKit](https://github.com/UltraInstinct0x/genui-swift), exact `0.1.1` pin in [app/project.yml](app/project.yml), 25 of 62 native components in that integrated release ([#15](https://github.com/UltraInstinct0x/pim/pull/15)). | Package main already has 31 native components after wave 3; Pim needs a tested package upgrade. Interactive actions are not integrated. |
-| Operational views | Goals, chief, live work/step detail, read-only session/space board ([#6](https://github.com/UltraInstinct0x/pim/pull/6), [board design](docs/board.md)). | Prioritization across hosts, clearer ownership/relationships, optional project task source. |
-| Notifications and widgets | Native background refresh/local notifications, privacy-reduced WidgetKit snapshots; upstream web 0.9.0 and Web Push merged ([#5](https://github.com/UltraInstinct0x/pim/pull/5), [#10](https://github.com/UltraInstinct0x/pim/pull/10), [#13](https://github.com/UltraInstinct0x/pim/pull/13)). | Background delivery is best effort in native app; web push and native push are different paths. |
-| Reliability and security | Role-check fixes, sign-in cleanup, bounded parsing, unit and test-harness coverage ([#14](https://github.com/UltraInstinct0x/pim/pull/14), [#20](https://github.com/UltraInstinct0x/pim/pull/20)). | No regular build/test workflow verified in Actions history at baseline; merged-tree verification and regression automation need to become mandatory. |
-
-**Immediate integration item:** [#23](https://github.com/UltraInstinct0x/pim/pull/23) is open at the baseline. It fixes viewport scaling, collapsed body/child margins and clipped widget corners after #18, and needs integrated verification before closure. #24 is already merged; its PR reports 30 passing native tests and zero warnings, but explicitly leaves the real-device long-press/selection check open.
-
-## 3. Delivery sequence
-
-| Milestone | Outcome | Gate | Priority |
-| --- | --- | --- | --- |
-| M0 — Release readiness | A known-good, reproducible fork that can absorb parallel changes safely | All required integrated checks green; device smoke and compatibility baseline recorded | P0 |
-| M1 — Reliable conversations | No lost drafts, duplicate sends, missing history or confusing reconnect state in supported scenarios | Main/subagent history, retry, recovery and host isolation scenarios pass | P0/P1 |
-| M2 — Rich transcript and interactive UI | Native answers substantially match Pi Roam; supported controls work with explicit intent | Shared rendering corpus, safe interaction round-trip and fallback tests pass | P1 |
-| M3 — Agent operations | Cross-host attention and project work can be triaged and acted on safely | Host-aware queue, board and scoped actions verified | P1 |
-| M4 — Mobile continuity and adoption | Useful notifications, handoff and installation/update experience beyond a single phone | Delivery/privacy matrix and clean setup/upgrade validated | P1/P2 |
-
-**P0** blocks a stable release. **P1** is a near-term candidate for the next appropriate milestone once prerequisites are satisfied. **P2** is an opportunity or spike, not a delivery commitment. The roadmap is not a sprint estimate. M0 produces a verified baseline candidate, not a claim that all subsequent P0 work has shipped. Do M0 first; independent items in later milestones can be prepared in parallel only when their contracts are defined. Do not merge a dependent change before its prerequisite.
-
-## 4. M0 — Release readiness
-
-Goal: establish a stable baseline before expanding the rendering and orchestration surface.
-
-| ID | Priority | Work / acceptance criteria |
-| --- | --- | --- |
-| R0-01 | P0 | **Reconcile main and open fixes.** Review #23 against current main, resolve conflicts, verify the widget cases from the PR (with/without viewport metadata, own viewport scale, margin collapse, clipped corners, growth/shrink and tall content). Validate actual iPhone rendering in light/dark mode. Smoke-test #24 long press, selection Copy/Quote, editable/removable quote, failed send and legacy draft restore. No high-severity finding remains unhandled. |
-| R0-02 | P0 | **Reproducible development and CI.** Specify supported Node/Pi Roam/Xcode versions, dependency bootstrap and test credentials using only disposable test data. Add required fast checks and full integration jobs: TypeScript typecheck, `pi-roam plugin check .`, `npm test`, web bundle, XcodeGen + simulator build, `RoamTests` and `app/Tests/run.sh`. Add a browser smoke and a simulator UI smoke against the disposable `test/demo.ts` environment. If the Pi packages or required Xcode are unavailable on hosted runners, use a dedicated trusted runner or document the blocked check and require equivalent reproducible evidence; never expose privileged runner credentials to untrusted PRs. |
-| R0-03 | P0 | **Version and capability contract.** Review manifest compatibility: `package.json` declares Pi Roam ^1.11, fork Apps target 1.12, plugin/package report 0.9.0, native project reports 0.8.0. Define tested minimum and current combinations, separate plugin/native/package version streams, and a small authenticated version/capability response (or compatible extension of `ui`) with explicit behavior for hosts without it. Pin GenuiKit and keep Package.resolved tracked. No false enablement of unsupported actions. |
-| R0-04 | P0 | **Security regression suite.** Extend existing tests with owner/editor/viewer/invitee/anonymous/removed person and cross-host cases for read, send, upload, frame, stop, question answer and management. Check stale credentials, expired/single-use tokens, malformed input, path and origin validation, data bounds and no secret-bearing logs. Preserve #13 and #14 protections. |
-| R0-05 | P1 | **Release and documentation hygiene.** Write fork-specific setup/update/rollback instructions (currently README installation points at upstream), verified capabilities, native vs web limits, and release notes. Preserve upstream attribution, plugin ID, signing/team guidance and licenses. Review existing manifest warnings rather than hiding them. A clean install and an upgrade retain sign-in and supported drafts; rollback steps work against test data. |
-
-**Exit evidence:** one tagged or otherwise identified candidate revision, dependency pins, all available required check results, an actual-device smoke checklist, known limitation list, and explicit exceptions for genuinely unavailable infrastructure. A release must not silently treat an unrun test as passing.
-
-## 5. M1 — Reliable conversations and connection lifecycle
-
-Goal: make interruption, reconnect and history retrieval predictable. Current `sessions.ts` returns a bounded recent window and uses item/live version long polling; `SessionView`, `PiClient`, `SessionsModel` and `Cache` already supply a base to extend.
-
-| ID | Priority | Work / acceptance criteria |
-| --- | --- | --- |
-| R1-01 | P0 | **Cursor-based transcript history.** Add a bounded, authorized older-entry endpoint or backwards-compatible cursor to the existing transcript API, separate from live versions. Use stable entry ordering, opaque or validated cursor, explicit end-of-history, deduplication and grouping of tool call/result records across page boundaries. Main and subagent histories each work; new replies arriving during backfill do not duplicate or reorder visible items. Preserve scroll anchor when prepending; keep Jump to latest. Old servers retain today's recent-only behavior. |
-| R1-02 | P0 | **Delivery state and retry.** Build on current `requestId` handling for starts/sends: pending → acknowledged, failed/retry, or ambiguous/unconfirmed. Verify server creation and submission deduplication separately (including an app restart or connection loss after acceptance). Retain message, quote and attachment draft until confirmed; never auto-resend a destructive or ambiguous action. Show destination host/session/subagent and steer-vs-follow-up intent. |
-| R1-03 | P0 | **Host lifecycle and freshness.** Distinguish connecting, live, stale/offline, auth expired, permission denied and incompatible plugin. Cancel in-flight long polls when switching/signed out/backgrounded; use bounded backoff with jitter; renew from full state when necessary. Host-scoped caches, drafts, routes and notification identifiers never collide even with identical session IDs. Do not mark stale data as read or actionable; test sign-out during requests and a host disappearing while another works. |
-| R1-04 | P1 | **Transcript usability and performance.** Keep reading position during streaming and history loads; make subagent threads independently scroll/load, and provide accessible collapse/open and clear failed-thread recovery. Measure cold cached launch, first visible answer, scrolling, repeated WebViews and 30-minute streaming against a synthetic large conversation; regressions caught by a repeatable benchmark. |
-| R1-05 | P1 | **Search and attachments.** Add per-session search over loaded content first; extend to authorized server-side history only with bounded queries and a clear indication of search scope. Improve file preview, explicit download, upload progress/cancel/retry and share targets; verify host-bound URL resolution, file sizes and errors. Never trigger remote media simply by reading an answer. |
-
-**Exit evidence:** end-to-end fixtures for history and concurrent updates; simulated dropped-response/reconnect tests; two-host collision and lifecycle tests; readable offline states; a real-device conversation smoke on the supported iOS versions. Gate M2/M3 action paths on R1-02/R1-03, not on every convenience feature in M1.
-
-## 6. M2 — Render parity and safe interaction
-
-Goal: answers retain their meaning and interact through the same authorized Pi pathways, without unrestricted WebViews or duplicating renderer internals across repos.
-
-| ID | Priority | Work / acceptance criteria |
-| --- | --- | --- |
-| R2-01 | P1 | **Parity corpus.** Build a versioned, synthetic fixture set from Pi Roam/Elanor Markdown, plugin notices, Genui and widget examples. Test nested Markdown, tasks/line numbers, HTML inline tags, malformed/unclosed fences, mixed code/quotes/tables, streaming prefixes and final settlement. Add light/dark, Dynamic Type, VoiceOver and narrow phone screenshots/semantic assertions; verify text never silently disappears and unsupported content offers code or Open in Pi Roam. |
-| R2-02 | P1 | **Integrate GenuiKit wave 3.** Verify package main's 31 components (blocks, chart, plot, entity/X/LinkedIn cards in addition to wave 2) against upstream fixtures. Publish/identify a tested package release in [genui-swift](https://github.com/UltraInstinct0x/genui-swift), pin that exact revision/version in Pim using a single integration PR, preserve its theme and streaming semantics, and re-run package + Pim tests. Do not copy the parser back into Pim. |
-| R2-03 | P1 | **Complete high-value static renderers.** Prioritize media placeholders/link policy, carousel, compare, diagrams and chart/plot correctness over component-count vanity. Reuse the Pele diagram path through a host integration where applicable; provide safe local fallbacks without JavaScript evaluation of arbitrary model output. Treat maps, echart, scene3d and remote previews as spikes until privacy, dependency and accessibility costs are understood. Each supported component needs decoding, malformed-input and rendering evidence. |
-| R2-04 | P1 | **Interactive Genui.** Implement local, non-mutating components first (tabs/accordion/popover, choices, inputs, slider, checkbox, etc.), then explicit submit/action handling through `GenuiActionHandler`. Verify the upstream `[genui-action]` protocol before implementing. Bind actions to the current host/session/agent, block unsupported or disabled actions, validate and cap arguments, never auto-submit on render/recomposition, track send acknowledgement and deduplication, and require normal Pi permissions. Prove a supported form/choice is rendered, edited, submitted once and reflected in the correct transcript; an unauthorized/stale action cannot execute. |
-| R2-05 | P1 | **HTML widget interaction: phase 2.** Define an audited contract for `pi.state`, `pi.presence`, `pi.send` with the host's actual widget API. Retain one-use frame URLs, sandbox/CSP, nonpersistent storage and no injected Pi credentials. Scope any message bridge to the expected frame, version, host and operation, validate bounded payloads, require server-side read/send checks and a visible user action for submission. Integration tests cover foreign origin, replay, expiry, wrong version, malformed payload, restore/refresh and sign-out. If safe equivalence is not feasible, keep inline display-only and use Open in Pi Roam for interaction. |
-| R2-06 | P1 | **Plugin entries and diagrams.** Extend notice coverage based on actual upstream renderers: start with Grok hosted results and links omitted from coordinator/bot notices; explicitly classify each new entry as native, safe fallback or intentionally invisible. Avoid showing internal agent instructions as user messages. Improve diagram first-paint placeholder, fit/zoom and handling of unsupported diagrams without weakening the no-network/no-script display boundary. |
-
-**Exit evidence:** a published compatibility matrix with supported and fallback components (distinguish package support from Pim integration), fixture results, accessibility/device review, and security tests for every action/bridge. **No interactive release** until R0-04, R1-02 and R1-03 are satisfied. Component coverage is a consequence of user value, not the sole success metric.
-
-## 7. M3 — Multi-agent operations
-
-Goal: turn existing Hosts, Home, chief, Goals and the board into a useful mission-control workflow, while leaving orchestration in Pi.
-
-| ID | Priority | Work / acceptance criteria |
-| --- | --- | --- |
-| R3-01 | P1 | **Cross-host Attention Inbox.** A native overview of authorized questions, failed runs, unread answers and work in progress, grouped/filterable by host/space; use host+session+question identity. Prioritize decisions and failures before status-only noise. Show offline/last-seen clearly and make a single tap reach the right question/thread; dismiss/mark-read only after corresponding host acknowledgement. Home layout remains server-defined within known native types. |
-| R3-02 | P1 | **Session relationships and triage.** Distinguish person, agent, conversation, plugin and subagent senders. Expand agent state, current steps, parent/child navigation, failure reason and recovery. Any data not available in the supported contract remains unknown. Add quick filters and search for sessions, pinned work, goals, machine and state; avoid loading every full transcript just to populate a list. |
-| R3-03 | P1 | **Board v2.** Start with the read-only board documented in [docs/board.md](docs/board.md): add a Home entry, filters, deep links and an explicit archive-backed Done view (archived is not automatically successful work). Validate mobile layout/keyboard/VoiceOver and consistency with Pi session marks. No writes from a derived status column; stop/move/archive only via existing authorized operations. |
-| R3-04 | P2 | **Optional Beads project view.** Decide whether to expose project-local `bd` data as a separate board source after the session board is validated. If approved, probe supported structured export, read through a scoped authorized server adapter, bound output, handle missing tool/database and show its own source/freshness. Do not infer task status from sessions or execute arbitrary shell commands from UI. A read-only slice must pass isolation tests before considering write/manage. |
-| R3-05 | P1 | **Scoped batch operations and approvals.** Improve existing message-all, stop, move, archive and chief controls: preview affected host/space/session counts and explicit destinations, confirm destructive/budget-impacting operations, surface partial outcomes per item and retry only failures. Agent questions/checkpoints should stay associated with their real host and session. Chief remains an ordinary Pi session with its existing scoped access; prompt instructions are not authorization. Do not add autonomous cross-host orchestration privileges. |
-| R3-06 | P2 | **Activity and budget visibility.** Explore event timelines, tool progress, per-host/model usage and budget indicators only where Pi exposes trustworthy data with permissions. Distinguish measured from unavailable/estimated values; avoid pretending to enforce a spending cap unless the underlying system enforces it. Validate usefulness before building dashboards. |
-
-**Exit evidence:** on two authorized hosts, a user can identify a waiting question, enter the correct subagent context, act once, see the outcome, and return to the original view without losing work. Board status matches source-of-truth facts. Mixed-result batch and forbidden-action cases are demonstrated.
-
-## 8. M4 — Mobile continuity and adoption
-
-Goal: users can install, safely connect and continue work away from the desktop, with honest platform limitations.
-
-| ID | Priority | Work / acceptance criteria |
-| --- | --- | --- |
-| R4-01 | P1 | **Notification reliability and privacy.** Audit the existing PWA Web Push route (`alerts.ts`, `phone.ts`, `web/alerts.ts`) separately from native `Notifier.swift`. Test permissions, deduplication, proper question/failure/answer routing, host-specific logout/revocation, disabled alerts, privacy-safe lock-screen previews and rejected endpoint validation. No claim of instant native background push. |
-| R4-02 | P2 | **Native push decision.** Investigate APNs provisioning, device-token lifecycle and credentials, per-host/privacy implications, cost and whether a relay is actually necessary. Compare local background refresh + PWA Web Push with an opt-in native push design. Only implement after owner approval of infrastructure and data flow; no raw conversation or auth token leaves the host in notification payloads. Test revoked/expired tokens, multiple hosts and notification tap. |
-| R4-03 | P2 | **Live Activities / widgets.** Preserve the reduced privacy snapshot from #13 and token-free widget target. Explore a current-run or waiting-question Live Activity, host-aware deep links and useful widget configuration; expose stale/fresh states honestly. No frequent background polling promise, no raw answers/commands on lock screen, and verify behavior under free vs paid signing constraints. |
-| R4-04 | P1 | **Install, share and upgrade.** Provide a clean fork install path, network/HTTPS and host diagnostics, explicit recovery for signing/expired links/version mismatch, and a Share Sheet for selected text/URLs/files into an explicitly chosen host/session (no automatic send or background execution). Validate upgrade and sign-out without leaking shared data. Document native and PWA paths independently. |
-| R4-05 | P2 | **Platform breadth.** Assess iPad layout, landscape, larger type, keyboard and multi-window separately; current native target is iPhone/portrait. Prioritize PWA parity on Android before committing to a separate native Android app. Decide TestFlight/App Store feasibility only after audit of signing/distribution, permissions and upstream brand/licensing constraints. |
-
-**Exit evidence:** independent clean-install and upgrade walkthrough, reliable notification deep links in the tested delivery modes, sign-out cleanup and no host identity ambiguity. Unavailable delivery/entitlement capabilities are explained without fake success. R4-01 can start earlier with M0; R4-02/03/05 require explicit go/no-go decisions.
-
-## 9. Engineering model
-
-| Boundary | Owns | Should not own |
-| --- | --- | --- |
-| Pi Roam / host | Session and workspace state, permissions, model execution, files, plugin semantics | A Pim-specific duplicate database of those objects |
-| Pim plugin (TypeScript) | Authenticated mobile endpoints, capability negotiation, bounded projections of Pi data, board and PWA integration | Untrusted native code, bypassing Pi permissions, privileged actions via a renderer |
-| Pim native (SwiftUI) | Host/session navigation, local presentation, drafts, lifecycle, input and delivery state | Authoritative agent state or credentials shared with generated content |
-| GenuiKit | Reusable schema/decoder, layout, renderers and safe interaction callbacks | Pi-specific networking, session identity or authentication |
-| Widget/diagram adapters | Scoped isolated rendering and bridge where explicitly supported | General-purpose JavaScript or cross-host command execution |
-
-### Verification and merge policy
-
-Every PR should document: problem/outcome; affected surfaces; dependency and capability changes; test **commands + results + tested SHA**; risks/fallbacks; screenshots for visual changes; any unrun check and why. Link the relevant roadmap ID and existing task/PR. For risky changes, have a reviewer independently verify before merge.
-
-| Layer | Minimum verification for affected changes |
-| --- | --- |
-| Plugin contracts | `npm test` with Node/Pi Roam versions from the verified matrix, `pi-roam plugin check .`, TypeScript no-emit check, end-to-end read/write/refusal cases. Existing fixture files: `test/ios.test.ts`, `test/transcript.test.ts`, `test/widgets.test.ts`, `test/board.test.ts`, `test/diagram.test.ts`. |
-| Native | `cd app && xcodegen generate`, `xcodebuild -project Roam.xcodeproj -scheme Roam -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO`, `xcodebuild test -project Roam.xcodeproj -scheme RoamTests -destination '<available supported simulator destination>'`; from repository root run `./app/Tests/run.sh`. |
-| UI and real device | `RoamUITests` using disposable `test/demo.ts` environment; web smoke for Pim/board/catalog; iPhone smoke for send/quote/subagent/host switch/question, widget and notification paths changed. Actual device/signing/deployment requires maintainer approval; don't use a live host or personal data for automated tests. |
-| GenuiKit | In the package repo: `swift test`, component/streaming fixture and renderer smoke coverage; in Pim: targeted package integration and complete native build/test with the pinned version. |
-
-The expected target is enforced PR checks on the **combined** tree, not passing branch tests independently. Until automation exists, use the equivalent checks against the candidate merge revision; when blocked, do not merge P0/action-sensitive changes without a documented maintainer exception and remediation plan. Never share the same simulator or signing state across uncontrolled concurrent jobs.
-
-### Upstream and release discipline
-
-- Track `gvkhosla/pim` and the supported Pi Roam API separately. Compare upstream before each milestone candidate and when an upstream release changes contracts. Integrate upstream web/native changes on a dedicated merge branch; retain tested fork features and rerun the compatibility suite. Do not blindly merge parked/experimental lines.
-- Keep changes independently reviewable: one capability/fix per PR when possible; split schema, native client and migration changes so old clients remain usable. Use separate branches for generic upstream contributions; credit upstream packages and preserve MIT notices.
-- Native, plugin and GenuiKit releases can be independent; commit the compatibility matrix, exact dependency pins and release notes together. Tag a tested baseline. Make a rollback path explicit before changing persisted state, push registration or auth. Never require users to delete the app to update.
-- Update roadmap state when the evidence changes, not just when code is generated. Public docs distinguish fork work from upstream work and native features from web features.
-
-## 10. Quality targets and evidence
-
-The following are proposed measurable targets, not existing benchmarks. Record fixture size, hardware/OS, warm/cold state and baseline measurements in M0; adjust budgets openly with evidence.
-
-| Metric | Proposed target |
-| --- | --- |
-| Release health | Zero failing required checks and zero unresolved critical/high security or data-loss findings in a stable candidate. |
-| Action correctness | Zero duplicate accepted sends or wrong-host actions across lost-response/retry/host-switch regression cases; every pending action has a visible outcome. |
-| History correctness | No missing or duplicate items in concurrent pagination/live-update fixtures, including tool/group boundaries and subagent conversations. |
-| Responsive reading | Cached Home visible within 1s on a reference supported iPhone (measure separately from network fetch); no more than 10% p95 regression in the registered large-transcript benchmark without explanation. |
-| Render compatibility | All committed high-value fixtures render the expected meaning or an explicit safe fallback; track supported components and known divergences by family. |
-| Privacy and scope | All negative permission, expired/revoked token, external-media and host isolation cases pass; no credentials in widget/notification/log fixtures. |
-| Delivery visibility | Notification latency measured independently for web and native background modes; correct deep link and cleanup in every supported scenario. No hard SLA for OS-controlled background refresh. |
-
-Keep measurements local/test-only unless users explicitly opt in to diagnostics. Never collect conversation content or credentials for telemetry.
-
-## 11. First execution batch
-
-These are the next proposed work packages, chosen to unblock the rest of the roadmap.
-
-1. **R0-01** — close the #23 widget follow-up and finish #24 on-device validation on current main.
-2. **R0-02** — reproducible CI/bootstrap and integrated merge checks; define what is possible in hosted CI versus trusted macOS infrastructure.
-3. **R0-03 + R0-05** — publish the actual compatibility matrix and fix fork install/update documentation.
-4. **R0-04** — run the authorization/privacy regressions and establish the release candidate evidence.
-5. **R1-01** — design and implement version-compatible history pagination with stability tests.
-6. **R1-02/R1-03** — harden send acknowledgements and host lifecycle; this unlocks interactive UI and cross-host control.
-7. **R2-01/R2-02** — build the shared parity corpus and integrate the next verified GenuiKit release.
-
-Before implementation, turn each roadmap ID into a small PR-sized task (existing task tracker/Beads or GitHub issues where enabled), record dependencies, and assign it. Avoid a second competing backlog. Keep a short list of decisions (native push infrastructure, Beads source, remote media policy, distribution) with owner and rationale before implementing any P2 work. Revisit milestone ordering when Pi Roam API changes or a P0 report arrives.
-
----
-
-**Maintaining this file:** mark an item done only with a linked merged revision and acceptance-test evidence; add the status/date beside its ID or move it into release notes. Keep the next execution batch small, and update the baseline SHA and package versions when reviewing the roadmap.
+**Maintain this document as the master roadmap.** Live execution state belongs to the approved Pi Goal documents; only the integration owner mirrors completed goal IDs and evidence back to Git. Use stable checklist IDs and update checkmarks only after their stated acceptance criteria (including V3 when required) are satisfied on the integrated revision. If native evidence remains necessary, leave the relevant goal open and record the headless completion separately. Repo Markdown does not automatically become a Pi document; create/seed active goals through Pi's existing Markdown document flow. Keep the roadmap lean and amend it after measured results, not because an agent generated code.
