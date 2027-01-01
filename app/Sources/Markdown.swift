@@ -111,7 +111,8 @@ nonisolated private struct MarkdownParser {
             if bytes[i] == 60, Self.matchesBytes(bytes, at: i, detailsTagBytes) {
                 opens += 1
             } else if bytes[i] == 60, Self.matchesBytes(bytes, at: i, detailsCloseBytes) {
-                closes += 1
+                let after = bytes.index(i, offsetBy: detailsCloseBytes.count)
+                if after < bytes.endIndex, bytes[after] == 62 { closes += 1 }
             }
             i = bytes.index(after: i)
         }
@@ -421,6 +422,46 @@ nonisolated private struct MarkdownParser {
         return text.contains(">")
     }
 
+    /// Walks a line's `<details` and `</details>` tags in order from an open count: whether the count reaches zero
+    /// on this line, the text before the closing tag that does it, the text after it (stray closers left out), and
+    /// the count left when the line does not close.
+    private static func closeOnLine(_ text: String, open: Int) -> (closed: Bool, before: String, after: String, remaining: Int) {
+        var depth = open
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            let openRange = text.range(of: "<details", options: [.caseInsensitive], range: cursor..<text.endIndex)
+            let closeRange = text.range(of: "</details>", options: [.caseInsensitive], range: cursor..<text.endIndex)
+            guard let closeRange, openRange == nil || closeRange.lowerBound < openRange!.lowerBound else {
+                if let openRange {
+                    depth += 1
+                    cursor = openRange.upperBound
+                    continue
+                }
+                break
+            }
+            depth -= 1
+            if depth <= 0 {
+                let before = String(text[..<closeRange.lowerBound])
+                let after = Self.removingStrayDetailsCloses(String(text[closeRange.upperBound...]))
+                return (true, before, after, 0)
+            }
+            cursor = closeRange.upperBound
+        }
+        return (false, text, "", max(depth, 0))
+    }
+
+    /// Drops `</details>` tags that close nothing once the disclosure is closed, so they are not shown as text.
+    private static func removingStrayDetailsCloses(_ text: String) -> String {
+        guard text.range(of: "</details>", options: [.caseInsensitive]) != nil else { return text }
+        var out = ""
+        var rest = text[...]
+        while let range = rest.range(of: "</details>", options: [.caseInsensitive]) {
+            out += String(rest[..<range.lowerBound])
+            rest = rest[range.upperBound...]
+        }
+        return out + String(rest)
+    }
+
     /// A GitHub details element: its summary, its inner blocks (with the lines' own numbers and whether Pi's step
     /// route may change a line, which a quote's lines are not), and whether it starts open. Text after its closing
     /// tag on the same line, or after an inline `</details>`, is handed back as the line that follows it.
@@ -439,28 +480,29 @@ nonisolated private struct MarkdownParser {
         func add(_ text: String, _ line: SourceLine) {
             raw.append(SourceLine(text: text, number: line.number, steppable: line.steppable))
         }
-        if let close = rest.range(of: "</details>", options: [.caseInsensitive]) {
-            let before = String(rest[..<close.lowerBound])
-            if !trimmed(before).isEmpty { add(before, opening) }
-            let after = trimmed(String(rest[close.upperBound...]))
+        let openingScan = Self.closeOnLine(rest, open: 1)
+        if openingScan.closed {
+            if !trimmed(openingScan.before).isEmpty { add(openingScan.before, opening) }
+            let after = trimmed(openingScan.after)
             if !after.isEmpty { trailing = SourceLine(text: after, number: opening.number, steppable: opening.steppable) }
             done = true
-        } else if !trimmed(rest).isEmpty {
-            add(rest, opening)
+        } else {
+            open = openingScan.remaining
+            if !trimmed(rest).isEmpty { add(rest, opening) }
         }
         while !done, j < lines.count {
             let line = lines[j]
             let (opens, closes) = Self.detailMarkers(line.text)
             if open + opens - closes <= 0 {
-                if let range = line.text.range(of: "</details>", options: [.caseInsensitive]) {
-                    let before = String(line.text[..<range.lowerBound])
-                    if !trimmed(before).isEmpty { add(before, line) }
-                    let after = trimmed(String(line.text[range.upperBound...]))
+                let scanned = Self.closeOnLine(line.text, open: open)
+                if scanned.closed {
+                    if !trimmed(scanned.before).isEmpty { add(scanned.before, line) }
+                    let after = trimmed(scanned.after)
                     if !after.isEmpty { trailing = SourceLine(text: after, number: line.number, steppable: line.steppable) }
+                    j += 1
+                    done = true
+                    break
                 }
-                j += 1
-                done = true
-                break
             }
             open += opens - closes
             raw.append(line)
@@ -974,7 +1016,8 @@ nonisolated enum MarkdownInline {
         var out = ""
         var i = 0
         var stack: [InlineTag] = []
-        var links: [String] = []
+        var links: [(href: String, start: Int)] = []
+        let anchorCloses = anchorClosePositions(chars)
         while i < chars.count {
             let ch = chars[i]
             if ch == "\u{60}" {
@@ -1014,9 +1057,15 @@ nonisolated enum MarkdownInline {
                 }
             }
             if ch == "<" {
-                if let html = parseHTML(chars, at: i, stack: &stack, links: &links) {
+                if let html = parseHTML(chars, at: i, stack: &stack, links: &links, out: &out, anchorCloses: anchorCloses) {
                     out += html.replacement
                     i = html.end
+                    continue
+                }
+                if let end = autolinkEnd(chars, at: i) {
+                    // An autolink (`<https://…>`, `<a@b.c>`) stays exactly as written, a single ~ included.
+                    out.append(contentsOf: chars[i..<end])
+                    i = end
                     continue
                 }
             }
@@ -1152,7 +1201,7 @@ nonisolated enum MarkdownInline {
         return nil
     }
 
-    private static func parseHTML(_ chars: [Character], at start: Int, stack: inout [InlineTag], links: inout [String]) -> (replacement: String, end: Int)? {
+    private static func parseHTML(_ chars: [Character], at start: Int, stack: inout [InlineTag], links: inout [(href: String, start: Int)], out: inout String, anchorCloses: [Int]) -> (replacement: String, end: Int)? {
         if start + 3 < chars.count, chars[start + 1] == "!", chars[start + 2] == "-", chars[start + 3] == "-" {
             var i = start + 4
             while i + 2 < chars.count {
@@ -1198,14 +1247,15 @@ nonisolated enum MarkdownInline {
         }
         if tag.name == "a" {
             // A link becomes a Markdown link: Pi Roam's page draws `<a href>` the same, and the same link policy
-            // (web and mail only) then applies to it.
+            // (web and mail only) then applies to it. A link left open is swallowed, never shown as a bracket.
             if tag.closing {
-                guard let href = links.popLast(), !href.isEmpty else { return ("", tag.end) }
-                return ("](\(linkDestination(href)))", tag.end)
+                guard let link = links.popLast(), !link.href.isEmpty else { return ("", tag.end) }
+                escapeBracketText(&out, from: link.start)
+                return ("](\(linkDestination(link.href)))", tag.end)
             }
-            guard !tag.selfClosing, hasClosingAnchor(chars, from: tag.end) else { return ("", tag.end) }
+            guard !tag.selfClosing, let lastClose = anchorCloses.last, lastClose >= tag.end else { return ("", tag.end) }
             let href = (attribute(tag.attributes, "href") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            links.append(href)
+            links.append((href, out.count + (href.isEmpty ? 0 : 1)))
             return (href.isEmpty ? "" : "[", tag.end)
         }
         let mapped: InlineTag?
@@ -1240,18 +1290,61 @@ nonisolated enum MarkdownInline {
         return (String(inline.open), tag.end)
     }
 
-    /// Whether a closing </a> stands later in the text: a link left open is swallowed, not shown as a bracket.
-    private static func hasClosingAnchor(_ chars: [Character], from start: Int) -> Bool {
-        var i = start
-        while i + 2 < chars.count {
-            if chars[i] == "<", chars[i + 1] == "/", chars[i + 2] == "a" || chars[i + 2] == "A" {
+    /// Positions of closing </a> tags in the text, outside code spans and backslash escapes: an opening <a> then
+    /// knows in O(1) whether a close stands later (no rescan of the tail for each one), and a `</a>` written inside
+    /// a code span does not count as one.
+    private static func anchorClosePositions(_ chars: [Character]) -> [Int] {
+        var out: [Int] = []
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\u{60}" {
+                var run = 0
+                while i + run < chars.count, chars[i + run] == "\u{60}" { run += 1 }
+                if let end = backtickClose(chars, from: i + run, length: run) { i = end } else { i += run }
+                continue
+            }
+            if ch == "\\", i + 1 < chars.count { i += 2; continue }
+            if ch == "<", i + 2 < chars.count, chars[i + 1] == "/", chars[i + 2] == "a" || chars[i + 2] == "A" {
                 var j = i + 3
                 while j < chars.count, chars[j] == " " || chars[j] == "\t" { j += 1 }
-                if j < chars.count, chars[j] == ">" { return true }
+                if j < chars.count, chars[j] == ">" {
+                    out.append(i)
+                    i = j + 1
+                    continue
+                }
             }
             i += 1
         }
-        return false
+        return out
+    }
+
+    /// Escapes `]` in the words a `<a href>` holds, so a bracket in them stays the link's text.
+    private static func escapeBracketText(_ out: inout String, from start: Int) {
+        guard start >= 0, start <= out.count else { return }
+        let index = out.index(out.startIndex, offsetBy: start)
+        let text = String(out[index...])
+        guard text.contains("]") else { return }
+        out = String(out[..<index]) + text.replacingOccurrences(of: "]", with: "\\]")
+    }
+
+    /// The end of an autolink (`<https://…>`, `<a@b.c>`) starting at `<`, or nil: its text stays exactly as written.
+    private static func autolinkEnd(_ chars: [Character], at start: Int) -> Int? {
+        guard start + 2 < chars.count, chars[start] == "<" else { return nil }
+        var i = start + 1
+        while i < chars.count, i - start <= 2_048 {
+            let ch = chars[i]
+            if ch == ">" {
+                guard i > start + 1 else { return nil }
+                let inner = chars[(start + 1)..<i]
+                if inner.contains(where: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "<" }) { return nil }
+                guard inner.contains(":") || inner.contains("@") else { return nil }
+                return i + 1
+            }
+            if ch == " " || ch == "\t" || ch == "\n" || ch == "<" { return nil }
+            i += 1
+        }
+        return nil
     }
 
     /// GitHub's allowed HTML tags that Pim draws as their content (the elements of elanor's `githubTags` that are

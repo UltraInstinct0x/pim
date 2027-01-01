@@ -220,6 +220,16 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         check("<details>\n<summary>one\ntwo</summary>\n- [x] done\n</details>",
               [.details(summary: "one\ntwo", blocks: [list([item([p("done")], task: TaskItem(checked: true, label: "done", line: 3, index: 0))])], open: false)],
               "detailsSummarySpan")
+        // More closers than open tags on one line: the extra ones are swallowed, and only text after the close is kept.
+        check("<details>\nbody\n</details></details>",
+              [.details(summary: nil, blocks: [p("body")], open: false)],
+              "detailsDoubleClose")
+        check("<details>\nbody\n</details> tail </details>",
+              [.details(summary: nil, blocks: [p("body")], open: false), p("tail")],
+              "detailsStrayCloseAfterTail")
+        check("<details>\n<details>x</details>y</details> after",
+              [.details(summary: nil, blocks: [.details(summary: nil, blocks: [p("x")], open: false), p("y")], open: false), p("after")],
+              "detailsNestedInline")
     }
 
     func testTablesInsideListItemsAreLists() {
@@ -240,6 +250,13 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         check("- a\n  - b\n   - c",
               [list([item([p("a"), list([item([p("b")]), item([p("c")])])])])],
               "listNestedIndent")
+        // A nested list after a blank line stays nested, whether or not a sibling follows it.
+        check("- a\n\n  - b",
+              [list([item([p("a"), list([item([p("b")])])])], loose: true)],
+              "blankThenNested")
+        check("- a\n  - b\n\n  - c",
+              [list([item([p("a"), list([item([p("b")]), item([p("c")])], loose: true)])])],
+              "nestedLooseBetween")
     }
 
     func testDeeplyNestedDetailsAreBounded() {
@@ -249,6 +266,30 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertFalse(Block.parse(nested).isEmpty)
         let closed = String(repeating: "<details>\n", count: 200) + String(repeating: "</details>\n", count: 200)
         XCTAssertFalse(Block.parse(closed).isEmpty)
+    }
+
+    /// The block a single-child container holds: a quote's blocks or a one-item list's item blocks.
+    private static func singleChild(_ block: Block) -> [Block]? {
+        switch block {
+        case .quote(let inner): return inner
+        case .list(let list):
+            guard list.items.count == 1, let first = list.items.first else { return nil }
+            return first.blocks
+        default: return nil
+        }
+    }
+
+    func testNestingLimitCountsQuotesListsAndDetailsTogether() {
+        // 20 quotes and 20 list levels in one line: one nesting budget, spent at 32.
+        let mixed = String(repeating: "> ", count: 20) + String(repeating: "- ", count: 20) + "a"
+        var blocks = Block.parse(mixed)
+        var nesting = 0
+        while let first = blocks.first, let inner = Self.singleChild(first) {
+            nesting += 1
+            blocks = inner
+        }
+        XCTAssertEqual(nesting, MarkdownLimits.nesting)
+        XCTAssertEqual(blocks, [p(String(repeating: "- ", count: 8) + "a")])
     }
 
     func testHostileNestingIsBounded() {
@@ -322,6 +363,21 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         let open = inlineMarkdown("a <a href=\"https://example.com\">open only")
         XCTAssertEqual(String(open.characters), "a open only")
         XCTAssertTrue(open.runs.allSatisfy { $0.link == nil })
+
+        // A </a> written inside a code span is no close of the anchor.
+        let codeClose = inlineMarkdown("<a href=\"https://example.com\">x and `</a>` tail")
+        XCTAssertEqual(String(codeClose.characters), "x and </a> tail")
+        XCTAssertTrue(codeClose.runs.allSatisfy { $0.link == nil })
+
+        // A bracket in a link's words stays its words.
+        let bracket = inlineMarkdown("<a href=\"https://example.com\">a]b</a>")
+        XCTAssertEqual(String(bracket.characters), "a]b")
+        XCTAssertTrue(bracket.runs.compactMap(\.link).contains(URL(string: "https://example.com")!))
+
+        // An autolink stays as written: a single ~ inside it is not escaped.
+        let auto = inlineMarkdown("see <https://example.com/~u> now")
+        XCTAssertEqual(String(auto.characters), "see https://example.com/~u now")
+        XCTAssertTrue(auto.runs.compactMap(\.link).contains(URL(string: "https://example.com/~u")!))
 
         // Strikethrough is ~~ only: a single ~ stays its character, as Elanor reads it.
         let tilde = inlineMarkdown("~~gone~~ and ~one~")
