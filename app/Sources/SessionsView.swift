@@ -128,13 +128,14 @@ struct WriteToAll: View {
     let onSent: () -> Void
     @Environment(SessionsModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var draft = ComposerDraft()
 
     var body: some View {
         NavigationStack {
             List(sessions) { SessionLine(session: $0).disabled(true) }
                 .listStyle(.plain)
                 .safeAreaInset(edge: .bottom) {
-                    Composer(prompt: "Message \(sessions.count) sessions") { text, files, requestId, after in
+                    Composer(prompt: "Message \(sessions.count) sessions", draft: draft) { text, files, requestId, after in
                         for session in sessions {
                             let landed = try await files.upload(to: session.id, model.client)
                             // The id is per session, so trying again writes to none twice.
@@ -216,11 +217,12 @@ struct NewSessionSheet: View {
     let place: Place?
     let onStarted: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var state = NewSessionComposerState()
 
     var body: some View {
         NavigationStack {
             Spacer()
-                .safeAreaInset(edge: .bottom) { NewSessionComposer(place: place, onStarted: onStarted) }
+                .safeAreaInset(edge: .bottom) { NewSessionComposer(state, place: place, onStarted: onStarted) }
                 .navigationTitle("New session")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } } }

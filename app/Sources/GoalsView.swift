@@ -16,9 +16,6 @@ struct GoalsView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            NewSessionComposer(prompt: "A goal for Pi to plan", asks: Self.plan) { open(.session(id: $0, name: "New goal")) }
-        }
         .pimTabs()
         .onCanvas()
         .navigationSubtitle(model.label)
