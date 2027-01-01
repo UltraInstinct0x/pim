@@ -1,7 +1,0 @@
-{
-  "items": [
-    { "type": "text", "size": "h2", "content": "Release checklist" },
-    { "type": "text", "content": "Everything below is **done** except the `changelog`." },
-    { "type": "text", "size": "muted", "content": "Checked this morning" }
-  ]
-}

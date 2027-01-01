@@ -32,3 +32,10 @@ SOFTWARE.
 The licence covers the drawings only. The names and logos are trademarks of their owners (OpenAI, Anthropic, Google,
 xAI, DeepSeek, OpenRouter, Mistral, Ollama, Groq, OpenCode and the rest); they identify the models and providers Pim
 talks to and imply no endorsement.
+
+## Generative UI components ([GenuiKit](https://github.com/UltraInstinct0x/genui-swift))
+
+A `dsh-ui` block is drawn natively by GenuiKit, a Swift port of genui, Generative UI for Pi Roam
+(Copyright (c) 2026 Superdao, MIT). genui's original renderer is a modified copy of dsh-genui 0.17.0 by changfenhuang
+and the omdsh-dev contributors (Copyright (c) 2026 dsh-external, MIT). GenuiKit's component schema, field aliases,
+limits and rendering follow theirs; see the package's `NOTICE` for the full credit.

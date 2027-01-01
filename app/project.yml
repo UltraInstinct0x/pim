@@ -2,6 +2,10 @@ name: Roam
 options:
   deploymentTarget: { iOS: "26.0" }
 configFiles: { Debug: Config.xcconfig, Release: Config.xcconfig }
+packages:
+  GenuiKit:
+    url: https://github.com/UltraInstinct0x/genui-swift
+    from: "0.1.0"
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -18,6 +22,7 @@ targets:
     dependencies:
       - target: PimWidgets
         embed: true
+      - package: GenuiKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID)
@@ -90,7 +95,9 @@ targets:
     sources:
       - path: Tests
         excludes: [WidgetTests.swift]
-    dependencies: [{ target: Roam }]
+    dependencies:
+      - target: Roam
+      - package: GenuiKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID).tests

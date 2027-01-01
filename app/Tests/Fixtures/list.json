@@ -1,5 +1,0 @@
-{
-  "items": [
-    { "type": "list", "items": [{ "title": "Backups", "desc": "Every night at 02:00" }, "Logs kept for 30 days"] }
-  ]
-}

@@ -1,8 +1,9 @@
+import GenuiKit
 import SwiftUI
 
 /// An answer's Markdown: headings, lists, quotes, code blocks, and inline styles by the system's own parser.
 /// A wide table scrolls sideways; a ```mermaid block is drawn as a diagram when it can be (`DiagramView`), and a
-/// ```dsh-ui block is drawn as Pi Roam's Generative UI (`GenuiView`).
+/// ```dsh-ui block is drawn as Pi Roam's Generative UI (`GenuiView`, from GenuiKit).
 struct MarkdownText: View {
     private let blocks: [Block]
     private let onStep: ((OpenStep, Bool) -> Void)?
@@ -51,7 +52,7 @@ struct MarkdownText: View {
                 case .quote(let text): Text(inline(text)).italic().foregroundStyle(.secondary).padding(.leading, 14)
                 case .code(let code): CodeBlock(code: code)
                 case .diagram(let code): DiagramView(code: code)
-                case .genui(let raw): GenuiFenceView(raw: raw)
+                case .genui(let raw): GenuiView(raw: raw, theme: .pim)
                 }
             }
         }
@@ -80,7 +81,7 @@ nonisolated enum Block: Equatable {
     case code(String)
     /// A ```mermaid block with its closing fence: a diagram when it can be drawn, its code when it can't.
     case diagram(String)
-    /// A `dsh-ui` fence's body: Pi Roam's Generative UI, which the app draws itself (`Genui.swift`, `GenuiView.swift`).
+    /// A `dsh-ui` fence's body: Pi Roam's Generative UI, drawn natively by GenuiKit (`GenuiView`).
     case genui(String)
 
     static func parse(_ source: String) -> [Block] {
