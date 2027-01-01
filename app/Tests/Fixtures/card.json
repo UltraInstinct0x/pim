@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "type": "card",
+      "tone": "warning",
+      "eyebrow": "Before you deploy",
+      "title": "Three risks",
+      "items": [
+        { "type": "list", "items": ["The migration locks the table", "No rollback for the queue", "Friday"] }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// An answer's Markdown: headings, lists, quotes, code blocks, and inline styles by the system's own parser.
-/// A wide table scrolls sideways; a ```mermaid block is drawn as a diagram when it can be (`DiagramView`).
+/// A wide table scrolls sideways; a ```mermaid block is drawn as a diagram when it can be (`DiagramView`), and a
+/// ```dsh-ui block is drawn as Pi Roam's Generative UI (`GenuiView`).
 struct MarkdownText: View {
     private let blocks: [Block]
     private let onStep: ((OpenStep, Bool) -> Void)?
@@ -50,6 +51,7 @@ struct MarkdownText: View {
                 case .quote(let text): Text(inline(text)).italic().foregroundStyle(.secondary).padding(.leading, 14)
                 case .code(let code): CodeBlock(code: code)
                 case .diagram(let code): DiagramView(code: code)
+                case .genui(let raw): GenuiFenceView(raw: raw)
                 }
             }
         }
@@ -78,12 +80,13 @@ nonisolated enum Block: Equatable {
     case code(String)
     /// A ```mermaid block with its closing fence: a diagram when it can be drawn, its code when it can't.
     case diagram(String)
+    /// A `dsh-ui` fence's body: Pi Roam's Generative UI, which the app draws itself (`Genui.swift`, `GenuiView.swift`).
+    case genui(String)
 
     static func parse(_ source: String) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
-        var code: [String]?
-        var language = ""
+        var code: (language: String, lines: [String])?
         var table: [String] = []
         func endText() {
             if !paragraph.isEmpty { blocks.append(.text(paragraph.joined(separator: "\n"))) }
@@ -95,18 +98,17 @@ nonisolated enum Block: Equatable {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 if let open = code {
-                    let body = open.joined(separator: "\n")
-                    // As Pi Roam's Markdown draws them: only a ```mermaid block, closed, is a diagram.
-                    blocks.append(language == "mermaid" ? .diagram(body) : .code(body))
+                    // As Pi Roam's Markdown draws them: only a closed ```mermaid block is a diagram; a `dsh-ui` fence is
+                    // Generative UI (even while the answer writes it); anything else stays code.
+                    blocks.append(fenced(open.language, open.lines.joined(separator: "\n")))
                     code = nil
-                    language = ""
                 } else {
                     endText()
-                    code = []
-                    language = fenceWord(trimmed)
+                    code = (String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces), [])
                 }
-            } else if code != nil {
-                code?.append(line)
+            } else if var open = code {
+                open.lines.append(line)
+                code = open
             } else if trimmed.isEmpty {
                 endText()
             } else if trimmed.hasPrefix("|") {
@@ -131,9 +133,17 @@ nonisolated enum Block: Equatable {
             }
         }
         // An answer still being written may end inside a code block.
-        if let code { blocks.append(.code(code.joined(separator: "\n"))) }
+        if let code { blocks.append(fenced(code.language, code.lines.joined(separator: "\n"), closed: false)) }
         endText()
         return blocks
+    }
+
+    /// A fenced block by its language: a `dsh-ui` fence is a Generative UI block, a closed ```mermaid block is a
+    /// diagram, anything else stays code.
+    private static func fenced(_ language: String, _ body: String, closed: Bool = true) -> Block {
+        if GenuiFence.isGenui(language: language) { return .genui(body) }
+        if closed, fenceWord(language) == "mermaid" { return .diagram(body) }
+        return .code(body)
     }
 
     /// A table's cells, without the line under its header.
@@ -144,8 +154,8 @@ nonisolated enum Block: Equatable {
     }
 
     /// The first word of a fence's info string (`mermaid` in ```mermaid): the language, as Pi Roam's Markdown reads it.
-    private static func fenceWord(_ fence: String) -> String {
-        fence.dropFirst(3).trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+    private static func fenceWord(_ info: String) -> String {
+        info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
     }
 }
 
