@@ -177,7 +177,8 @@ To undo it all: `./connect.sh off`, remove the address and the plugin in Pi, and
 The root of the repository is the plugin, [`app/`](app) the SwiftUI app. The plugin serves JSON under
 `/x/khosla.ios/`; every request is signed in and acts as that person through the objects Pi's own pages use, so Pi's
 roles decide what it may see and do. Spaces are Pi's projects. A goal is a Pi document with checkboxes. Files travel over
-Pi's own upload and download.
+Pi's own upload and download. A widget's send is drawn as the widget itself, in a web view of its own: the app loads
+the one-time address of the widgets plugin's sandboxed frame, never a widget's HTML in a page of Pi's.
 
 The chief is an ordinary session with instructions of its own (change them in its Settings) and the Editor role in the
 spaces you pick, so it can start, write to, move and archive sessions there. It is told to ask before it sends, buys,
@@ -206,6 +207,8 @@ once use more of your model budget.
 | `GET archived` | archived sessions |
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
+| `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported |
+| `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame |
 
 </details>
 

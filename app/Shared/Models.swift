@@ -200,7 +200,7 @@ nonisolated struct Location: Codable, Sendable {
 
 /// One thing on a session's screen, as the plugin's `Item`.
 nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case input, answer, steps }
+    enum Kind: String, Codable, Sendable { case input, answer, steps, widget }
     let kind: Kind
     let id: String
     var author: String?
@@ -211,9 +211,28 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     var at: Double?
     var steps: [Step]?
     var files: [SentFile]?
+    /// A widget's send (`.widget`): the widget it came from, its name then, the version its frame showed, and the value.
+    var widget: String?
+    var name: String?
+    var version: Int?
+    var json: String?
 
     /// Said by a plugin's thing, a bot. The app leaves it out of the chat.
     var isPluginThing: Bool { kind == .input && plugin == true }
+}
+
+/// A widget in a session, as the plugin lists it: its name, its newest version and the errors that version reported.
+nonisolated struct WidgetRow: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let version: Int
+    let errors: Int
+}
+
+/// A version of a widget and the one-time address of its sandboxed frame, relative to the Pi's origin.
+nonisolated struct WidgetFrame: Codable, Equatable, Sendable {
+    let version: Int
+    let url: String
 }
 
 /// A file on a machine of Pi's, attached to a message.
