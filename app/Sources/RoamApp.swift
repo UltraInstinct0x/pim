@@ -307,6 +307,8 @@ enum Route: Hashable {
     /// A space; `nil`: what is in none.
     case space(Place?)
     case agent(Agent, session: String)
+    /// A subagent's conversation opened from a sender line or report thread: one no agent row may still list.
+    case conversation(session: String, conversation: String, name: String)
     case document(DocumentRow)
     case session(id: String, name: String)
     /// The apps of this host, as a grid of tiles.
@@ -332,6 +334,8 @@ struct SessionStack<Root: View>: View {
                 case .archived: ArchivedView()
                 case .space(let place): SpaceView(place: place).navigationTransition(.zoom(sourceID: place?.id ?? "unsorted", in: zoom))
                 case .agent(let agent, let session): SessionView(id: session, name: agent.name, agent: agent.id)
+                case .conversation(let session, let conversation, let name):
+                    SessionView(id: session, name: name, agent: conversation)
                 case .document(let row): DocumentScreen(row: row)
                 case .session(let id, let name):
                     SessionView(id: id, name: name).id(id).navigationTransition(.zoom(sourceID: id, in: zoom))

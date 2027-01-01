@@ -9,6 +9,12 @@ import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/p
 import { type ShownFile, shownFiles } from "./attachments.ts";
 import { type Step, settle, stepsOf, tailOf } from "./steps.ts";
 
+/** Who sent an input, as the app tells senders apart (the harness's `InputAuthor` kinds). */
+export type AuthorKind = "person" | "agent" | "subagent" | "conversation" | "plugin";
+
+/** How the run a subagent's report ends in: answered, failed, or stopped by a person. */
+export type Outcome = "answered" | "failed" | "stopped";
+
 /** One thing on a session's screen, `id` stable across reads. */
 export type Item =
 	| {
@@ -16,6 +22,14 @@ export type Item =
 			readonly id: string;
 			readonly author: string;
 			readonly mine: boolean;
+			/** Who sent it: absent for a `pi.user` entry, which has no sender block, and for a kind this version leaves out. */
+			readonly authorKind?: AuthorKind;
+			/** A subagent's report or a sibling conversation's message: its conversation, which the app opens as an agent. */
+			readonly conversation?: string;
+			/** Another session's agent: the session it wrote from, which the app opens. */
+			readonly session?: string;
+			/** How a subagent's run ended, when it reported. */
+			readonly outcome?: Outcome;
 			/** Said by a plugin's thing (a bot), not a person or an agent: the app keeps it out of the chat. */
 			readonly plugin?: true;
 			readonly text: string;
@@ -86,6 +100,15 @@ export function liveOf(view: ConversationView): { working: boolean; writing: str
 /** The longest widget id, name or person name a drawn send may carry: past it the record is not one the app draws. */
 const NAME_MAX = 256;
 
+/** The author kinds the app knows; anything else stored is left out of `authorKind`. */
+const AUTHOR_KINDS: ReadonlySet<string> = new Set<AuthorKind>(["person", "agent", "subagent", "conversation", "plugin"]);
+
+/** The outcomes a subagent's report may carry; anything else stored is left out. */
+const OUTCOMES: ReadonlySet<string> = new Set<Outcome>(["answered", "failed", "stopped"]);
+
+/** `ConversationKey`'s shape, repeated here: the app asks for a conversation by it, so only one of this shape is sent. */
+const CONVERSATION_KEY = /^[1-9][0-9]{0,19}$/;
+
 /** `value` as a JSON object (`undefined` for anything else: null, an array, a primitive). */
 function recordOf(value: unknown): Record<string, unknown> | undefined {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -138,16 +161,34 @@ function inputOf(entry: EntryRecord, parts: readonly Part[]): Item | undefined {
 	const { text, files } = shownFiles(whole, inputMentions(entry));
 	if (text === "" && files.length === 0) return undefined;
 	const name = textOfField(author?.name, NAME_MAX) ?? "";
-	const plugin = author?.kind === "plugin";
+	// Each part of the author is the stored record's until checked: a kind this version doesn't know leaves the
+	// words with no kind, and a conversation key that isn't one is left out rather than sent to the app.
+	const kind = typeof author?.kind === "string" && AUTHOR_KINDS.has(author.kind) ? (author.kind as AuthorKind) : undefined;
+	const plugin = kind === "plugin";
+	const conversation = kind === "subagent" || kind === "conversation" ? keyOf(author?.conversation) : undefined;
+	const session = kind === "agent" ? textOfField(author?.session, NAME_MAX) : undefined;
+	const outcome =
+		kind === "subagent" && typeof author?.outcome === "string" && OUTCOMES.has(author.outcome)
+			? (author.outcome as Outcome)
+			: undefined;
 	return {
 		kind: "input",
 		id: `${entry.id}`,
 		author: name,
 		mine: author === undefined || author.kind === "person",
+		...(kind === undefined ? {} : { authorKind: kind }),
+		...(conversation === undefined ? {} : { conversation }),
+		...(session === undefined ? {} : { session }),
+		...(outcome === undefined ? {} : { outcome }),
 		...(plugin ? { plugin: true as const } : {}),
 		text,
 		files,
 	};
+}
+
+/** A conversation key as the harness writes one (`ConversationKey`: the decimal text of a conversation's id), else `undefined`. */
+function keyOf(value: unknown): string | undefined {
+	return typeof value === "string" && CONVERSATION_KEY.test(value) ? value : undefined;
 }
 
 function partsOf(content: unknown): readonly Part[] {

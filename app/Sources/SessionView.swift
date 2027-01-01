@@ -192,6 +192,8 @@ struct ItemView: View {
     /// Its steps are under way, and what they last printed.
     var live = false
     var tail = ""
+    /// Inside a subagent's thread shown in the chat: a report there is its sender line and words, not another thread.
+    var nested = false
 
     var body: some View {
         switch item.kind {
@@ -202,12 +204,17 @@ struct ItemView: View {
         }
     }
 
-    private var input: some View {
+    @ViewBuilder private var input: some View {
+        if item.mine == false {
+            theirs
+        } else {
+            mine
+        }
+    }
+
+    /// The person's own: a bubble on the right.
+    private var mine: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            // Only what someone or something else sent is named.
-            if item.mine == false, let author = item.author, !author.isEmpty {
-                Text(author).font(.pi(.footnote)).foregroundStyle(.secondary)
-            }
             ForEach(item.files ?? [], id: \.path) { SentFileView(file: $0, session: session) }
             if let text = item.text, !text.isEmpty {
                 Text(text)
@@ -219,5 +226,22 @@ struct ItemView: View {
         }
         .padding(.leading, 44)
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// Someone else's: on the left, under who sent it. A subagent's report is its thread; the rest their words.
+    @ViewBuilder private var theirs: some View {
+        if item.authorKind == .subagent, let conversation = item.conversation, !conversation.isEmpty, !nested {
+            SubagentThread(item: item, session: session)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                SenderLine(item: item, session: session)
+                ForEach(item.files ?? [], id: \.path) { SentFileView(file: $0, session: session) }
+                if let text = item.text, !text.isEmpty {
+                    Text(text).textSelection(.enabled)
+                }
+            }
+            .padding(.trailing, 44)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

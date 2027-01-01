@@ -161,6 +161,51 @@ struct WidgetTests {
         expect(PiClient.fileURL(origin: origin, id: "../x", machine: "mac", path: "a") == nil, "fileURL refuses dot-dot id")
         expect(PiClient.fileURL(origin: origin, id: uuid, machine: "mac", path: "./a") == nil, "fileURL refuses dot")
 
+        // MARK: Transcript items: sender kinds, conversations and outcomes decode, unknown ones are left out
+
+        do {
+            let json = """
+            {
+              "id": "s1", "name": "Plan", "versions": {"items": "1-5-5", "live": "x"}, "more": false,
+              "working": false, "writing": "", "failure": "",
+              "items": [
+                {"kind": "input", "id": "1", "author": "Goku", "mine": true, "authorKind": "person", "text": "Plan the garden", "files": []},
+                {"kind": "input", "id": "2", "author": "scout", "mine": false, "authorKind": "subagent", "conversation": "42", "outcome": "failed", "text": "Lost the trail", "files": []},
+                {"kind": "input", "id": "3", "author": "Chief", "mine": false, "authorKind": "agent", "session": "menu", "text": "From another session", "files": []},
+                {"kind": "input", "id": "4", "author": "Robo", "mine": false, "authorKind": "robot", "outcome": "exploded", "text": "What?", "files": []},
+                {"kind": "input", "id": "5", "author": "scout", "mine": false, "authorKind": "subagent", "conversation": "43", "outcome": "stopped", "text": "Stopped", "files": []}
+              ]
+            }
+            """
+            let transcript = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+            let items = transcript.items ?? []
+            expectEqual(items.map(\.id), ["1", "2", "3", "4", "5"], "sender items all decode")
+            expectEqual(items[0].authorKind, .person, "person kind")
+            expectEqual(items[0].senderIcon == nil, true, "a person has no sender icon")
+            expectEqual(items[1].authorKind, .subagent, "subagent kind")
+            expectEqual(items[1].conversation, "42", "subagent conversation")
+            expectEqual(items[1].outcome, .failed, "subagent outcome")
+            expectEqual(items[1].senderIcon, "cpu", "subagent icon")
+            expectEqual(items[1].senderName, "scout", "subagent name")
+            expectEqual(items[1].outcome?.word, "failed", "failed outcome word")
+            expectEqual(items[2].authorKind, .agent, "agent kind")
+            expectEqual(items[2].session, "menu", "agent session")
+            expect(items[3].authorKind == nil, "an unknown author kind is left out, not fatal")
+            expect(items[3].outcome == nil, "an unknown outcome is left out, not fatal")
+            expectEqual(items[3].text, "What?", "an item with unknown sender fields keeps its words")
+            expectEqual(items[3].senderName, "Robo", "and its sender")
+            expectEqual(items[4].outcome, .stopped, "stopped outcome")
+            expectEqual(items[4].outcome?.word, "stopped", "stopped outcome word")
+            expectEqual(Item(kind: .input, id: "pending", mine: true, text: "Sent").authorKind == nil, true, "memberwise init still builds an input")
+            let widget = try JSONDecoder().decode(Item.self, from: Data("{\"kind\":\"widget\",\"id\":\"6\",\"widget\":\"w\",\"name\":\"Counter\",\"version\":2,\"json\":\"{}\"}".utf8))
+            expectEqual(widget.version, 2, "widget items still decode")
+            let roundTrip = try JSONDecoder().decode(Item.self, from: try JSONEncoder().encode(items[1]))
+            expectEqual(roundTrip, items[1], "sender fields round-trip")
+        } catch {
+            failures += 1
+            print("FAIL: transcript sender fields decode threw: \(error)")
+        }
+
         // MARK: WidgetStore: App Group name and no-App-Group store
 
         expectEqual(WidgetStore.groupName("group.dev.pim"), "group.dev.pim", "group name accepted")
