@@ -3,22 +3,73 @@ import Foundation
 import WidgetKit
 #endif
 
-/// One Pi's Home as the app last read it: what its widgets draw while the app is away.
+/// One Pi's Home as the app last read it, cut down to just what a widget draws: which host, when the app read it, the
+/// two counts and at most three session lines. Nothing else of Home (question texts, choices, what a tool does, the
+/// chief, places) is ever written to the shared container.
 nonisolated struct HostSnapshot: Codable, Equatable, Sendable, Identifiable {
+    /// One line of the medium widget: a session's name, where it is, its state and when it was touched.
+    struct Row: Codable, Equatable, Sendable, Identifiable {
+        let id: String
+        let name: String
+        let place: String?
+        let state: SessionRow.State
+        let unread: Bool
+        let touchedAt: Double
+
+        var touched: Date { Date(timeIntervalSince1970: touchedAt / 1000) }
+    }
+
     /// The account's id, as `Account.id`.
     let id: String
-    /// The host's address, as `Account.label`.
+    /// The host alone, without its scheme: short enough for a widget's header.
     let label: String
     /// When the app read it, milliseconds since 1970 as the plugin sends times.
     let savedAt: Double
-    let home: Home
+    /// What waits on the person: open questions and failed runs, as `Home.needed`.
+    let needed: Int
+    /// The runs under way now, as `Home.working`.
+    let working: Int
+    /// At most three session lines, as `Home.widgetRows`: what waits on the person, then what works.
+    let rows: [Row]
+
+    init(id: String, label: String, savedAt: Double, needed: Int, working: Int, rows: [Row]) {
+        self.id = id
+        self.label = label
+        self.savedAt = savedAt
+        self.needed = needed
+        self.working = working
+        self.rows = rows
+    }
+
+    /// The card a Home makes: only the fields above survive, so nothing else of the Home reaches the shared
+    /// container.
+    init(id: String, label: String, savedAt: Double, home: Home) {
+        self.init(
+            id: id,
+            label: HostSnapshot.shortLabel(label),
+            savedAt: savedAt,
+            needed: home.needed,
+            working: home.working,
+            rows: home.widgetRows.map {
+                Row(id: $0.id, name: $0.name, place: $0.place?.name, state: $0.state, unread: $0.unread, touchedAt: $0.touchedAt)
+            }
+        )
+    }
 
     var saved: Date { Date(timeIntervalSince1970: savedAt / 1000) }
 
+    /// The whole state in a line, as `Home.summary`.
+    var summary: String { HomeSummary.text(needed: needed, working: working) }
+
     /// The host alone, without its scheme: short enough for a widget's header.
-    var shortLabel: String {
+    static func shortLabel(_ label: String) -> String {
         guard let url = URL(string: label), let host = url.host() else { return label }
         return url.port.map { "\(host):\($0)" } ?? host
+    }
+
+    /// Everything a widget draws; a change in this alone is worth a reload.
+    func drawsSame(as other: HostSnapshot) -> Bool {
+        label == other.label && needed == other.needed && working == other.working && rows == other.rows
     }
 }
 
@@ -28,13 +79,16 @@ nonisolated struct HostRef: Codable, Equatable, Sendable, Identifiable {
     let label: String
 }
 
-/// What the app leaves for its widgets, in the App Group both may read: each host's last Home, and the hosts in the
-/// order the app lists them. Without the group (a free Apple account has none) nothing is written or read.
+/// What the app leaves for its widgets, in the App Group's shared container: each host's last Home cut to the card
+/// its widget draws, and the hosts in the app's own order. Without the container (a free Apple account has none)
+/// nothing is read or written.
 ///
-/// Widgets make no requests of their own: Pi's token stays in the app's keychain, and a widget's timeline is too
-/// short to poll. The app writes when it reads a Home that draws differently, and reloads the timelines then. A change
-/// `Drawn` below does not see (what a tool is doing, a question's words) costs neither a write nor a reload; the
-/// "last read" time the header shows refreshes on a reload at most once per `reloadInterval`.
+/// Each piece is a small file written atomically: a temporary file renamed into place. The write has returned before
+/// the widget timelines are reloaded, so a widget waking to a reload always reads the new snapshot and never a stale
+/// or half-written one. Widgets make no requests of their own: Pi's token stays in the app's keychain, and a widget's
+/// timeline is too short to poll. The app writes when it reads a card that draws differently, and reloads the
+/// timelines then. A change the card does not hold (what a tool is doing, a question's words) costs neither a write
+/// nor a reload; the "last read" time the header shows refreshes on a reload at most once per `reloadInterval`.
 nonisolated struct WidgetStore: @unchecked Sendable {
     /// The App Group named in the bundle's Info.plist (`ROAM_APP_GROUP`); `nil` when this build has none.
     static let group: String? = groupName(Bundle.main.object(forInfoDictionaryKey: "PimAppGroup") as? String)
@@ -45,26 +99,29 @@ nonisolated struct WidgetStore: @unchecked Sendable {
         return value
     }
 
-    /// The store the app and its widgets use: the App Group's defaults, if this build has one.
-    static let shared = WidgetStore(
-        defaults: group.flatMap { UserDefaults(suiteName: $0) },
-        now: { Date.now },
-        reloadWidgets: { WidgetStore.reload() }
-    )
+    /// The App Group's shared container, where the app writes and its widgets read; `nil` when this build has none.
+    static let container: URL? = group.flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+
+    /// The store the app and its widgets use: the App Group's container, if this build has one.
+    static let shared: WidgetStore = {
+        purgeLegacyDefaults(group.flatMap { UserDefaults(suiteName: $0) })
+        return WidgetStore(container: container, now: { Date.now }, reloadWidgets: { WidgetStore.reload() })
+    }()
 
     /// How often an unchanged Home refreshes the header's "last read" time.
     static let reloadInterval: TimeInterval = 15 * 60
 
-    private static let hostsKey = "pim.hosts"
-    private static let reloadedKey = "pim.reloaded"
-    private static func homeKey(_ id: String) -> String { "pim.home." + id }
+    private static let hostsFile = "hosts.json"
+    private static let reloadedFile = "reloaded.json"
 
-    let defaults: UserDefaults?
+    private struct Reloaded: Codable { let at: Double }
+
+    let container: URL?
     let now: @Sendable () -> Date
     let reloadWidgets: @Sendable () -> Void
 
-    init(defaults: UserDefaults?, now: @escaping @Sendable () -> Date, reloadWidgets: @escaping @Sendable () -> Void) {
-        self.defaults = defaults
+    init(container: URL?, now: @escaping @Sendable () -> Date, reloadWidgets: @escaping @Sendable () -> Void) {
+        self.container = container
         self.now = now
         self.reloadWidgets = reloadWidgets
     }
@@ -75,35 +132,29 @@ nonisolated struct WidgetStore: @unchecked Sendable {
     /// only when the list differs from what is already there. `true` when it did.
     @discardableResult
     func save(_ accounts: [Account]) -> Bool {
-        guard let defaults else { return false }
+        guard container != nil else { return false }
         let refs = accounts.map { HostRef(id: $0.id, label: $0.label) }
-        guard let data = try? JSONEncoder().encode(refs) else { return false }
-        if let old = defaults.data(forKey: Self.hostsKey).flatMap({ try? JSONDecoder().decode([HostRef].self, from: $0) }),
-           old == refs {
-            return false
-        }
-        defaults.set(data, forKey: Self.hostsKey)
-        reload(defaults, at: now())
+        if let old = read([HostRef].self, Self.hostsFile), old == refs { return false }
+        guard write(refs, Self.hostsFile) else { return false }
+        reload(at: now())
         return true
     }
 
-    /// Leaves a host's Home for its widgets, and reloads their timelines when what they draw changed. `true` when it
-    /// wrote and reloaded.
+    /// Leaves a host's Home for its widgets, cut to the card they draw, and reloads their timelines when that card
+    /// changed. `true` when it wrote and reloaded.
     @discardableResult
     func save(_ home: Home, account: Account, at date: Date? = nil) -> Bool {
-        guard let defaults else { return false }
+        guard container != nil else { return false }
         let time = date ?? now()
-        let next = HostSnapshot(id: account.id, label: account.label, savedAt: time.timeIntervalSince1970 * 1000, home: home)
-        if let kept = snapshot(of: account.id, in: defaults) {
-            if Self.drawn(kept) == Self.drawn(next) {
-                let last = defaults.double(forKey: Self.reloadedKey)
-                let elapsed = time.timeIntervalSince1970 * 1000 - last
-                guard last == 0 || elapsed >= Self.reloadInterval * 1000 else { return false }
-            }
+        let ms = time.timeIntervalSince1970 * 1000
+        let next = HostSnapshot(id: account.id, label: account.label, savedAt: ms, home: home)
+        if let kept = snapshot(for: account.id), kept.drawsSame(as: next) {
+            let last = read(Reloaded.self, Self.reloadedFile)?.at ?? 0
+            let elapsed = ms - last
+            guard last == 0 || elapsed >= Self.reloadInterval * 1000 else { return false }
         }
-        guard let data = try? JSONEncoder().encode(next) else { return false }
-        defaults.set(data, forKey: Self.homeKey(account.id))
-        reload(defaults, at: time)
+        guard write(next, Self.hostFile(account.id)) else { return false }
+        reload(at: time)
         return true
     }
 
@@ -111,49 +162,76 @@ nonisolated struct WidgetStore: @unchecked Sendable {
     /// must not overwrite a newer Home a background look left. `true` when it wrote and reloaded.
     @discardableResult
     func seed(_ home: Home, account: Account, at date: Date? = nil) -> Bool {
-        guard let defaults, snapshot(of: account.id, in: defaults) == nil else { return false }
+        guard container != nil, snapshot(for: account.id) == nil else { return false }
         return save(home, account: account, at: date)
     }
 
     /// Forgets a host, when it is signed out or removed.
     func forget(_ account: Account) {
-        guard let defaults, defaults.object(forKey: Self.homeKey(account.id)) != nil else { return }
-        defaults.removeObject(forKey: Self.homeKey(account.id))
-        reload(defaults, at: now())
+        guard let url = url(Self.hostFile(account.id)), FileManager.default.fileExists(atPath: url.path) else { return }
+        try? FileManager.default.removeItem(at: url)
+        reload(at: now())
     }
 
     // MARK: the widgets' side
 
     /// One host's last Home, when it has one.
     func snapshot(for id: String) -> HostSnapshot? {
-        guard let defaults else { return nil }
-        return snapshot(of: id, in: defaults)
+        read(HostSnapshot.self, Self.hostFile(id))
     }
 
     /// Every host's last Home, in the app's order; a host without one is left out.
     func snapshots() -> [HostSnapshot] {
-        guard let defaults else { return [] }
-        return hosts(defaults).compactMap { snapshot(of: $0.id, in: defaults) }
+        hosts().compactMap { snapshot(for: $0.id) }
     }
 
     /// The first host's last Home: the Pi the app opens on. `nil` when the first host has none yet, even if a later
     /// host does, so the widget's header and its link name the same host.
     var primary: HostSnapshot? {
-        guard let defaults, let first = hosts(defaults).first else { return nil }
-        return snapshot(of: first.id, in: defaults)
+        guard let first = hosts().first else { return nil }
+        return snapshot(for: first.id)
     }
 
-    private func hosts(_ defaults: UserDefaults) -> [HostRef] {
-        guard let data = defaults.data(forKey: Self.hostsKey) else { return [] }
-        return (try? JSONDecoder().decode([HostRef].self, from: data)) ?? []
+    private func hosts() -> [HostRef] {
+        read([HostRef].self, Self.hostsFile) ?? []
     }
 
-    private func snapshot(of id: String, in defaults: UserDefaults) -> HostSnapshot? {
-        defaults.data(forKey: Self.homeKey(id)).flatMap { try? JSONDecoder().decode(HostSnapshot.self, from: $0) }
+    // MARK: files
+
+    /// The file a host's card lives in: its id kept clean when it is a plain word or UUID, hex-encoded otherwise, so
+    /// an id can never step outside the container.
+    static func hostFile(_ id: String) -> String {
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        let chars = Array(id)
+        if !chars.isEmpty, chars.count <= 64, chars.allSatisfy({ allowed.contains($0) }) {
+            return "home-\(id).json"
+        }
+        return "home-x" + id.utf8.map { String(format: "%02x", $0) }.joined() + ".json"
     }
 
-    private func reload(_ defaults: UserDefaults, at date: Date) {
-        defaults.set(date.timeIntervalSince1970 * 1000, forKey: Self.reloadedKey)
+    private func url(_ name: String) -> URL? {
+        container?.appendingPathComponent(name, isDirectory: false)
+    }
+
+    private func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
+        guard let url = url(name), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    @discardableResult
+    private func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
+        guard let container, let data = try? JSONEncoder().encode(value) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+            try data.write(to: container.appendingPathComponent(name, isDirectory: false), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func reload(at date: Date) {
+        write(Reloaded(at: date.timeIntervalSince1970 * 1000), Self.reloadedFile)
         reloadWidgets()
     }
 
@@ -164,33 +242,13 @@ nonisolated struct WidgetStore: @unchecked Sendable {
         #endif
     }
 
-    // MARK: what the widgets draw
-
-    /// Just the fields the widget's views read, in the order they read them, so a change under them is a no-op.
-    private struct Drawn: Equatable {
-        struct Row: Equatable {
-            let id: String
-            let name: String
-            let place: String?
-            let state: SessionRow.State
-            let unread: Bool
-            let touchedAt: Double
+    /// The first builds kept whole Homes in the App Group's defaults. That data must not stay where the widget can
+    /// read it, so it is removed the first time this store wakes; harmless when there is none.
+    static func purgeLegacyDefaults(_ defaults: UserDefaults?) {
+        guard let defaults else { return }
+        for key in defaults.dictionaryRepresentation().keys
+        where key == "pim.hosts" || key == "pim.reloaded" || key.hasPrefix("pim.home.") {
+            defaults.removeObject(forKey: key)
         }
-        let label: String
-        let needed: Int
-        let working: Int
-        let rows: [Row]
-    }
-
-    private static func drawn(_ snapshot: HostSnapshot) -> Drawn {
-        let home = snapshot.home
-        return Drawn(
-            label: snapshot.shortLabel,
-            needed: home.needed,
-            working: home.working,
-            rows: home.widgetRows.map {
-                Drawn.Row(id: $0.id, name: $0.name, place: $0.place?.name, state: $0.state, unread: $0.unread, touchedAt: $0.touchedAt)
-            }
-        )
     }
 }
