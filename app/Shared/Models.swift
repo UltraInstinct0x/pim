@@ -200,12 +200,12 @@ nonisolated struct Location: Codable, Sendable {
 
 /// One thing on a session's screen, as the plugin's `Item`.
 nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case input, answer, steps, widget }
+    enum Kind: String, Codable, Sendable { case input, answer, steps, widget, notice }
     let kind: Kind
     let id: String
     var author: String?
     var mine: Bool?
-    /// Said by a plugin's thing, a bot: kept out of the chat; the plugin has a screen of its own for it.
+    /// Said by the bots plugin: kept out of the chat; the plugin has a screen of its own for it.
     var plugin: Bool?
     var text: String?
     var at: Double?
@@ -216,8 +216,13 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     var name: String?
     var version: Int?
     var json: String?
+    /// A notice (`.notice`): what its icon stands for, a small heading, what it holds unfolded, and its tone.
+    var icon: String?
+    var title: String?
+    var detail: String?
+    var tone: String?
 
-    /// Said by a plugin's thing, a bot. The app leaves it out of the chat.
+    /// Said by the bots plugin. The app leaves it out of the chat.
     var isPluginThing: Bool { kind == .input && plugin == true }
 }
 

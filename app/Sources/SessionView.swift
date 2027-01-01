@@ -22,7 +22,7 @@ struct SessionView: View {
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
-    /// What the chat draws: a plugin's thing (a bot) stays out, the plugin has a screen of its own for it.
+    /// What the chat draws: a bots plugin input stays out, the plugin has a screen of its own for it.
     private var shown: [Item] { items.filter { !$0.isPluginThing } }
     /// The steps under way: the last item's, while one of them runs.
     private var liveSteps: String? {
@@ -194,6 +194,7 @@ struct ItemView: View {
         case .answer: MarkdownText(item.text ?? "")
         case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
         case .widget: WidgetCard(item: item, session: session)
+        case .notice: NoticeRow(item: item)
         }
     }
 
@@ -214,5 +215,68 @@ struct ItemView: View {
         }
         .padding(.leading, 44)
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// A quiet line another plugin's entry draws in the chat (a bot's notice, a comms checkpoint, a coordinator's report,
+/// a voice call, a reaction, loaded commands): an icon, a line, and what it holds under Details. Its words are plain
+/// text from the plugin, never HTML.
+struct NoticeRow: View {
+    let item: Item
+
+    private var symbol: String {
+        switch item.icon {
+        case "bot": "cpu"
+        case "comms": "bubble.left.and.text.bubble.right"
+        case "report": "doc.text"
+        case "voice": "phone"
+        case "reaction": "hand.thumbsup"
+        case "ask": "questionmark.circle"
+        default: "info.circle"
+        }
+    }
+
+    private var tint: Color {
+        switch item.tone {
+        case "warning": .orange
+        case "error": .red
+        default: .secondary
+        }
+    }
+
+    private var lineTint: Color { item.title == nil ? .secondary : .primary }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol)
+                .font(.pi(.footnote))
+                .foregroundStyle(tint)
+                .frame(width: 18, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                if let title = item.title, !title.isEmpty {
+                    Text(title).font(.pi(.footnote).weight(.semibold))
+                }
+                if let text = item.text, !text.isEmpty {
+                    Text(text)
+                        .font(.pi(.footnote))
+                        .foregroundStyle(lineTint)
+                        .textSelection(.enabled)
+                }
+                if let detail = item.detail, !detail.isEmpty {
+                    DisclosureGroup("Details") {
+                        Text(detail)
+                            .font(.pi(.footnote))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    }
+                    .font(.pi(.footnote))
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 4)
     }
 }

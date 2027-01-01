@@ -1,5 +1,5 @@
-// The session screen's items: what people and agents said, with a plugin's posts marked so the app keeps them out of
-// the chat, and a widget's send drawn as the widget and the value it sent.
+// The session screen's items: what people and agents said (a bots plugin input stays marked so the app keeps it out of
+// the chat), a routine's post, another plugin's entry as a quiet notice, and a widget's send drawn as the widget.
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
@@ -17,17 +17,235 @@ function said(id: string, author: unknown, text: string): EntryRecord {
 	} as unknown as EntryRecord;
 }
 
-it("marks a plugin's input, and only a plugin's", () => {
+/** Another plugin's entry as Durable stores it: its kind and data, and optionally a model message. */
+function entry(id: string, kind: string, data: unknown, model?: readonly unknown[]): EntryRecord {
+	return { id, conversationId: "1", kind, data, ...(model === undefined ? {} : { model }) } as unknown as EntryRecord;
+}
+
+/** A drawn input entry as the harness stores it: the plugin's kind and data beside the author. */
+function drawn(id: string, kind: string, author: unknown, drawnData: unknown, saidText = "what the app does"): EntryRecord {
+	return {
+		id,
+		conversationId: "1",
+		kind,
+		data: { harness: "drawn", author, drawn: drawnData },
+		model: [{ role: "user", content: [{ type: "text", text: "who:" }, { type: "text", text: saidText }], timestamp: 1 }],
+	} as unknown as EntryRecord;
+}
+
+function system(id: string, kind: string, data: unknown, content: string): EntryRecord {
+	return entry(id, kind, data, [{ role: "system", content, timestamp: 1 }]);
+}
+
+it("marks only the bots plugin's input, never a person's, an agent's or another plugin's", () => {
 	const items = itemsOf([
 		said("1", { kind: "person", person: "p1", name: "Goku" }, "Plan the garden"),
 		said("2", { kind: "plugin", plugin: "howaboua.bots", name: "Bots" }, "A bot posted"),
 		said("3", { kind: "agent", session: "s1", name: "Chief" }, "From another session"),
+		said("4", { kind: "plugin", plugin: "badlogic.automation", name: "Schedule: Morning" }, "Do the scheduled task"),
+		said("5", { kind: "plugin", plugin: "howaboua.comms", name: "Comms" }, "From comms"),
+		said("6", { kind: "plugin", plugin: "acme.polls", name: "Polls" }, "From another plugin"),
 	]);
 	assert.deepEqual(items, [
 		{ kind: "input", id: "1", author: "Goku", mine: true, text: "Plan the garden", files: [] },
 		{ kind: "input", id: "2", author: "Bots", mine: false, plugin: true, text: "A bot posted", files: [] },
 		{ kind: "input", id: "3", author: "Chief", mine: false, text: "From another session", files: [] },
+		// An automation's scheduled prompt and every other plugin's send are messages people see.
+		{ kind: "input", id: "4", author: "Schedule: Morning", mine: false, text: "Do the scheduled task", files: [] },
+		{ kind: "input", id: "5", author: "Comms", mine: false, text: "From comms", files: [] },
+		{ kind: "input", id: "6", author: "Polls", mine: false, text: "From another plugin", files: [] },
 	]);
+});
+
+it("draws a routine's post from its own data, not the note the agent was sent", () => {
+	const items = itemsOf([
+		entry(
+			"1",
+			"howaboua.routines.post",
+			{ name: "Morning brief", text: "Here is **today**", unread: { posts: [], earlier: 0 } },
+			[{ role: "user", content: [{ type: "text", text: "who: Routine: Morning brief" }, { type: "text", text: "POSTED..." }], timestamp: 1 }],
+		),
+		// A post without words is not drawn.
+		entry("2", "howaboua.routines.post", { name: "Empty", text: 5 }),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "input", id: "1", author: "Morning brief", mine: false, text: "Here is **today**", files: [] },
+	]);
+});
+
+it("draws a bot's notices and its nod as quiet notices, and keeps its own input hidden", () => {
+	const items = itemsOf([
+		entry("1", "howaboua.bots.from-chat", {
+			chat: "c1",
+			name: "Garden",
+			by: "Goku",
+			before: [{ entry: 1, who: "Ana", text: "hi" }],
+			lines: [{ entry: 2, who: "Sam", text: "there" }],
+		}),
+		entry("2", "howaboua.bots.from-chat", { chat: "c1", name: "Garden", lines: [] }),
+		entry("3", "howaboua.bots.rest", { reason: "quiet" }),
+		entry("4", "howaboua.bots.rest", { reason: "full" }),
+		entry("5", "howaboua.bots.wake-up", {}),
+		entry("6", "howaboua.bots.job", { title: "Dig the bed", why: "a message came" }),
+		// Going on with it is no news.
+		entry("7", "howaboua.bots.job", { title: "Dig the bed", why: "" }),
+		entry("8", "howaboua.bots.told", { line: "made", name: "Digger" }),
+		entry("9", "howaboua.bots.told", { line: "declined", name: "Digger" }),
+		entry("10", "howaboua.bots.reaction", { bot: "s1", name: "Bot", emoji: "👍" }),
+		// The bots plugin's own container input stays marked, as #3 hid it.
+		drawn("11", "howaboua.bots.welcome", { kind: "plugin", plugin: "howaboua.bots", name: "Bots" }, {}, "This chat is a bot now."),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "notice", id: "1", icon: "bot", text: "Goku tagged me in Garden", detail: "Ana: hi\nSam: there" },
+		{ kind: "notice", id: "2", icon: "bot", text: "Garden" },
+		{ kind: "notice", id: "3", icon: "bot", text: "Nobody around. It takes some time for itself and starts fresh." },
+		{ kind: "notice", id: "4", icon: "bot", text: "A lot was said. It writes itself a note and starts fresh." },
+		{ kind: "notice", id: "5", icon: "bot", text: "Everybody has left, so it looks for something to do" },
+		{ kind: "notice", id: "6", icon: "bot", text: "Working on: Dig the bed" },
+		{ kind: "notice", id: "8", icon: "bot", text: "Digger is here now" },
+		{ kind: "notice", id: "9", icon: "bot", text: "No bot called Digger" },
+		{ kind: "notice", id: "10", icon: "bot", text: "Bot 👍" },
+		{ kind: "input", id: "11", author: "Bots", mine: false, plugin: true, text: "This chat is a bot now.", files: [] },
+	]);
+});
+
+it("draws comms' context windows, checkpoints and board notices", () => {
+	const items = itemsOf([
+		// Every conversation starts in window 1: only a fresh one is news.
+		system("1", "howaboua.comms.context-window", { number: 1 }, "window one"),
+		system("2", "howaboua.comms.context-window", { number: 3 }, "Read your notes first."),
+		system("3", "howaboua.context.advisory", { windowId: "w", level: 90, observedAt: 1 }, "Save your notes."),
+		drawn("4", "howaboua.context.checkpoint-request", { kind: "plugin", plugin: "howaboua.comms", name: "Comms" }, { instructions: "Save the plan." }),
+		entry("5", "howaboua.agents.board.notice", {
+			posts: [
+				{ author: "Ana", channel: "dev", preview: "first post" },
+				{ author: "Ana", channel: "dev", preview: "second post" },
+				{ author: "Sam", channel: "ops", preview: "third post" },
+			],
+		}),
+		entry("6", "howaboua.agents.board.notice", null),
+		drawn("7", "howaboua.agents.board.wake", { kind: "agent", session: "s1", name: "Ana" }, {
+			posts: [{ author: "Sam", channel: "ops", preview: "wake post" }],
+		}),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "notice", id: "2", icon: "comms", text: "Context window 3 · Notes and history", detail: "Read your notes first." },
+		{ kind: "notice", id: "3", icon: "comms", text: "Checkpoint reminder", detail: "Save your notes." },
+		{ kind: "notice", id: "4", icon: "comms", text: "Saving notes before compacting · Save the plan." },
+		{ kind: "notice", id: "5", icon: "comms", text: "Board update · Ana in #dev · Sam in #ops", detail: "first post\nsecond post\nthird post" },
+		{ kind: "notice", id: "6", icon: "comms", text: "Board update" },
+		{ kind: "notice", id: "7", icon: "comms", text: "Board update · Sam in #ops", detail: "wake post" },
+	]);
+});
+
+it("draws a coordinator's report under its thread's name", () => {
+	const author = { kind: "plugin", plugin: "badlogic.coordinator", name: "Fix login" };
+	const items = itemsOf([
+		drawn("1", "badlogic.coordinator.report", author, {
+			thread: "s1",
+			outcome: "answered",
+			text: "# Fixed login\n\nDetails **here**.",
+			made: [{ thing: "t1", kind: "doc", name: "Plan" }],
+		}),
+		drawn("2", "badlogic.coordinator.report", author, { thread: "s1", outcome: "failed", text: "ran out" }),
+		drawn("3", "badlogic.coordinator.report", author, { thread: "s1", outcome: "missed", text: "" }),
+		drawn("4", "badlogic.coordinator.report", author, { thread: "s1", outcome: "answered", text: "" }),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "notice", id: "1", icon: "report", title: "Fix login", text: "Fixed login", detail: "# Fixed login\n\nDetails **here**." },
+		{ kind: "notice", id: "2", icon: "report", title: "Fix login", text: "It failed.", detail: "ran out", tone: "warning" },
+		{ kind: "notice", id: "3", icon: "report", title: "Fix login", text: "Something happened here unseen. The coordinator reads up on it." },
+		{ kind: "notice", id: "4", icon: "report", title: "Fix login", text: "Done, without a word." },
+	]);
+});
+
+it("draws a live voice call's notices, turns and handover", () => {
+	const items = itemsOf([
+		entry("1", "howaboua.live-voice.call", { state: "active", name: "Goku" }),
+		entry("2", "howaboua.live-voice.call", { state: "active", name: "Goku", from: "Desk call" }),
+		entry("3", "howaboua.live-voice.call", { state: "ended", name: "Goku", from: "Desk call" }),
+		entry("4", "howaboua.live-voice.turn", { role: "user", name: "Goku", text: "Turn on the lights" }),
+		entry("5", "howaboua.live-voice.turn", { role: "assistant", name: "Pi", text: "Done." }),
+		drawn("6", "howaboua.live-voice.request", { kind: "plugin", plugin: "howaboua.live-voice", name: "Voice" }, { text: "Turn on the lights" }),
+		// The tail and the call's own records stay out: the page draws nothing for them.
+		entry("7", "howaboua.live-voice.tail", null),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "notice", id: "1", icon: "voice", text: "Goku started a voice call" },
+		{ kind: "notice", id: "2", icon: "voice", text: "Goku was passed here from Desk call" },
+		{ kind: "notice", id: "3", icon: "voice", text: "Goku’s voice call ended" },
+		{ kind: "notice", id: "4", icon: "voice", text: "Goku, on the call: Turn on the lights" },
+		{ kind: "notice", id: "5", icon: "voice", text: "Voice: Done." },
+		{ kind: "notice", id: "6", icon: "voice", text: "Asked by voice", detail: "Turn on the lights" },
+	]);
+});
+
+it("draws a reaction's short line and the commands whose instructions were loaded", () => {
+	const items = itemsOf([
+		drawn("1", "howaboua.reactions.immediate", { kind: "person", person: "p1", name: "Goku" }, {
+			content: "Reaction: OK",
+			selectionIds: ["a"],
+			shown: "👍 OK",
+		}),
+		// An older entry has no `shown`: the page takes what came after the last ": ".
+		entry("2", "howaboua.reactions.immediate", { content: "Reaction: Push", selectionIds: ["b"] }),
+		entry("3", "howaboua.reactions.delivery", { selectionIds: ["a"] }),
+		entry("4", "howaboua.ask.command-instructions", { commands: ["grill", "fold"] }, [
+			{ role: "system", content: "instructions", timestamp: 1 },
+		]),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "notice", id: "1", icon: "reaction", text: "👍 OK" },
+		{ kind: "notice", id: "2", icon: "reaction", text: "Push" },
+		{ kind: "notice", id: "4", icon: "ask", text: "Loaded instructions for /grill, /fold" },
+	]);
+});
+
+it("treats a plugin's stored notice data as a trust boundary: bounded, never a throw", () => {
+	const records: EntryRecord[] = [
+		entry("1", "howaboua.bots.from-chat", null),
+		entry("2", "howaboua.bots.from-chat", { name: 7 }),
+		entry("3", "howaboua.bots.from-chat", { name: "Chat", lines: [null, { who: 1, text: "x" }, { who: "A", text: "hello" }] }),
+		entry("4", "howaboua.bots.rest", { reason: "other" }),
+		entry("5", "howaboua.bots.job", { title: 1, why: "yes" }),
+		entry("6", "howaboua.comms.context-window", { number: "3" }),
+		entry("7", "howaboua.comms.context-window", { number: 2.5 }),
+		entry("8", "howaboua.agents.board.notice", { posts: [null, { author: 1, channel: "#", preview: "x" }, { author: "a", channel: "b", preview: "p" }] }),
+		entry("9", "badlogic.coordinator.report", null),
+		entry("10", "howaboua.reactions.immediate", { content: 5 }),
+		entry("11", "howaboua.ask.command-instructions", { commands: [1, "fold", ""] }),
+		entry("12", "howaboua.routines.post", { name: "x", text: 5 }),
+		// Very long fields are cut to what a notice keeps.
+		entry("13", "howaboua.bots.from-chat", {
+			name: "n".repeat(5_000),
+			lines: [{ who: "a", text: "b".repeat(20_000) }],
+		}),
+	];
+	let items: ReturnType<typeof itemsOf> = [];
+	assert.doesNotThrow(() => {
+		items = itemsOf(records);
+	});
+	assert.deepEqual(
+		items.filter((item) => item.kind !== "notice").length,
+		0,
+	);
+	const notices = items.filter((item) => item.kind === "notice");
+	assert.equal(notices.length, 4);
+	for (const notice of notices) {
+		assert.ok(notice.text.length <= 1_000);
+		assert.ok(notice.title === undefined || notice.title.length <= 256);
+		assert.ok(notice.detail === undefined || notice.detail.length <= 8_000);
+	}
+	// The valid pieces among the broken entries still draw.
+	assert.deepEqual(
+		notices.map((notice) => notice.id),
+		["3", "8", "11", "13"],
+	);
+	assert.deepEqual(notices.find((notice) => notice.id === "3")?.detail, "A: hello");
+	assert.deepEqual(notices.find((notice) => notice.id === "8")?.text, "Board update · a in #b");
+	assert.deepEqual(notices.find((notice) => notice.id === "11")?.text, "Loaded instructions for /fold");
+	const cut = notices.find((notice) => notice.id === "13");
+	assert.ok(cut !== undefined && cut.text.endsWith("…") && cut.detail?.endsWith("…"));
 });
 
 /** A widget's send as the harness stores a drawn input: the person's sender block first, then the value the agent reads. */
