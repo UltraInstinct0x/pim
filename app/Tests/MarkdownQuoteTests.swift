@@ -5,6 +5,7 @@ import XCTest
 
 /// Quote writes into the session's own draft (the one the composer's dock and editor share), a subagent has its own
 /// draft, and a long answer's quote stays within the length the app keeps on disk.
+@MainActor
 final class MarkdownQuoteTests: XCTestCase {
     private func makeHost() -> (SessionsModel, Cache) {
         let account = Account(origin: URL(string: "http://127.0.0.1:9")!, token: "test-token")
