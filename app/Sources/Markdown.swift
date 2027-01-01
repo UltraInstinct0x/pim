@@ -1,4 +1,5 @@
 import Foundation
+import GenuiKit
 
 /// A code block's text, the language of its fence (lower case; none for indented code or a fence without one), and
 /// whether its fence is still being written.
@@ -68,6 +69,17 @@ nonisolated private struct SourceLine: Equatable {
     var lazy = false
 }
 
+/// Limits on hostile input, as elanor-markdown has them (`limits.ts`): past a limit what is left shows as text as
+/// written, so nothing recurses or hangs on a block built to make the parser slow.
+nonisolated enum MarkdownLimits {
+    /// How deep quotes, lists and details nest, together (an answer nests three or four levels).
+    static let nesting = 32
+    /// The most columns a table may have; a header and delimiter row with more are text as written.
+    static let tableColumns = 64
+    /// The most cells of a table, its header's included; rows past them are text as written.
+    static let tableCells = 20_000
+}
+
 nonisolated private struct ListMarker {
     var indent: Int
     var ordered: Bool
@@ -83,6 +95,8 @@ nonisolated private struct ListMarker {
 
 nonisolated private struct MarkdownParser {
     private var nextTask = 0
+    /// How many containers (quote, list, details) are open around this parse, top level 0.
+    private var depth = 0
 
     struct Parsed {
         var blocks: [Block]
@@ -97,7 +111,14 @@ nonisolated private struct MarkdownParser {
 
     mutating func blocks(of lines: [SourceLine]) -> [Block] { parse(lines).blocks }
 
-    mutating func parse(_ lines: [SourceLine]) -> Parsed {
+    mutating func parse(_ source: [SourceLine]) -> Parsed {
+        // Past the nesting limit what is left shows as text as written, markers included (elanor's `maxNesting`).
+        if depth >= MarkdownLimits.nesting {
+            let text = source.map { trimmed($0.text) }.joined(separator: "\n")
+            return Parsed(blocks: text.isEmpty ? [] : [.paragraph(text)], loose: false)
+        }
+        // A details block whose closing tag shares its line with text hands that text on as the next line.
+        var lines = source
         var blocks: [Block] = []
         var loose = false
         var blankPending = false
@@ -146,9 +167,10 @@ nonisolated private struct MarkdownParser {
                 continue
             }
             if detailsOpen(text), !line.lazy {
-                let (block, next) = detailsBlock(lines, from: i)
+                let (block, next, trailing) = detailsBlock(lines, from: i)
                 add(block)
                 i = next
+                if let trailing, i <= lines.count { lines.insert(trailing, at: i) }
                 continue
             }
             if tableStart(lines, at: i), !line.lazy {
@@ -173,7 +195,7 @@ nonisolated private struct MarkdownParser {
     // MARK: - Blockquote
 
     /// The text after a quote's > marker (> , > or >text), when the line starts with one under three spaces of indent.
-    private func quoteRest(_ text: String) -> String? {
+    fileprivate func quoteRest(_ text: String) -> String? {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return nil }
         var rest = text.dropFirst(lead.count)
@@ -185,25 +207,29 @@ nonisolated private struct MarkdownParser {
 
     private mutating func quoteBlocks(_ lines: [SourceLine], from start: Int) -> ([Block], Int) {
         var inner: [SourceLine] = []
+        var tail = ParagraphTail(parser: self)
         var j = start
         while j < lines.count {
             let line = lines[j]
             if !line.lazy, let rest = quoteRest(line.text) {
                 inner.append(SourceLine(text: rest, number: line.number, steppable: false, lazy: false))
+                tail.append(rest)
                 j += 1
                 continue
             }
             if trimmed(line.text).isEmpty { break }
             // A lazy continuation line belongs to the quote's paragraph, as CommonMark reads it: only while the quote
             // ends in a paragraph, and only when the line is no block start of its own.
-            if endsInParagraph(inner), !startsBlockForLazy(line.text) {
+            if tail.endsInParagraph, !startsBlockForLazy(line.text) {
                 inner.append(SourceLine(text: line.text, number: line.number, steppable: false, lazy: true))
+                tail.append(line.text)
                 j += 1
                 continue
             }
             break
         }
         var parser = self
+        parser.depth = depth + 1
         let blocks = parser.parse(inner).blocks
         nextTask = parser.nextTask
         return (blocks, j)
@@ -211,14 +237,14 @@ nonisolated private struct MarkdownParser {
 
     // MARK: - Code
 
-    private struct FenceOpen {
+    fileprivate struct FenceOpen {
         var character: Character
         var length: Int
         var indent: Int
         var info: String
     }
 
-    private func fenceOpen(_ text: String) -> FenceOpen? {
+    fileprivate func fenceOpen(_ text: String) -> FenceOpen? {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return nil }
         let rest = text.dropFirst(lead.count)
@@ -233,7 +259,7 @@ nonisolated private struct MarkdownParser {
         return FenceOpen(character: first, length: length, indent: lead.columns, info: info)
     }
 
-    private func fenceCloses(_ text: String, open: FenceOpen) -> Bool {
+    fileprivate func fenceCloses(_ text: String, open: FenceOpen) -> Bool {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return false }
         let rest = text.dropFirst(lead.count)
@@ -296,7 +322,7 @@ nonisolated private struct MarkdownParser {
 
     // MARK: - Headings and rules
 
-    private func atxHeading(_ text: String) -> (level: Int, content: String)? {
+    fileprivate func atxHeading(_ text: String) -> (level: Int, content: String)? {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return nil }
         let rest = text.dropFirst(lead.count)
@@ -333,7 +359,7 @@ nonisolated private struct MarkdownParser {
         return first == "=" ? 1 : 2
     }
 
-    private func thematicBreak(_ text: String) -> Bool {
+    fileprivate func thematicBreak(_ text: String) -> Bool {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return false }
         let s = text.dropFirst(lead.count)
@@ -361,59 +387,84 @@ nonisolated private struct MarkdownParser {
         return s.contains(">")
     }
 
-    private mutating func detailsBlock(_ lines: [SourceLine], from start: Int) -> (Block, Int) {
+    /// A GitHub details element: its summary, its inner blocks (with the lines' own numbers and whether Pi's step
+    /// route may change a line, which a quote's lines are not), and whether it starts open. Text after its closing
+    /// tag on the same line, or after an inline `</details>`, is handed back as the line that follows it.
+    private mutating func detailsBlock(_ lines: [SourceLine], from start: Int) -> (Block, Int, SourceLine?) {
         let opening = lines[start]
         let openTrim = trimmed(opening.text)
         let tagEnd = openTrim.firstIndex(of: ">")!
         let openTag = String(openTrim[...tagEnd]).lowercased()
         let initialOpen = containsAttribute(openTag, "open")
         let rest = String(openTrim[openTrim.index(after: tagEnd)...])
-        var raw: [(String, Int)] = []
+        var raw: [SourceLine] = []
+        var trailing: SourceLine?
         var j = start + 1
-        var depth = 1
+        var open = 1
         var done = false
+        func add(_ text: String, _ line: SourceLine) {
+            raw.append(SourceLine(text: text, number: line.number, steppable: line.steppable))
+        }
         if let close = rest.range(of: "</details>", options: [.caseInsensitive]) {
             let before = String(rest[..<close.lowerBound])
-            if !trimmed(before).isEmpty { raw.append((before, opening.number)) }
+            if !trimmed(before).isEmpty { add(before, opening) }
+            let after = trimmed(String(rest[close.upperBound...]))
+            if !after.isEmpty { trailing = SourceLine(text: after, number: opening.number, steppable: opening.steppable) }
             done = true
         } else if !trimmed(rest).isEmpty {
-            raw.append((rest, opening.number))
+            add(rest, opening)
         }
         while !done, j < lines.count {
             let line = lines[j]
             let lower = line.text.lowercased()
             let opens = occurrences(lower, "<details")
             let closes = occurrences(lower, "</details>")
-            if depth + opens - closes <= 0 {
+            if open + opens - closes <= 0 {
                 if let range = line.text.range(of: "</details>", options: [.caseInsensitive]) {
                     let before = String(line.text[..<range.lowerBound])
-                    if !trimmed(before).isEmpty { raw.append((before, line.number)) }
+                    if !trimmed(before).isEmpty { add(before, line) }
+                    let after = trimmed(String(line.text[range.upperBound...]))
+                    if !after.isEmpty { trailing = SourceLine(text: after, number: line.number, steppable: line.steppable) }
                 }
                 j += 1
                 done = true
                 break
             }
-            depth += opens - closes
-            raw.append((line.text, line.number))
+            open += opens - closes
+            raw.append(line)
             j += 1
         }
-        var inner = raw.map(\.0).joined(separator: "\n")
+        // The summary, taken out of the lines it sits in (it may run over more than one), keeping each line's own
+        // number and whether Pi's step route may change it.
         var summary: String?
-        if let sOpen = inner.range(of: "<summary", options: [.caseInsensitive]),
-           let openEnd = inner[sOpen.upperBound...].firstIndex(of: ">") {
-            let contentStart = inner.index(after: openEnd)
-            if let cOpen = inner.range(of: "</summary>", options: [.caseInsensitive], range: contentStart..<inner.endIndex) {
-                summary = trimmed(String(inner[contentStart..<cOpen.lowerBound]))
-                inner.removeSubrange(sOpen.lowerBound..<cOpen.upperBound)
+        let joined = raw.map(\.text).joined(separator: "\n")
+        if let sOpen = joined.range(of: "<summary", options: [.caseInsensitive]),
+           let openEnd = joined[sOpen.upperBound...].firstIndex(of: ">") {
+            let contentStart = joined.index(after: openEnd)
+            if let cOpen = joined.range(of: "</summary>", options: [.caseInsensitive], range: contentStart..<joined.endIndex) {
+                summary = trimmed(String(joined[contentStart..<cOpen.lowerBound]))
+                let cutFrom = joined.distance(from: joined.startIndex, to: sOpen.lowerBound)
+                let cutTo = joined.distance(from: joined.startIndex, to: cOpen.upperBound)
+                var offset = 0
+                for index in raw.indices {
+                    let count = raw[index].text.count
+                    let lineStart = offset
+                    let lineEnd = offset + count
+                    offset = lineEnd + 1
+                    let from = max(cutFrom, lineStart)
+                    let to = min(cutTo, lineEnd)
+                    guard from < to else { continue }
+                    let startIndex = raw[index].text.index(raw[index].text.startIndex, offsetBy: from - lineStart)
+                    let endIndex = raw[index].text.index(raw[index].text.startIndex, offsetBy: to - lineStart)
+                    raw[index].text.removeSubrange(startIndex..<endIndex)
+                }
             }
         }
-        let innerLines = inner.components(separatedBy: "\n").enumerated().map { offset, text in
-            SourceLine(text: text, number: start + 1 + offset, steppable: true)
-        }
         var parser = self
-        let blocks = parser.parse(innerLines).blocks
+        parser.depth = depth + 1
+        let blocks = parser.parse(raw).blocks
         nextTask = parser.nextTask
-        return (.details(summary: summary, blocks: blocks, open: initialOpen), j)
+        return (.details(summary: summary, blocks: blocks, open: initialOpen), j, trailing)
     }
 
     private func occurrences(_ text: String, _ needle: String) -> Int {
@@ -453,11 +504,14 @@ nonisolated private struct MarkdownParser {
         let delimiterLine = lines[i + 1]
         guard !headerLine.lazy, !delimiterLine.lazy else { return nil }
         guard leadingWhitespace(headerLine.text).columns <= 3, leadingWhitespace(delimiterLine.text).columns <= 3 else { return nil }
+        // A line that opens a list item is that item, not a table header: `- A | B` over `---|---` is a list.
+        guard listMarker(headerLine.text) == nil else { return nil }
         let headerText = trimmed(headerLine.text)
         guard !headerText.isEmpty else { return nil }
         let delimiterText = trimmed(delimiterLine.text)
         guard headerText.contains("|") || delimiterText.contains("|") else { return nil }
         guard let aligns = delimiterAlignments(delimiterText) else { return nil }
+        guard aligns.count <= MarkdownLimits.tableColumns else { return nil }
         let header = tableCells(headerLine.text)
         guard header.count == aligns.count, !header.isEmpty else { return nil }
         return (header, aligns)
@@ -469,9 +523,10 @@ nonisolated private struct MarkdownParser {
         }
         let aligns = header.1
         let count = aligns.count
+        let maxRows = max(1, MarkdownLimits.tableCells / count)
         var rows: [[String]] = [normalizedRow(header.0, count: count)]
         var j = start + 2
-        while j < lines.count {
+        while j < lines.count, rows.count < maxRows {
             let line = lines[j]
             if trimmed(line.text).isEmpty || line.lazy { break }
             if leadingWhitespace(line.text).columns >= 4 { break }
@@ -555,7 +610,7 @@ nonisolated private struct MarkdownParser {
 
     // MARK: - Lists
 
-    private func listMarker(_ text: String) -> ListMarker? {
+    fileprivate func listMarker(_ text: String) -> ListMarker? {
         let lead = leadingWhitespace(text)
         guard lead.columns <= 3 else { return nil }
         let rest = Array(text.dropFirst(lead.count))
@@ -608,8 +663,10 @@ nonisolated private struct MarkdownParser {
                           markerWidth: markerWidth, contentIndent: lead.columns + padding, content: content)
     }
 
+    /// Whether two markers open items of the same list. Indent is not compared: a marker a few spaces further in
+    /// (`- a` then ` - b`, `1. a` then ` 2. b`) is another item of the same list, as Elanor reads it.
     private func sameList(_ a: ListMarker, _ b: ListMarker) -> Bool {
-        a.ordered == b.ordered && a.bullet == b.bullet && a.delimiter == b.delimiter && a.indent == b.indent
+        a.ordered == b.ordered && a.bullet == b.bullet && a.delimiter == b.delimiter
     }
 
     private mutating func listBlock(_ lines: [SourceLine], from start: Int, first: ListMarker) -> (Block, Int) {
@@ -621,6 +678,8 @@ nonisolated private struct MarkdownParser {
             let itemStart = j
             let firstLine = lines[j]
             var itemLines: [SourceLine] = [SourceLine(text: marker.content, number: firstLine.number, steppable: firstLine.steppable)]
+            var tail = ParagraphTail(parser: self)
+            tail.append(marker.content)
             j += 1
             var itemEnded = false
             while j < lines.count, !itemEnded {
@@ -643,6 +702,7 @@ nonisolated private struct MarkdownParser {
                     if leadingWhitespace(next.text).columns >= marker.contentIndent {
                         for b in j..<k {
                             itemLines.append(SourceLine(text: "", number: lines[b].number, steppable: false))
+                            tail.append("")
                         }
                         j = k
                         continue
@@ -653,12 +713,15 @@ nonisolated private struct MarkdownParser {
                 }
                 if line.lazy {
                     itemLines.append(SourceLine(text: line.text, number: line.number, steppable: false, lazy: true))
+                    tail.append(line.text)
                     j += 1
                     continue
                 }
                 let indent = leadingWhitespace(line.text).columns
                 if indent >= marker.contentIndent {
-                    itemLines.append(SourceLine(text: stripColumns(line.text, marker.contentIndent), number: line.number, steppable: line.steppable, lazy: line.lazy))
+                    let stripped = stripColumns(line.text, marker.contentIndent)
+                    itemLines.append(SourceLine(text: stripped, number: line.number, steppable: line.steppable, lazy: line.lazy))
+                    tail.append(stripped)
                     j += 1
                     continue
                 }
@@ -675,8 +738,9 @@ nonisolated private struct MarkdownParser {
                     itemEnded = true
                     break
                 }
-                if endsInParagraph(itemLines) {
+                if tail.endsInParagraph {
                     itemLines.append(SourceLine(text: line.text, number: line.number, steppable: line.steppable, lazy: true))
+                    tail.append(line.text)
                     j += 1
                     continue
                 }
@@ -690,6 +754,7 @@ nonisolated private struct MarkdownParser {
                 nextTask += 1
             }
             var parser = self
+            parser.depth = depth + 1
             let parsed = parser.parse(itemLines)
             self.nextTask = parser.nextTask
             if parsed.loose { loose = true }
@@ -780,36 +845,39 @@ nonisolated private struct MarkdownParser {
         return false
     }
 
-    /// Whether the lines gathered so far end in an open paragraph (so a lazy continuation line may join it).
-    private func endsInParagraph(_ lines: [SourceLine]) -> Bool {
-        guard let last = lines.last, !trimmed(last.text).isEmpty else { return false }
-        var fence: FenceOpen?
-        var open = false
-        for line in lines {
-            let text = line.text
+    /// Whether the lines gathered so far end in an open paragraph (so a lazy continuation line may join it), kept as
+    /// they come: one reading of the lines in all, not a scan of every line gathered so far for each new one (which
+    /// takes time in the square of a long quote's lines).
+    private struct ParagraphTail {
+        let parser: MarkdownParser
+        private var fence: FenceOpen?
+        private var open = false
+
+        mutating func append(_ text: String) {
             if let f = fence {
-                if fenceCloses(text, open: f) { fence = nil; open = false }
-                continue
+                if parser.fenceCloses(text, open: f) { fence = nil; open = false }
+                return
             }
-            if let f = fenceOpen(text) { fence = f; open = false; continue }
-            if trimmed(text).isEmpty { open = false; continue }
-            if atxHeading(text) != nil || thematicBreak(text) { open = false; continue }
-            if let marker = listMarker(text) {
-                open = !trimmed(marker.content).isEmpty
-                continue
+            if let f = parser.fenceOpen(text) { fence = f; open = false; return }
+            if parser.trimmed(text).isEmpty { open = false; return }
+            if parser.atxHeading(text) != nil || parser.thematicBreak(text) { open = false; return }
+            if let marker = parser.listMarker(text) {
+                open = !parser.trimmed(marker.content).isEmpty
+                return
             }
-            if let rest = quoteRest(text) {
-                open = !trimmed(rest).isEmpty
-                continue
+            if let rest = parser.quoteRest(text) {
+                open = !parser.trimmed(rest).isEmpty
+                return
             }
             open = true
         }
-        return fence == nil && open
+
+        var endsInParagraph: Bool { fence == nil && open }
     }
 
     // MARK: - Helpers
 
-    private func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
+    fileprivate func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
 
     private func leadingWhitespace(_ text: String) -> (columns: Int, count: Int) {
         var columns = 0
@@ -876,12 +944,15 @@ nonisolated enum InlineTag: Int, CaseIterable, Sendable {
 
 nonisolated enum MarkdownInline {
     /// The source with images as links (as Pi Roam's answers draw them), GitHub's inline HTML as marker characters the
-    /// renderer styles, comments dropped and br as a line break. Code spans and backslash escapes stay as written.
+    /// renderer styles (links as Markdown links, a tag Pim draws as its content dropped), comments dropped and br as a
+    /// line break. Code spans, backslash escapes and a single `~` (strikethrough is `~~` only, as Elanor reads it)
+    /// stay as written.
     static func transform(_ source: String) -> String {
         let chars = Array(source)
         var out = ""
         var i = 0
         var stack: [InlineTag] = []
+        var links: [String] = []
         while i < chars.count {
             let ch = chars[i]
             if ch == "\u{60}" {
@@ -902,6 +973,17 @@ nonisolated enum MarkdownInline {
                 i += 2
                 continue
             }
+            if ch == "~" {
+                var run = 0
+                while i + run < chars.count, chars[i + run] == "~" { run += 1 }
+                if run == 1 {
+                    out += "\\~"
+                } else {
+                    out.append(contentsOf: Array(repeating: "~", count: run))
+                }
+                i += run
+                continue
+            }
             if ch == "!", i + 1 < chars.count, chars[i + 1] == "[" {
                 if let image = parseImage(chars, at: i) {
                     out += image.replacement
@@ -910,7 +992,7 @@ nonisolated enum MarkdownInline {
                 }
             }
             if ch == "<" {
-                if let html = parseHTML(chars, at: i, stack: &stack) {
+                if let html = parseHTML(chars, at: i, stack: &stack, links: &links) {
                     out += html.replacement
                     i = html.end
                     continue
@@ -1048,7 +1130,7 @@ nonisolated enum MarkdownInline {
         return nil
     }
 
-    private static func parseHTML(_ chars: [Character], at start: Int, stack: inout [InlineTag]) -> (replacement: String, end: Int)? {
+    private static func parseHTML(_ chars: [Character], at start: Int, stack: inout [InlineTag], links: inout [String]) -> (replacement: String, end: Int)? {
         if start + 3 < chars.count, chars[start + 1] == "!", chars[start + 2] == "-", chars[start + 3] == "-" {
             var i = start + 4
             while i + 2 < chars.count {
@@ -1092,6 +1174,18 @@ nonisolated enum MarkdownInline {
             }
             return nil
         }
+        if tag.name == "a" {
+            // A link becomes a Markdown link: Pi Roam's page draws `<a href>` the same, and the same link policy
+            // (web and mail only) then applies to it.
+            if tag.closing {
+                guard let href = links.popLast(), !href.isEmpty else { return ("", tag.end) }
+                return ("](\(linkDestination(href)))", tag.end)
+            }
+            guard !tag.selfClosing else { return ("", tag.end) }
+            let href = (attribute(tag.attributes, "href") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            links.append(href)
+            return (href.isEmpty ? "" : "[", tag.end)
+        }
         let mapped: InlineTag?
         switch tag.name {
         case "kbd": mapped = .kbd
@@ -1106,14 +1200,39 @@ nonisolated enum MarkdownInline {
         case "code": mapped = .code
         default: mapped = nil
         }
-        guard let inline = mapped, !tag.selfClosing else { return nil }
+        guard let inline = mapped else {
+            // GitHub's other allowed tags (elanor's `githubTags`: div, pre, table, span, …) draw as their content on
+            // Pi Roam's page: the tag goes, the words inside stay.
+            return htmlContainerTags.contains(tag.name) ? ("", tag.end) : nil
+        }
+        guard !tag.selfClosing else { return ("", tag.end) }
         if tag.closing {
-            guard stack.last == inline else { return nil }
-            stack.removeLast()
-            return (String(inline.close), tag.end)
+            // A closer for an outer tag closes the tags opened inside it first; an unmatched closer is swallowed.
+            guard let found = stack.lastIndex(of: inline) else { return ("", tag.end) }
+            var out = ""
+            for open in stack[found...].reversed() { out.append(open.close) }
+            stack.removeSubrange(found...)
+            return (out, tag.end)
         }
         stack.append(inline)
         return (String(inline.open), tag.end)
+    }
+
+    /// GitHub's allowed HTML tags that Pim draws as their content (the elements of elanor's `githubTags` that are
+    /// not formatting tags, links or images): the tag goes, what it holds stays.
+    private static let htmlContainerTags: Set<String> = [
+        "abbr", "bdo", "blockquote", "caption", "cite", "dd", "details", "dfn", "div", "dl", "dt",
+        "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "q",
+        "rp", "rt", "ruby", "samp", "source", "span", "summary", "table", "tbody", "td", "tfoot", "th",
+        "thead", "time", "tr", "tt", "ul", "var", "wbr",
+    ]
+
+    /// A link's destination as Markdown writes it: in angle brackets when it has a space or a parenthesis.
+    private static func linkDestination(_ href: String) -> String {
+        if href.contains(where: { $0.isWhitespace || $0 == "(" || $0 == ")" || $0 == "<" || $0 == ">" }) {
+            return "<" + href.replacingOccurrences(of: "<", with: "%3C").replacingOccurrences(of: ">", with: "%3E") + ">"
+        }
+        return href
     }
 
     static func attribute(_ attributes: String, _ name: String) -> String? {
@@ -1159,8 +1278,30 @@ nonisolated enum QuoteText {
         return text.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
     }
 
-    /// The draft with the markdown quoted into it and a blank line to reply in, as Quote inserts it.
-    static func inserted(_ markdown: String, into draft: String) -> String {
+    /// The draft with the markdown quoted into it and a blank line to reply in, as Quote inserts it. With a `limit`,
+    /// a quote too long for it is cut short (with an ellipsis) so the draft stays within the length the app keeps:
+    /// quoting a long answer must not push the draft past it, where a restart would cut it in the middle.
+    static func inserted(_ markdown: String, into draft: String, limit: Int = .max) -> String {
+        let full = insert(markdown, into: draft)
+        guard full.count > limit else { return full }
+        var low = 0
+        var high = markdown.count
+        var best: String?
+        while low <= high {
+            let mid = (low + high) / 2
+            let prefix = String(markdown.prefix(mid)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = prefix.isEmpty ? draft : insert(prefix + "\u{2026}", into: draft)
+            if candidate.count <= limit {
+                best = candidate
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best ?? draft
+    }
+
+    private static func insert(_ markdown: String, into draft: String) -> String {
         let quoted = blockquote(markdown)
         guard !quoted.isEmpty else { return draft }
         if draft.isEmpty { return quoted + "\n\n" }

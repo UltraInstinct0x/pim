@@ -197,6 +197,122 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertEqual(String(inlineMarkdown("a <!-- hidden --> b").characters), "a  b")
     }
 
+
+    // MARK: - Reviewer-17 fixes
+
+    func testDetailsKeepLineNumbersAndTextAfterTheClose() {
+        // A step inside a disclosure is the line it is written on, not an offset from the opening tag.
+        check("<details>\n<summary>x</summary>\n- [ ] step\n</details>",
+              [.details(summary: "x", blocks: [list([item([p("step")], task: TaskItem(checked: false, label: "step", line: 2, index: 0))])], open: false)],
+              "detailsTaskLine")
+        // Inside a quote no line is a document's step, so the task has no line to change.
+        check("> <details>\n> <summary>x</summary>\n> - [ ] a\n> </details>",
+              [q([.details(summary: "x", blocks: [list([item([p("a")], task: TaskItem(checked: false, label: "a", line: nil, index: 0))])], open: false)])],
+              "detailsInQuoteTaskLine")
+        // Text after the closing tag is the line that follows the disclosure, not dropped.
+        check("<details><summary>x</summary>\nbody\n</details> after",
+              [.details(summary: "x", blocks: [p("body")], open: false), p("after")],
+              "detailsTrailing")
+        check("<details><summary>x</summary>body</details> after",
+              [.details(summary: "x", blocks: [p("body")], open: false), p("after")],
+              "detailsInlineTrailing")
+        // A summary running over two lines is taken out, the body keeps its own line numbers.
+        check("<details>\n<summary>one\ntwo</summary>\n- [x] done\n</details>",
+              [.details(summary: "one\ntwo", blocks: [list([item([p("done")], task: TaskItem(checked: true, label: "done", line: 3, index: 0))])], open: false)],
+              "detailsSummarySpan")
+    }
+
+    func testTablesInsideListItemsAreLists() {
+        // A list marker is a list item first: its table is inside the item, as Elanor reads it.
+        check("- A | B\n  ---|---\n  1 | 2",
+              [list([item([table([nil, nil], [["A", "B"], ["1", "2"]])])])],
+              "tableInListItem")
+        check("1. A | B\n   ---|---\n   1 | 2",
+              [list([item([table([nil, nil], [["A", "B"], ["1", "2"]])])], ordered: true)],
+              "tableInOrderedListItem")
+    }
+
+    func testListItemsShareAListAcrossIndent() {
+        // Elanor keeps one list when only the indent of the markers changes.
+        check("- a\n - b", [list([item([p("a")]), item([p("b")])])], "listIndent1")
+        check("- a\n - b\n- c", [list([item([p("a")]), item([p("b")]), item([p("c")])])], "listIndent1Three")
+        check("1. a\n 2. b", [list([item([p("a")]), item([p("b")])], ordered: true)], "orderedIndent1")
+        check("- a\n  - b\n   - c",
+              [list([item([p("a"), list([item([p("b")]), item([p("c")])])])])],
+              "listNestedIndent")
+    }
+
+    func testHostileNestingIsBounded() {
+        // 30 000 nested quote markers used to overflow the stack; past the nesting limit what is left is text.
+        let deep = String(repeating: "> ", count: 30_000) + "x"
+        var blocks = Block.parse(deep)
+        var depth = 0
+        while let first = blocks.first, case .quote(let inner) = first {
+            depth += 1
+            blocks = inner
+        }
+        XCTAssertEqual(depth, MarkdownLimits.nesting)
+        XCTAssertEqual(blocks, [p(String(repeating: "> ", count: 30_000 - MarkdownLimits.nesting) + "x")])
+
+        // Nested lists stop at the same limit.
+        let nested = (0..<600).map { String(repeating: "  ", count: $0) + "- a" }.joined(separator: "\n")
+        XCTAssertFalse(Block.parse(nested).isEmpty)
+    }
+
+    func testLazyContinuationLinesAreReadOnce() {
+        // 5 000 lazy continuation lines used to take ten seconds; the paragraph state now moves with each line.
+        let source = "> a\n" + String(repeating: "lazy line\n", count: 5_000)
+        let blocks = Block.parse(source)
+        XCTAssertEqual(blocks.count, 1)
+        guard case .quote(let inner) = blocks[0], case .paragraph(let text)? = inner.first else { return XCTFail("quote") }
+        XCTAssertTrue(text.hasPrefix("a\nlazy line\n"))
+        XCTAssertTrue(text.hasSuffix("lazy line"))
+    }
+
+    func testTableLimitsMatchElanor() {
+        let wide = (0..<65).map { "c\($0)" }.joined(separator: " | ")
+        let delimiter = (0..<65).map { _ in "---" }.joined(separator: "|")
+        check("\(wide)\n\(delimiter)", [p("\(wide)\n\(delimiter)")], "tableTooWide")
+
+        let many = "A | B\n---|---\n" + String(repeating: "1 | 2\n", count: 10_005)
+        let blocks = Block.parse(many)
+        guard case .table(let table)? = blocks.first else { return XCTFail("table") }
+        XCTAssertEqual(table.rows.count, MarkdownLimits.tableCells / 2)
+        XCTAssertEqual(blocks.count, 2)
+    }
+
+    @MainActor
+    func testInlineHTMLMatchesPiRoam() throws {
+        // <a href> is a link, as Pi Roam's page draws it; a non-web destination keeps its words only.
+        let anchor = inlineMarkdown("see <a href=\"https://example.com/x\">the page</a> now")
+        XCTAssertEqual(String(anchor.characters), "see the page now")
+        let link = try XCTUnwrap(anchor.runs.first { String(anchor[$0.range].characters) == "the page" })
+        XCTAssertEqual(link.link, URL(string: "https://example.com/x"))
+        XCTAssertNil(inlineMarkdown("<a href=\"docs/a.md\">local</a>").runs.compactMap(\.link).first)
+
+        // GitHub's other allowed tags draw as their content: the tag goes, the words stay.
+        XCTAssertEqual(String(inlineMarkdown("<div>hello</div> <pre>code</pre>").characters), "hello code")
+
+        // An unclosed <b> holds to the end of the text; a mismatched closer is swallowed, not shown.
+        let unclosed = inlineMarkdown("<b>unclosed")
+        XCTAssertEqual(String(unclosed.characters), "unclosed")
+        XCTAssertTrue(unclosed.runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+
+        let mismatch = inlineMarkdown("<b><i>x</b></i>")
+        XCTAssertEqual(String(mismatch.characters), "x")
+        let x = try XCTUnwrap(mismatch.runs.first { String(mismatch[$0.range].characters) == "x" })
+        XCTAssertTrue(x.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        XCTAssertTrue(x.inlinePresentationIntent?.contains(.emphasized) == true)
+
+        // Strikethrough is ~~ only: a single ~ stays its character, as Elanor reads it.
+        let tilde = inlineMarkdown("~~gone~~ and ~one~")
+        XCTAssertEqual(String(tilde.characters), "gone and ~one~")
+        let gone = try XCTUnwrap(tilde.runs.first { String(tilde[$0.range].characters) == "gone" })
+        XCTAssertTrue(gone.inlinePresentationIntent?.contains(.strikethrough) == true)
+        let one = try XCTUnwrap(tilde.runs.first { String(tilde[$0.range].characters) == "~one~" })
+        XCTAssertFalse(one.inlinePresentationIntent?.contains(.strikethrough) == true)
+    }
+
     func testQuoteHelpers() {
         XCTAssertEqual(QuoteText.blockquote("one\n\ntwo"), "> one\n>\n> two")
         XCTAssertEqual(QuoteText.inserted("> a\n> b", into: ""), "> > a\n> > b\n\n")
@@ -208,5 +324,14 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertEqual(QuoteText.messageParts("> a\n\n> b"), [.quote("a"), .quote("b")])
         XCTAssertEqual(QuoteText.messageParts("> a\n\u{60}\n\ncode\n\u{60}"), [.quote("a"), .text("\u{60}\n\ncode\n\u{60}")])
         XCTAssertEqual(QuoteText.plain("## Title\n\n**bold** [link](https://x)\n- a\n> b"), "Title bold link a b")
+
+        // Without a limit the quote is whole; with one it is cut short (with an ellipsis) to fit it.
+        XCTAssertEqual(QuoteText.inserted("hi", into: "draft", limit: 1_000), "draft\n\n> hi\n\n")
+        let long = String(repeating: "a", count: 200)
+        let fitted = QuoteText.inserted(long, into: "", limit: 60)
+        XCTAssertLessThanOrEqual(fitted.count, 60)
+        XCTAssertTrue(fitted.hasPrefix("> aaa"))
+        XCTAssertTrue(fitted.hasSuffix("\u{2026}\n\n"))
+        XCTAssertEqual(QuoteText.inserted(long, into: "draft"), "draft\n\n> " + long + "\n\n")
     }
 }
