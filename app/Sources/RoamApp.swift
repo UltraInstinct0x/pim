@@ -215,6 +215,10 @@ enum Route: Hashable {
     case agent(Agent, session: String)
     case document(DocumentRow)
     case session(id: String, name: String)
+    /// The apps of this host, as a grid of tiles.
+    case apps
+    /// A page of Pi Roam, pushed like any other screen.
+    case page(path: String)
 }
 
 struct SessionStack<Root: View>: View {
@@ -238,6 +242,8 @@ struct SessionStack<Root: View>: View {
                 case .document(let row): DocumentScreen(row: row)
                 case .session(let id, let name):
                     SessionView(id: id, name: name).id(id).navigationTransition(.zoom(sourceID: id, in: zoom))
+                case .apps: AppsView()
+                case .page(let path): PiPage(path: path)
                 }
             }
         }

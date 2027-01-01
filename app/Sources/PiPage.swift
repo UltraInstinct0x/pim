@@ -2,28 +2,26 @@ import SwiftUI
 import WebKit
 
 /// Pi Roam's own page inside the app, signed in as the person: for what the app has no screen for (a remote desktop, a
-/// board, a widget, a terminal).
+/// board, a widget, a terminal, a whole app). It is pushed like any other screen of Pim, so it has the same back button
+/// and no chrome of its own.
 struct PiPage: View {
     /// Where on the page, as Pi's links write it.
     let path: String
     @Environment(SessionsModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     /// Pi Roam's page needs the Navigation API, which iOS has since 26.2.
     static var works: Bool { if #available(iOS 26.2, *) { true } else { false } }
 
-    static func session(_ id: String) -> PiPage { PiPage(path: "/at/w/\(id)") }
+    /// A session's own page: the arrival address Pi resolves.
+    static func sessionPath(_ id: String) -> String { "/at/w/\(id)" }
 
     var body: some View {
-        NavigationStack {
-            Page(account: model.client.account, path: path)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("Pi Roam")
-                .navigationSubtitle(model.label)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { dismiss() } }
-        }
-        .interactiveDismissDisabled()
+        Page(account: model.client.account, path: path)
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle("Pi Roam")
+            .navigationSubtitle(model.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarVisibility(.hidden, for: .tabBar)
     }
 
     struct Page: UIViewRepresentable {

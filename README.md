@@ -111,9 +111,11 @@ can still supply sessions without the layout endpoint.
   Update the plugin to reorder or retitle sections, set `limit` (1–50) on `newAnswers` or `nextUp`, or add
   `{ kind: "notice", title: "…" }` or `{ kind: "page", title: "…", path: "/at/w/…" }`.
   Keep one `needsYou` and one `spaces`. Offline or unsupported data keeps the last valid layout or the built-in one.
-- **Apps** on Hosts or Home opens a native list of that Pi’s listed Roam apps. Reopen it or tap Refresh
-  after installing or removing plugins. Custom screens run in Roam (iOS 26.2+); for composer-only extensions
-  open the session’s menu → **Open in Pi Roam**. Plugins without a listed app don’t get a launcher row.
+- **Apps** on Hosts or Home opens that Pi’s listed Roam apps as a grid of tiles, like Pi’s own Home: a tile
+  opens the app’s page, pushed like any other screen of Pim (no sheet, no Done). Reopen it or tap Refresh after
+  installing or removing plugins. Custom screens run in Roam (iOS 26.2+); for composer-only extensions open the
+  session’s menu → **Open in Pi Roam**, which opens a page the same way. Plugins without a listed app don’t get a
+  launcher row.
 - New native components still require an iPhone build. The layout cannot download Swift code or define
   arbitrary native commands.
 
