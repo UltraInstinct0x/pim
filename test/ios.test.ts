@@ -142,6 +142,7 @@ it("signs in with a device link, starts a session, reads its answer and writes o
 		],
 	);
 	assert.equal(first.items[0].mine, true);
+	assert.equal(first.items[0].authorKind, "person");
 	assert.equal(first.failure, "");
 	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/messages`, { text: "And?", requestId: "b" })).status, 200);
 	// The same request again (a retry on a bad connection) is taken once.
@@ -455,6 +456,33 @@ it("lists a session's subagents, and reads and writes to one", async () => {
 	assert.deepEqual((await scout()).slice(-2).map((item: { kind: string }) => item.kind), ["input", "answer"]);
 });
 
+it("brings a subagent's answer to the main conversation as its report, with who sent it", async () => {
+	// Without `wait`, its answer comes to the main conversation as a message by the subagent.
+	const spawn = 'return await tools.pi__subagents__tools__spawn({ name: "scout", task: "Look around" });';
+	await script([callAnswer("codemode", { code: spawn }), "Done."]);
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Scout", requestId: "a" })).json;
+	let report: Record<string, unknown> | undefined;
+	for (let tries = 0; tries < 100 && report === undefined; tries++) {
+		const { items } = (await ask(token, "GET", `sessions/${id}`)).json;
+		report = items.find((item: { authorKind?: string }) => item.authorKind === "subagent");
+		if (report === undefined) await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+	assert.ok(report !== undefined, "no subagent report arrived");
+	assert.deepEqual(
+		[report.author, report.outcome, report.mine, report.text],
+		["scout", "answered", false, "Done."],
+	);
+	// The conversation it names is the subagent's own, and its first word there is the main agent's message to it.
+	assert.match(String(report.conversation), /^[1-9][0-9]*$/);
+	const inside = (await ask(token, "GET", `sessions/${id}?agent=${report.conversation}`)).json;
+	const first = inside.items[0];
+	assert.deepEqual([first.authorKind, first.mine, first.text], ["conversation", false, "Look around"]);
+	assert.match(String(first.conversation), /^[1-9][0-9]*$/);
+	assert.notEqual(first.conversation, report.conversation);
+	assert.equal(inside.items.at(-1).text, "Done.");
+});
+
 it("stops a session with all its subagents, and it stays stopped", async () => {
 	const spawn = 'for (const name of ["a", "b"]) await tools.pi__subagents__tools__spawn({ name, task: "Wait" });';
 	await script([callAnswer("codemode", { code: spawn }), callAnswer("bash", { command: "sleep 60" })]);
@@ -495,7 +523,11 @@ it("makes a chief that starts a session in a space and hands it work", async () 
 	const menu = sessions.find((it: { name: string }) => it.name === "Menu");
 	assert.deepEqual(menu?.place, { id: later, name: "Kitchen" }, JSON.stringify(sessions));
 	const { items } = await answered(token, menu.id, 1);
-	assert.deepEqual([items[0].author, items[0].mine, items[0].text], ["Chief", false, "Plan the menu"]);
+	assert.deepEqual(
+		[items[0].author, items[0].authorKind, items[0].mine, items[0].text],
+		["Chief", "agent", false, "Plan the menu"],
+	);
+	assert.equal(items[0].session, made.json.id);
 	await ask(token, "POST", `sessions/${made.json.id}/archive`);
 	assert.equal((await ask(token, "GET", "home")).json.chief, null);
 });

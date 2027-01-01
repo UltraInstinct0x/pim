@@ -18,6 +18,12 @@ export type NoticeIcon = "info" | "bot" | "comms" | "report" | "voice" | "reacti
 /** A notice's tone: `quiet` (the default) or `warning`. */
 export type NoticeTone = "quiet" | "warning";
 
+/** Who sent an input, as the app tells senders apart (the harness's `InputAuthor` kinds). */
+export type AuthorKind = "person" | "agent" | "subagent" | "conversation" | "plugin";
+
+/** How the run a subagent's report ends in: answered, failed, or stopped by a person. */
+export type Outcome = "answered" | "failed" | "stopped";
+
 /** One thing on a session's screen, `id` stable across reads. */
 export type Item =
 	| {
@@ -25,6 +31,14 @@ export type Item =
 			readonly id: string;
 			readonly author: string;
 			readonly mine: boolean;
+			/** Who sent it: absent for a `pi.user` entry, which has no sender block, and for a kind this version leaves out. */
+			readonly authorKind?: AuthorKind;
+			/** A subagent's report or a sibling conversation's message: its conversation, which the app opens as an agent. */
+			readonly conversation?: string;
+			/** Another session's agent: the session it wrote from, which the app opens. */
+			readonly session?: string;
+			/** How a subagent's run ended, when it reported. */
+			readonly outcome?: Outcome;
 			/** Said by the bots plugin, not a person or an agent: the app keeps it out of the chat. */
 			readonly plugin?: true;
 			readonly text: string;
@@ -125,6 +139,15 @@ const NOTICE_LINE_MAX = 1_000;
 const NOTICE_DETAIL_MAX = 8_000;
 const ROUTINE_TEXT_MAX = 100_000;
 
+/** The author kinds the app knows; anything else stored is left out of `authorKind`. */
+const AUTHOR_KINDS: ReadonlySet<string> = new Set<AuthorKind>(["person", "agent", "subagent", "conversation", "plugin"]);
+
+/** The outcomes a subagent's report may carry; anything else stored is left out. */
+const OUTCOMES: ReadonlySet<string> = new Set<Outcome>(["answered", "failed", "stopped"]);
+
+/** `ConversationKey`'s shape, repeated here: the app asks for a conversation by it, so only one of this shape is sent. */
+const CONVERSATION_KEY = /^[1-9][0-9]{0,19}$/;
+
 /** `value` as a JSON object (`undefined` for anything else: null, an array, a primitive). */
 function recordOf(value: unknown): Record<string, unknown> | undefined {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -179,14 +202,26 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 	if (text === "" && files.length === 0) return undefined;
 	const name = textOfField(author?.name, NAME_MAX) ?? "";
 	// Only the bots plugin's own inputs stay out: automation's scheduled prompts and every other plugin's send are
-	// messages people see.
-	const plugin = author?.kind === "plugin" && author.plugin === BOTS_PLUGIN;
+	// messages people see. Each part of the author is the stored record's until checked: a kind this version
+	// doesn't know leaves the words with no kind, and a conversation key that isn't one is left out, never sent.
+	const kind = typeof author?.kind === "string" && AUTHOR_KINDS.has(author.kind) ? (author.kind as AuthorKind) : undefined;
+	const plugin = kind === "plugin" && author?.plugin === BOTS_PLUGIN;
 	const mine = author?.kind === "person" && typeof author.person === "string" && author.person === me;
+	const conversation = kind === "subagent" || kind === "conversation" ? keyOf(author?.conversation) : undefined;
+	const session = kind === "agent" ? textOfField(author?.session, NAME_MAX) : undefined;
+	const outcome =
+		kind === "subagent" && typeof author?.outcome === "string" && OUTCOMES.has(author.outcome)
+			? (author.outcome as Outcome)
+			: undefined;
 	return {
 		kind: "input",
 		id: `${entry.id}`,
 		author: name,
 		mine,
+		...(kind === undefined ? {} : { authorKind: kind }),
+		...(conversation === undefined ? {} : { conversation }),
+		...(session === undefined ? {} : { session }),
+		...(outcome === undefined ? {} : { outcome }),
 		...(plugin ? { plugin: true as const } : {}),
 		text,
 		files,
@@ -419,6 +454,11 @@ function routinePostOf(entry: EntryRecord): Item | undefined {
 		text: clip(data.text, ROUTINE_TEXT_MAX),
 		files: [],
 	};
+}
+
+/** A conversation key as the harness writes one (ConversationKey: the decimal text of a conversation's id), else undefined. */
+function keyOf(value: unknown): string | undefined {
+	return typeof value === "string" && CONVERSATION_KEY.test(value) ? value : undefined;
 }
 
 function partsOf(content: unknown): readonly Part[] {

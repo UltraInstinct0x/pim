@@ -205,6 +205,15 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     let id: String
     var author: String?
     var mine: Bool?
+    /// Who sent an input: the person, another session's agent, a subagent's report, a sibling conversation's message, or
+    /// a plugin's code. Anyone but the person: the chat draws their message on the left, under a sender line.
+    var authorKind: AuthorKind?
+    /// A subagent's report or a sibling conversation's message: the conversation whose transcript it is.
+    var conversation: String?
+    /// Another session's agent: the session it wrote from.
+    var session: String?
+    /// How the run a subagent's report ends in.
+    var outcome: Outcome?
     /// Said by the bots plugin: kept out of the chat; the plugin has a screen of its own for it.
     var plugin: Bool?
     var text: String?
@@ -224,6 +233,84 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
 
     /// Said by the bots plugin. The app leaves it out of the chat.
     var isPluginThing: Bool { kind == .input && plugin == true }
+}
+
+nonisolated extension Item {
+    /// Who sent an input, as the plugin learned it from the harness (never from the words).
+    enum AuthorKind: String, Codable, Sendable {
+        case person, agent, subagent, conversation, plugin
+    }
+
+    /// How the run a subagent's report ends in.
+    enum Outcome: String, Codable, Sendable {
+        case answered, failed, stopped
+    }
+
+    /// The mark of who sent it: a robot for an agent's, another session's or a conversation's; shapes for a plugin's;
+    /// none for a person's.
+    var senderIcon: String? {
+        switch authorKind {
+        case .agent, .subagent, .conversation: "cpu"
+        case .plugin: "square.grid.2x2"
+        case .person, nil: nil
+        }
+    }
+
+    /// The sender's name, with a word for one the plugin gave no name.
+    var senderName: String {
+        if let author, !author.isEmpty { return author }
+        return switch authorKind {
+        case .plugin: "Plugin"
+        case .agent, .subagent, .conversation: "Agent"
+        case .person, nil: "Someone"
+        }
+    }
+}
+
+nonisolated extension Item.Outcome {
+    /// How the run ended, in a word: answered, failed, or stopped.
+    var word: String {
+        switch self {
+        case .answered: "answered"
+        case .failed: "failed"
+        case .stopped: "stopped"
+        }
+    }
+}
+
+nonisolated extension Item {
+    private enum CodingKeys: String, CodingKey {
+        case kind, id, author, mine, authorKind, conversation, session, outcome, plugin, text, at, steps, files
+        case widget, name, version, json
+        case icon, title, detail, tone
+    }
+
+    /// Decodes the fields one by one, leaving out an author kind or an outcome this version doesn't know: a newer
+    /// plugin's sender must not take its message off the screen.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try fields.decode(Kind.self, forKey: .kind)
+        id = try fields.decode(String.self, forKey: .id)
+        author = try fields.decodeIfPresent(String.self, forKey: .author)
+        mine = try fields.decodeIfPresent(Bool.self, forKey: .mine)
+        authorKind = (try? fields.decodeIfPresent(AuthorKind.self, forKey: .authorKind)) ?? nil
+        conversation = try fields.decodeIfPresent(String.self, forKey: .conversation)
+        session = try fields.decodeIfPresent(String.self, forKey: .session)
+        outcome = (try? fields.decodeIfPresent(Outcome.self, forKey: .outcome)) ?? nil
+        plugin = try fields.decodeIfPresent(Bool.self, forKey: .plugin)
+        text = try fields.decodeIfPresent(String.self, forKey: .text)
+        at = try fields.decodeIfPresent(Double.self, forKey: .at)
+        steps = try fields.decodeIfPresent([Step].self, forKey: .steps)
+        files = try fields.decodeIfPresent([SentFile].self, forKey: .files)
+        widget = try fields.decodeIfPresent(String.self, forKey: .widget)
+        name = try fields.decodeIfPresent(String.self, forKey: .name)
+        version = try fields.decodeIfPresent(Int.self, forKey: .version)
+        json = try fields.decodeIfPresent(String.self, forKey: .json)
+        icon = try fields.decodeIfPresent(String.self, forKey: .icon)
+        title = try fields.decodeIfPresent(String.self, forKey: .title)
+        detail = try fields.decodeIfPresent(String.self, forKey: .detail)
+        tone = try fields.decodeIfPresent(String.self, forKey: .tone)
+    }
 }
 
 /// A widget in a session, as the plugin lists it: its name, its newest version and the errors that version reported.

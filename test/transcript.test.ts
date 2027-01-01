@@ -1,5 +1,6 @@
-// The session screen's items: what people and agents said (a bots plugin input stays marked so the app keeps it out of
-// the chat), a routine's post, another plugin's entry as a quiet notice, and a widget's send drawn as the widget.
+// The session screen's items: what people and agents said, who sent each with the conversation or session a tap opens
+// (a bots plugin input stays marked so the app keeps it out of the chat), a routine's post, another plugin's entry as a
+// quiet notice, and a widget's send drawn as the widget.
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
@@ -51,15 +52,62 @@ it("marks only the bots plugin's input, never a person's, an agent's or another 
 		"p1",
 	);
 	assert.deepEqual(items, [
-		{ kind: "input", id: "1", author: "Goku", mine: true, text: "Plan the garden", files: [] },
-		{ kind: "input", id: "2", author: "Bots", mine: false, plugin: true, text: "A bot posted", files: [] },
-		{ kind: "input", id: "3", author: "Chief", mine: false, text: "From another session", files: [] },
+		{ kind: "input", id: "1", author: "Goku", mine: true, authorKind: "person", text: "Plan the garden", files: [] },
+		{ kind: "input", id: "2", author: "Bots", mine: false, authorKind: "plugin", plugin: true, text: "A bot posted", files: [] },
+		{ kind: "input", id: "3", author: "Chief", mine: false, authorKind: "agent", session: "s1", text: "From another session", files: [] },
 		// An automation's scheduled prompt and every other plugin's send are messages people see.
-		{ kind: "input", id: "4", author: "Schedule: Morning", mine: false, text: "Do the scheduled task", files: [] },
-		{ kind: "input", id: "5", author: "Comms", mine: false, text: "From comms", files: [] },
-		{ kind: "input", id: "6", author: "Polls", mine: false, text: "From another plugin", files: [] },
+		{ kind: "input", id: "4", author: "Schedule: Morning", mine: false, authorKind: "plugin", text: "Do the scheduled task", files: [] },
+		{ kind: "input", id: "5", author: "Comms", mine: false, authorKind: "plugin", text: "From comms", files: [] },
+		{ kind: "input", id: "6", author: "Polls", mine: false, authorKind: "plugin", text: "From another plugin", files: [] },
 		// Another person's message is not mine.
-		{ kind: "input", id: "7", author: "Ann", mine: false, text: "Another person's message", files: [] },
+		{ kind: "input", id: "7", author: "Ann", mine: false, authorKind: "person", text: "Another person's message", files: [] },
+	]);
+});
+
+it("names the sender's kind and the conversation or session a tap opens", () => {
+	const items = itemsOf([
+		said("1", { kind: "subagent", conversation: "42", name: "reviewer", outcome: "answered" }, "All good"),
+		said("2", { kind: "subagent", conversation: "43", name: "scout", outcome: "failed" }, "Lost the trail"),
+		said("3", { kind: "subagent", conversation: "44", name: "stopped", outcome: "stopped" }, "Stopped"),
+		said("4", { kind: "conversation", conversation: "45", name: "sibling" }, "From a sibling"),
+		said("5", { kind: "conversation", conversation: "46", name: "Chief", main: true }, "From the main agent"),
+		said("6", { kind: "agent", session: "menu-1", name: "Chief" }, "From another session"),
+		said("7", { kind: "plugin", plugin: "howaboua.bots", name: "Bots" }, "A bot posted"),
+		// A kind this version doesn't know stays words with a sender: no kind, no conversation.
+		said("8", { kind: "robot", conversation: "47", name: "Robo" }, "Who?"),
+	]);
+	assert.deepEqual(
+		items.map((item) =>
+			item.kind === "input"
+				? [item.id, item.authorKind, item.conversation, item.session, item.outcome, item.mine]
+				: item.kind,
+		),
+		[
+			["1", "subagent", "42", undefined, "answered", false],
+			["2", "subagent", "43", undefined, "failed", false],
+			["3", "subagent", "44", undefined, "stopped", false],
+			["4", "conversation", "45", undefined, undefined, false],
+			["5", "conversation", "46", undefined, undefined, false],
+			["6", "agent", undefined, "menu-1", undefined, false],
+			["7", "plugin", undefined, undefined, undefined, false],
+			["8", undefined, undefined, undefined, undefined, false],
+		],
+	);
+});
+
+it("leaves out a malformed sender record's fields that aren't one, never a throw", () => {
+	const items = itemsOf([
+		// Not a conversation key, and not an outcome: the app would ask for a conversation that cannot exist.
+		said("1", { kind: "subagent", conversation: "../2", name: "x", outcome: "exploded" }, "A"),
+		said("2", { kind: "conversation", conversation: 42, name: "y" }, "B"),
+		said("3", { kind: "subagent", conversation: "0", name: "z", outcome: "answered" }, "C"),
+		said("4", { kind: "agent", session: 7, name: "w" }, "D"),
+	]);
+	assert.deepEqual(items, [
+		{ kind: "input", id: "1", author: "x", mine: false, authorKind: "subagent", text: "A", files: [] },
+		{ kind: "input", id: "2", author: "y", mine: false, authorKind: "conversation", text: "B", files: [] },
+		{ kind: "input", id: "3", author: "z", mine: false, authorKind: "subagent", outcome: "answered", text: "C", files: [] },
+		{ kind: "input", id: "4", author: "w", mine: false, authorKind: "agent", text: "D", files: [] },
 	]);
 });
 
@@ -111,7 +159,7 @@ it("draws a bot's notices and its nod as quiet notices, and keeps its own input 
 		{ kind: "notice", id: "8", icon: "bot", text: "Digger is here now" },
 		{ kind: "notice", id: "9", icon: "bot", text: "No bot called Digger" },
 		{ kind: "notice", id: "10", icon: "bot", text: "Bot 👍" },
-		{ kind: "input", id: "11", author: "Bots", mine: false, plugin: true, text: "This chat is a bot now.", files: [] },
+		{ kind: "input", id: "11", author: "Bots", mine: false, authorKind: "plugin", plugin: true, text: "This chat is a bot now.", files: [] },
 	]);
 });
 
@@ -278,7 +326,7 @@ it("draws a widget's send as the widget, not as the words the agent was sent", (
 	);
 	assert.deepEqual(items, [
 		{ kind: "widget", id: "1", author: "Goku", mine: true, widget: "w1", name: "Counter", version: 2, json: '{"clicks":3}' },
-		{ kind: "input", id: "2", author: "Goku", mine: true, text: "<widget-send>{}</widget-send>", files: [] },
+		{ kind: "input", id: "2", author: "Goku", mine: true, authorKind: "person", text: "<widget-send>{}</widget-send>", files: [] },
 		{ kind: "widget", id: "3", author: "Ann", mine: false, widget: "w1", name: "Counter", version: 1, json: "{}" },
 	]);
 });
