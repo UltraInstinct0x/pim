@@ -693,12 +693,6 @@ nonisolated private struct MarkdownParser {
                         break
                     }
                     let next = lines[k]
-                    if let nextMarker = listMarker(next.text), sameList(nextMarker, first) {
-                        loose = true
-                        j = k
-                        itemEnded = true
-                        break
-                    }
                     if leadingWhitespace(next.text).columns >= marker.contentIndent {
                         for b in j..<k {
                             itemLines.append(SourceLine(text: "", number: lines[b].number, steppable: false))
@@ -706,6 +700,12 @@ nonisolated private struct MarkdownParser {
                         }
                         j = k
                         continue
+                    }
+                    if let nextMarker = listMarker(next.text), sameList(nextMarker, first) {
+                        loose = true
+                        j = k
+                        itemEnded = true
+                        break
                     }
                     j = k
                     itemEnded = true
@@ -1275,6 +1275,7 @@ nonisolated enum QuoteText {
     static func blockquote(_ markdown: String) -> String {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let text = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
         return text.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> \($0)" }.joined(separator: "\n")
     }
 

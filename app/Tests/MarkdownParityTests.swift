@@ -309,12 +309,16 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertEqual(String(tilde.characters), "gone and ~one~")
         let gone = try XCTUnwrap(tilde.runs.first { String(tilde[$0.range].characters) == "gone" })
         XCTAssertTrue(gone.inlinePresentationIntent?.contains(.strikethrough) == true)
-        let one = try XCTUnwrap(tilde.runs.first { String(tilde[$0.range].characters) == "~one~" })
-        XCTAssertFalse(one.inlinePresentationIntent?.contains(.strikethrough) == true)
+        // The single-tilde words keep their tildes and are not struck through.
+        XCTAssertFalse(tilde.runs.contains { run in
+            run.inlinePresentationIntent?.contains(.strikethrough) == true && String(tilde[run.range].characters).contains("one")
+        })
     }
 
     func testQuoteHelpers() {
         XCTAssertEqual(QuoteText.blockquote("one\n\ntwo"), "> one\n>\n> two")
+        XCTAssertEqual(QuoteText.blockquote(""), "")
+        XCTAssertEqual(QuoteText.inserted("", into: "draft"), "draft")
         XCTAssertEqual(QuoteText.inserted("> a\n> b", into: ""), "> > a\n> > b\n\n")
         XCTAssertEqual(QuoteText.inserted("hi", into: "draft"), "draft\n\n> hi\n\n")
         XCTAssertEqual(QuoteText.inserted("hi", into: "draft\n\n"), "draft\n\n> hi\n\n")
