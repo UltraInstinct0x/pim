@@ -18,10 +18,19 @@ final class SessionsModel {
     /// Each session's composer, kept while the app runs so a draft is still there after leaving the chat and coming
     /// back; the words typed are also kept on disk for the next start.
     @ObservationIgnored private var drafts: [String: ComposerDraft] = [:]
-    @ObservationIgnored private var savedDrafts: [String: String]
+    @ObservationIgnored private var savedDrafts: [String: SavedDraft]
     /// What one kept draft holds, and how many are kept: a message's worth, never a pile.
     private static let draftLength = 10_000
     private static let draftCount = 40
+
+    /// What one session's kept draft holds: the words typed and the quote waiting above them.
+    nonisolated struct SavedDraft: Codable, Equatable, Sendable {
+        var text: String
+        var quote: ComposerQuote?
+
+        var isEmpty: Bool { text.isEmpty && quote == nil }
+    }
+
     /// Sessions that are archived (not gone): their drafts stay, a deleted session's don't.
     @ObservationIgnored private var archivedIds: Set<String> = []
     @ObservationIgnored private var lookedArchived = false
@@ -33,7 +42,12 @@ final class SessionsModel {
         let kept = cache.read(Home.self, "home")
         home = kept ?? Home()
         documents = cache.read([DocumentRow].self, "documents") ?? []
-        savedDrafts = cache.read([String: String].self, "drafts") ?? [:]
+        if let kept = cache.read([String: SavedDraft].self, "drafts") {
+            savedDrafts = kept
+        } else {
+            // A draft written before quotes had a chip of their own: its words only.
+            savedDrafts = (cache.read([String: String].self, "drafts") ?? [:]).mapValues { SavedDraft(text: $0, quote: nil) }
+        }
         loaded = kept != nil
         // Widgets at once have what the app opens with, before the first read lands; a snapshot a background look
         // left is newer than the cache and stays.
@@ -45,7 +59,13 @@ final class SessionsModel {
     func draft(for session: String) -> ComposerDraft {
         if let draft = drafts[session] { return draft }
         let draft = ComposerDraft()
-        draft.text = String((savedDrafts[session] ?? "").prefix(Self.draftLength))
+        if let kept = savedDrafts[session] {
+            draft.text = String(kept.text.prefix(Self.draftLength))
+            if let quote = kept.quote {
+                let text = QuoteText.fitted(quote.text, limit: Self.draftLength)
+                draft.quote = text.isEmpty ? nil : ComposerQuote(text: text, source: quote.source)
+            }
+        }
         drafts[session] = draft
         return draft
     }
@@ -54,10 +74,14 @@ final class SessionsModel {
     /// sessions that still exist (in Home or Archived). Written for reading only while the device is unlocked.
     func saveDrafts() {
         var all = savedDrafts
-        for (key, draft) in drafts { all[key] = draft.text }
-        all = all.compactMapValues { text -> String? in
-            let kept = String(text.prefix(Self.draftLength))
-            return kept.isEmpty ? nil : kept
+        for (key, draft) in drafts {
+            let text = String(draft.text.prefix(Self.draftLength))
+            let quote = draft.quote.flatMap { quote -> ComposerQuote? in
+                let kept = QuoteText.fitted(quote.text, limit: Self.draftLength)
+                return kept.isEmpty ? nil : ComposerQuote(text: kept, source: quote.source)
+            }
+            let kept = SavedDraft(text: text, quote: quote)
+            all[key] = kept.isEmpty ? nil : kept
         }
         if lookedArchived {
             let live = Set(home.sessions.map(\.id)).union(archivedIds)
@@ -95,14 +119,14 @@ final class SessionsModel {
     func session(_ id: String?) -> SessionRow? { home.sessions.first { $0.id == id } }
     func questions(in session: String) -> [Question] { questions.filter { $0.session == session } }
 
-    /// Quotes an answer into the session's composer: a blockquote of it after what is written, ready for a reply.
-    /// The quote is cut short when needed to keep the draft within the length the app keeps on disk: quoting a long
-    /// answer must not push the draft past it, where a restart would cut it in the middle.
-    func quote(_ markdown: String, for session: String) {
+    /// Quotes a message into the session's composer: it waits there as a reference chip above the field (as Pi Roam's
+    /// composer does with a quote) and is sent as a blockquote ahead of the reply. The quote is cut short when needed
+    /// to keep the draft within the length the app keeps on disk. A second quote replaces the chip's words.
+    func quote(_ markdown: String, source: String? = nil, for session: String) {
+        let kept = QuoteText.fitted(markdown, limit: Self.draftLength)
+        guard !kept.isEmpty, !session.isEmpty else { return }
         let draft = draft(for: session)
-        let quoted = QuoteText.inserted(markdown, into: draft.text, limit: Self.draftLength)
-        guard quoted != draft.text else { return }
-        draft.text = quoted
+        draft.quote = ComposerQuote(text: kept, source: source)
         draft.quoteRequests += 1
     }
 

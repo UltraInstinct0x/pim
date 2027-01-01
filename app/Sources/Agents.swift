@@ -111,7 +111,7 @@ struct QuestionCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text(inlineMarkdown(question.question)).font(.pi(.body).weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            InlineText(question.question).font(.pi(.body).weight(.medium)).fixedSize(horizontal: false, vertical: true)
             if !question.why.isEmpty { Text(question.why).font(.pi(.subheadline)).foregroundStyle(.secondary) }
             if !question.answerable {
                 if PiPage.works {

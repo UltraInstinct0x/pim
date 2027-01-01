@@ -198,21 +198,48 @@ struct ItemView: View {
     var tail = ""
     /// Inside a subagent's thread shown in the chat: a report there is its sender line and words, not another thread.
     var nested = false
+    @Environment(SessionsModel.self) private var model
+    @State private var tools: MessageTools?
 
     var body: some View {
-        switch item.kind {
-        case .input: input
-        case .answer:
-            VStack(alignment: .leading, spacing: 6) {
-                MarkdownText(item.text ?? "")
-                if !draftKey.isEmpty {
-                    AnswerFoot(text: item.text ?? "", at: item.at, draftKey: draftKey)
+        Group {
+            switch item.kind {
+            case .input: input
+            case .answer:
+                VStack(alignment: .leading, spacing: 6) {
+                    MarkdownText(item.text ?? "", selectable: false)
+                        .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                    if !draftKey.isEmpty {
+                        AnswerFoot(text: item.text ?? "", at: item.at, draftKey: draftKey, source: origin)
+                    }
                 }
+            case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
+            case .widget: WidgetCard(item: item, session: session)
+            case .notice: NoticeRow(item: item)
             }
-        case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
-        case .widget: WidgetCard(item: item, session: session)
-        case .notice: NoticeRow(item: item)
         }
+        .sheet(item: $tools) { tools in
+            MessageToolsSheet(message: tools.text, source: tools.source, canQuote: !draftKey.isEmpty) { quoted in
+                model.quote(quoted, source: tools.source, for: draftKey)
+            }
+        }
+    }
+
+    /// Who said the message and when, named on its quote chip.
+    private var origin: String {
+        let who: String
+        if item.kind == .answer { who = "Pi" }
+        else if item.mine == true { who = "You" }
+        else { who = item.senderName }
+        guard let at = item.at else { return who }
+        return "\(who) · \(AnswerTime.label(at))"
+    }
+
+    /// Opens the message's writing tools (Copy, Quote) with its words selectable.
+    private func openTools() {
+        let text = item.text ?? ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        tools = MessageTools(text: text, source: origin)
     }
 
     @ViewBuilder private var input: some View {
@@ -232,6 +259,7 @@ struct ItemView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 20))
+                    .onLongPressGesture(minimumDuration: 0.35) { openTools() }
             }
         }
         .padding(.leading, 44)
@@ -241,13 +269,14 @@ struct ItemView: View {
     /// Someone else's: on the left, under who sent it. A subagent's report is its thread; the rest their words.
     @ViewBuilder private var theirs: some View {
         if item.authorKind == .subagent, let conversation = item.conversation, !conversation.isEmpty, !nested {
-            SubagentThread(item: item, session: session)
+            SubagentThread(item: item, session: session, draftKey: draftKey)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 SenderLine(item: item, session: session)
                 ForEach(item.files ?? [], id: \.path) { SentFileView(file: $0, session: session) }
                 if let text = item.text, !text.isEmpty {
-                    Text(text).textSelection(.enabled)
+                    Text(text)
+                        .onLongPressGesture(minimumDuration: 0.35) { openTools() }
                 }
             }
             .padding(.trailing, 44)

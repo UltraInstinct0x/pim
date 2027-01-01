@@ -53,7 +53,7 @@ struct DocumentLine: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(document.name).font(.pi(.body).weight(.semibold)).lineLimit(2)
                     if let next = document.next {
-                        Text(inlineMarkdown(next.text)).foregroundStyle(.secondary).lineLimit(1)
+                        InlineText(next.text).foregroundStyle(.secondary).lineLimit(1)
                     } else if document.isGoal {
                         Text("Done").foregroundStyle(.secondary)
                     }
@@ -109,7 +109,7 @@ struct NextStep: View {
             }
             Button { open(.document(document)) } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(inlineMarkdown(step.text)).lineLimit(2).strikethrough(checked)
+                    InlineText(step.text).lineLimit(2).strikethrough(checked)
                     Text(document.name).font(.pi(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
