@@ -112,11 +112,9 @@ final class AppModel {
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: String?
     @State private var tab: Tabs
     @State private var asked: [Route]?
-    @State private var keyboardShown = false
 
     enum Tabs { case hosts, home, goals, all }
 
@@ -127,7 +125,7 @@ struct MainView: View {
     var body: some View {
         Group {
             if let current = model.hosts.first(where: { $0.id == selected }) ?? model.hosts.first {
-                tabs(current)
+                HostTabs(current: current, tab: $tab, asked: $asked, show: show)
                     // Navigation paths, drafts and selections belong to exactly one host.
                     .id(current.id)
                     .environment(current)
@@ -174,7 +172,10 @@ struct MainView: View {
         .onChange(of: phase) { _, now in
             if now == .background {
                 Notifier.schedule()
-                for host in model.hosts { Notifier.left(host.client) }
+                for host in model.hosts {
+                    Notifier.left(host.client)
+                    host.saveDrafts()
+                }
             }
         }
         .alert("Couldn’t remove host", isPresented: Binding(
@@ -188,25 +189,52 @@ struct MainView: View {
         tab = .home
     }
 
-    private func tabs(_ current: SessionsModel) -> some View {
+}
+
+/// The tabs of one host, each with its stack, and the composer docked in the tab bar on the screens that have one.
+private struct HostTabs: View {
+    let current: SessionsModel
+    @Binding var tab: MainView.Tabs
+    @Binding var asked: [Route]?
+    let show: (String, Route?) -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var homePath: [Route] = []
+    @State private var goalsPath: [Route] = []
+    @State private var allPath: [Route] = []
+    @State private var homeComposer = NewSessionComposerState()
+    @State private var spaceComposers: [String: NewSessionComposerState] = [:]
+    @State private var goalsComposer = NewSessionComposerState()
+    @State private var keyboardShown = false
+
+    var body: some View {
         TabView(selection: $tab) {
             Tab("Hosts", systemImage: "server.rack", value: .hosts) {
                 HostsView(show: show)
             }
             .badge(model.hosts.reduce(0) { $0 + $1.needed })
             Tab("Home", systemImage: "square.grid.2x2", value: .home) {
-                SessionStack(asked: $asked) { HomeView() }
+                SessionStack(path: homePathBinding) { HomeView() }
             }
             .badge(current.needed)
             Tab("Goals", systemImage: "checklist", value: .goals) {
-                SessionStack { GoalsView() }
+                SessionStack(path: $goalsPath) { GoalsView() }
             }
             Tab("All", systemImage: "list.bullet", value: .all) {
-                SessionStack { SessionsView() }
+                SessionStack(path: $allPath) { SessionsView() }
             }
         }
         .tint(.primary)
         .tabBarMinimizeBehavior(reduceMotion ? .never : .onScrollDown)
+        // Kept enabled while the editor is open: changing it as the editor comes and goes makes a pushed screen's
+        // zoom transition play again over it.
+        .pimBottomAccessory(enabled: composer != nil) {
+            if let composer, !composer.draft.editing { composerView(composer, style: .dock) }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let composer, composer.draft.editing { composerView(composer, style: .editor) }
+        }
         .environment(\.pimKeyboardShown, keyboardShown)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
             let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
@@ -216,6 +244,60 @@ struct MainView: View {
             keyboardShown = false
         }
         .sensoryFeedback(.selection, trigger: tab)
+        .onChange(of: asked, initial: true) { _, route in
+            guard let route else { return }
+            setHomePath(route)
+            asked = nil
+        }
+    }
+
+    /// Home's stack: a space is given its composer as it is entered, so a draft and a pick stay with its space.
+    private var homePathBinding: Binding<[Route]> {
+        Binding(get: { homePath }, set: { setHomePath($0) })
+    }
+
+    private func setHomePath(_ path: [Route]) {
+        if let last = path.last, case .space(let place) = last {
+            let key = place?.id ?? ""
+            if spaceComposers[key] == nil { spaceComposers[key] = NewSessionComposerState() }
+        }
+        homePath = path
+    }
+
+    /// The composer of the screen shown, when it has one: Home, a space, or Goals.
+    private var composer: NewSessionComposerState? {
+        switch tab {
+        case .home:
+            guard let last = homePath.last else { return homeComposer }
+            if case .space(let place) = last { return spaceComposers[place?.id ?? ""] }
+            return nil
+        case .goals: return goalsPath.isEmpty ? goalsComposer : nil
+        default: return nil
+        }
+    }
+
+    @ViewBuilder
+    private func composerView(_ state: NewSessionComposerState, style: ComposerStyle) -> some View {
+        switch tab {
+        case .home:
+            if let last = homePath.last {
+                if case .space(let place) = last, let state = spaceComposers[place?.id ?? ""] {
+                    NewSessionComposer(state, place: place, style: style) { id in
+                        setHomePath(homePath + [.session(id: id, name: "New session")])
+                    }
+                }
+            } else {
+                NewSessionComposer(state, style: style) { id in
+                    setHomePath(homePath + [.session(id: id, name: id == current.home.chief ? "Chief" : "New session")])
+                }
+            }
+        case .goals:
+            NewSessionComposer(state, prompt: "A goal for Pi to plan", asks: GoalsView.plan, style: style) { id in
+                goalsPath.append(.session(id: id, name: "New goal"))
+            }
+        default:
+            EmptyView()
+        }
     }
 }
 
@@ -234,13 +316,12 @@ enum Route: Hashable {
 }
 
 struct SessionStack<Root: View>: View {
-    @State private var path: [Route] = []
-    @Binding var asked: [Route]?
+    @Binding var path: [Route]
     @ViewBuilder let root: Root
     @Namespace private var zoom
 
-    init(asked: Binding<[Route]?> = .constant(nil), @ViewBuilder root: () -> Root) {
-        _asked = asked
+    init(path: Binding<[Route]>, @ViewBuilder root: () -> Root) {
+        _path = path
         self.root = root()
     }
 
@@ -261,11 +342,6 @@ struct SessionStack<Root: View>: View {
         }
         .environment(\.open, OpenRoute { path.append($0) })
         .environment(\.zoom, zoom)
-        .onChange(of: asked, initial: true) { _, route in
-            guard let route else { return }
-            path = route
-            asked = nil
-        }
     }
 }
 
@@ -294,6 +370,19 @@ private struct PimTabs: ViewModifier {
 extension View {
     func pimTabs(hidden: Bool = false) -> some View {
         modifier(PimTabs(hidden: hidden))
+    }
+
+    /// The tab bar's bottom accessory: above the tabs while the bar is open, and beside the one tab left when it is
+    /// collapsed. Left out while `enabled` is false.
+    @ViewBuilder
+    func pimBottomAccessory<Content: View>(enabled: Bool, @ViewBuilder content: () -> Content) -> some View {
+        if #available(iOS 26.1, *) {
+            tabViewBottomAccessory(isEnabled: enabled, content: content)
+        } else if enabled {
+            tabViewBottomAccessory(content: content)
+        } else {
+            self
+        }
     }
 
     @ViewBuilder

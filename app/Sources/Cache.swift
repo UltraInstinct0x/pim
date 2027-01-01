@@ -13,10 +13,13 @@ nonisolated struct Cache {
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    func write(_ value: some Encodable, _ name: String) {
+    /// Writes the value atomically. `guarded`: readable only while the device is unlocked (a draft, not a screen).
+    func write(_ value: some Encodable, _ name: String, guarded: Bool = false) {
         guard !name.contains("/") else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        let options: Data.WritingOptions = guarded
+            ? [.atomic, .completeFileProtection]
+            : [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         try? JSONEncoder().encode(value).write(to: folder.appending(path: name), options: options)
     }
 

@@ -73,8 +73,13 @@ final class PicturesUITests: XCTestCase {
 
     @MainActor
     private func askChief(_ app: XCUIApplication) {
+        // At rest the home composer is a dock named with its prompt; tapping it opens the field above the keyboard.
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == 'Ask your chief'")).firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        if !field.waitForExistence(timeout: 2) {
+            let dock = app.buttons.matching(NSPredicate(format: "label == 'Ask your chief'")).firstMatch
+            if dock.waitForExistence(timeout: 5) { dock.tap() }
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         rest(0.6)
         field.typeText("How is everything?")
