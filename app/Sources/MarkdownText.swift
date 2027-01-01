@@ -52,6 +52,7 @@ struct MarkdownText: View {
                     ScrollView(.horizontal) { Text(code).font(.footnote.monospaced()).padding(12) }
                         .scrollIndicators(.hidden)
                         .background(.fill.quaternary, in: .rect(cornerRadius: 10))
+                case .genui(let raw): GenuiFenceView(raw: raw)
                 }
             }
         }
@@ -78,11 +79,13 @@ nonisolated enum Block: Equatable {
     case table([[String]])
     case quote(String)
     case code(String)
+    /// A `dsh-ui` fence's body: Pi Roam's Generative UI, which the app draws itself (`Genui.swift`, `GenuiView.swift`).
+    case genui(String)
 
     static func parse(_ source: String) -> [Block] {
         var blocks: [Block] = []
         var paragraph: [String] = []
-        var code: [String]?
+        var code: (language: String, lines: [String])?
         var table: [String] = []
         func endText() {
             if !paragraph.isEmpty { blocks.append(.text(paragraph.joined(separator: "\n"))) }
@@ -94,14 +97,15 @@ nonisolated enum Block: Equatable {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 if let open = code {
-                    blocks.append(.code(open.joined(separator: "\n")))
+                    blocks.append(fenced(open.language, open.lines.joined(separator: "\n")))
                     code = nil
                 } else {
                     endText()
-                    code = []
+                    code = (String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces), [])
                 }
-            } else if code != nil {
-                code?.append(line)
+            } else if var open = code {
+                open.lines.append(line)
+                code = open
             } else if trimmed.isEmpty {
                 endText()
             } else if trimmed.hasPrefix("|") {
@@ -126,9 +130,14 @@ nonisolated enum Block: Equatable {
             }
         }
         // An answer still being written may end inside a code block.
-        if let code { blocks.append(.code(code.joined(separator: "\n"))) }
+        if let code { blocks.append(fenced(code.language, code.lines.joined(separator: "\n"))) }
         endText()
         return blocks
+    }
+
+    /// A fenced block by its language: a `dsh-ui` fence is a Generative UI block, anything else stays code.
+    private static func fenced(_ language: String, _ body: String) -> Block {
+        GenuiFence.isGenui(language: language) ? .genui(body) : .code(body)
     }
 
     /// A table's cells, without the line under its header.

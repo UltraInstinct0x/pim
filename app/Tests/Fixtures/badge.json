@@ -1,0 +1,5 @@
+{
+  "items": [
+    { "type": "badge", "label": "Passing", "tone": "success", "icon": "✓" }
+  ]
+}

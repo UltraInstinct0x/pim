@@ -1,0 +1,22 @@
+{
+  "items": [
+    { "type": "input", "id": "services", "label": "Find a service", "placeholder": "name or state" },
+    {
+      "type": "table",
+      "filter": "services",
+      "columns": ["Service", "P95 (ms)", "Change", "Load", "State"],
+      "types": ["text", "num", "delta", "bar", "badge"],
+      "rows": [
+        ["Gateway", 128, "-4.1%", 40, "ok"],
+        ["Search", 190, "+2.3%", 71, "watch"],
+        ["Billing", 250, "+9.8%", 88, "high"]
+      ],
+      "total": true,
+      "details": [
+        null,
+        [{ "type": "keyvalue", "pairs": [{ "key": "Owner", "value": "Platform" }] }],
+        [{ "type": "text", "content": "Slow since the index was rebuilt." }]
+      ]
+    }
+  ]
+}

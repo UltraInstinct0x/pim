@@ -1,0 +1,11 @@
+{
+  "items": [
+    {
+      "type": "row",
+      "items": [
+        { "type": "col", "width": 40, "gap": 6, "items": [{ "type": "text", "content": "Left column, 40%" }] },
+        { "type": "col", "gap": 6, "items": [{ "type": "text", "content": "Right column" }] }
+      ]
+    }
+  ]
+}

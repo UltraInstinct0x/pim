@@ -43,7 +43,23 @@ targets:
     dependencies: [{ target: Roam }]
     settings:
       base: { PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID).uitests, GENERATE_INFOPLIST_FILE: YES, SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated }
+  # What the app's own code reads: the Generative UI decoder and the fences, against JSON fixtures.
+  RoamTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: Roam }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID).tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Roam.app/Roam
+        BUNDLE_LOADER: $(TEST_HOST)
 schemes:
   Roam:
     build: { targets: { Roam: all } }
     test: { targets: [RoamUITests] }
+  RoamTests:
+    build: { targets: { RoamTests: all } }
+    test: { targets: [RoamTests] }
