@@ -309,10 +309,11 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         XCTAssertEqual(String(tilde.characters), "gone and ~one~")
         let gone = try XCTUnwrap(tilde.runs.first { String(tilde[$0.range].characters) == "gone" })
         XCTAssertTrue(gone.inlinePresentationIntent?.contains(.strikethrough) == true)
-        // The single-tilde words keep their tildes and are not struck through.
-        XCTAssertFalse(tilde.runs.contains { run in
-            run.inlinePresentationIntent?.contains(.strikethrough) == true && String(tilde[run.range].characters).contains("one")
-        })
+        // Only the ~~ pair is struck through; the single-tilde words keep their tildes.
+        let struck = tilde.runs
+            .filter { $0.inlinePresentationIntent?.contains(.strikethrough) == true }
+            .map { String(tilde[$0.range].characters) }
+        XCTAssertEqual(struck, ["gone"])
     }
 
     func testQuoteHelpers() {
