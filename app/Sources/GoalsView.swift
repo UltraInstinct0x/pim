@@ -15,9 +15,11 @@ struct GoalsView: View {
                 ContentUnavailableView("No goals yet", systemImage: "checklist", description: Text("Say what you want to get done. Pi writes the plan, and you check it off."))
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             NewSessionComposer(prompt: "A goal for Pi to plan", asks: Self.plan) { open(.session(id: $0, name: "New goal")) }
         }
+        .pimTabs()
         .onCanvas()
         .navigationSubtitle(model.label)
         .navigationTitle("Goals")

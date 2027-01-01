@@ -3,59 +3,36 @@ import SwiftUI
 /// The message box's model button: which model answers here, and the way to another.
 struct ModelButton: View {
     let target: SessionsModel.ModelTarget
+    let compact: Bool
     @Environment(SessionsModel.self) private var model
     @Environment(\.scenePhase) private var phase
     @State private var picks = false
 
     var body: some View {
         let list = model.models[target]
+        let name = list?.chosen?.name ?? (list == nil ? "Model" : "Choose a model")
         Button { picks = true } label: {
-            HStack(spacing: 4) {
-                Text(list?.chosen?.name ?? (list == nil ? "Model" : "Choose a model")).lineLimit(1)
-                Image(systemName: "chevron.down").font(.pi(.caption2).weight(.semibold))
+            HStack(spacing: 5) {
+                ProviderMark(provider: list?.provider)
+                if !compact {
+                    Text(name).lineLimit(1)
+                    if let hint = list?.thinkingHint {
+                        Text("· \(hint)")
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                }
             }
             .font(.pi(.subheadline))
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Model")
-        .accessibilityValue(list?.chosen?.name ?? "")
-        // Read again on coming back: it may have been changed on the Mac. A failure shows in the picker.
-        .task(id: [AnyHashable(target), AnyHashable(phase)]) { if phase == .active { try? await model.loadModels(target) } }
-        .sheet(isPresented: $picks) { ModelPicker(target: target) }
-    }
-}
-
-/// The model at rest: one small button on the right of the composer, the maker's mark and a hint of how hard it
-/// thinks. A tap opens the same picker the full button does.
-struct ModelMark: View {
-    let target: SessionsModel.ModelTarget
-    @Environment(SessionsModel.self) private var model
-    @Environment(\.scenePhase) private var phase
-    @State private var picks = false
-
-    var body: some View {
-        let list = model.models[target]
-        Button { picks = true } label: {
-            HStack(spacing: 3) {
-                ProviderMark(provider: list?.provider)
-                if let hint = list?.thinkingHint {
-                    Text(hint)
-                        .font(.pi(.caption2).weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
             .padding(.horizontal, 6)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Model")
-        .accessibilityValue(list?.chosen?.name ?? "")
+        .accessibilityValue([list?.chosen?.name, list?.thinkingHint].compactMap { $0 }.joined(separator: ", "))
         // Read again on coming back: it may have been changed on the Mac. A failure shows in the picker.
         .task(id: [AnyHashable(target), AnyHashable(phase)]) { if phase == .active { try? await model.loadModels(target) } }
         .sheet(isPresented: $picks) { ModelPicker(target: target) }

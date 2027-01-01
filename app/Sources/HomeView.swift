@@ -43,6 +43,7 @@ struct HomeView: View {
         .safeAreaInset(edge: .bottom) {
             NewSessionComposer { open(.session(id: $0, name: $0 == model.home.chief ? "Chief" : "New session")) }
         }
+        .pimTabs()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 AppsButton()

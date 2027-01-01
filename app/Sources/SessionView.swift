@@ -83,7 +83,8 @@ struct SessionView: View {
                 Composer(
                     prompt: agent == nil ? "Message Pi" : "Message \(name)",
                     working: transcript?.working == true,
-                    onStop: { try await model.client.stop(id, agent: agent) }
+                    onStop: { try await model.client.stop(id, agent: agent) },
+                    modelTarget: agent == nil ? .session(id) : nil
                 ) { text, files, requestId, after in
                     let before = pending
                     pending = (text, files, inputs(items))
@@ -97,11 +98,7 @@ struct SessionView: View {
                         throw error
                     }
                     await Notifier.askOnce()
-                } controls: {
-                    if agent == nil { ModelButton(target: .session(id)) }
-                } resting: {
-                    if agent == nil { ModelMark(target: .session(id)) }
-                }
+                } destination: { EmptyView() }
             }
             .animation(.snappy, value: atEnd)
         }

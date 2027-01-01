@@ -42,7 +42,7 @@ struct SessionsView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { if selects { actions } }
-        .toolbarVisibility(selects ? .hidden : .automatic, for: .tabBar)
+        .pimTabs(hidden: selects)
         .sensoryFeedback(.selection, trigger: chosen)
         .sheet(isPresented: $starts) {
             NewSessionSheet(place: nil) { id in
@@ -143,7 +143,7 @@ struct WriteToAll: View {
                         dismiss()
                         onSent()
                         Task { await model.refresh() }
-                    } controls: { EmptyView() } resting: { EmptyView() }
+                    } destination: { EmptyView() }
                 }
                 .navigationTitle("Message all")
                 .navigationBarTitleDisplayMode(.inline)
