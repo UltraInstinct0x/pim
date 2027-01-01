@@ -1,4 +1,6 @@
+import Combine
 import SwiftUI
+import UIKit
 import UserNotifications
 
 @main
@@ -107,9 +109,11 @@ final class AppModel {
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: String?
     @State private var tab: Tabs
     @State private var asked: [Route]?
+    @State private var keyboardShown = false
 
     enum Tabs { case hosts, home, goals, all }
 
@@ -190,6 +194,15 @@ struct MainView: View {
             }
         }
         .tint(.primary)
+        .tabBarMinimizeBehavior(reduceMotion ? .never : .onScrollDown)
+        .environment(\.pimKeyboardShown, keyboardShown)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
+            let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            keyboardShown = (frame?.height ?? 0) > 120
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardShown = false
+        }
         .sensoryFeedback(.selection, trigger: tab)
     }
 }
@@ -248,9 +261,23 @@ extension EnvironmentValues {
     @Entry var open = OpenRoute()
     /// The stack's zoom from a card to its screen.
     @Entry var zoom: Namespace.ID?
+    @Entry fileprivate var pimKeyboardShown = false
+}
+
+private struct PimTabs: ViewModifier {
+    let hidden: Bool
+    @Environment(\.pimKeyboardShown) private var keyboardShown
+
+    func body(content: Content) -> some View {
+        content.toolbarVisibility(hidden || keyboardShown ? .hidden : .automatic, for: .tabBar)
+    }
 }
 
 extension View {
+    func pimTabs(hidden: Bool = false) -> some View {
+        modifier(PimTabs(hidden: hidden))
+    }
+
     @ViewBuilder
     func zoomSource(_ id: String, _ zoom: Namespace.ID?) -> some View {
         if let zoom { matchedTransitionSource(id: id, in: zoom) } else { self }

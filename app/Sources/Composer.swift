@@ -2,16 +2,18 @@ import PhotosUI
 import SwiftUI
 
 /// The field messages are written in. A refused send keeps the words and says why.
-struct Composer<Controls: View>: View {
+struct Composer<Destination: View>: View {
     let prompt: String
     var working = false
     var onStop: (() async throws -> Void)?
+    var modelTarget: SessionsModel.ModelTarget? = nil
     /// Sends the text; the id is the same when the same text is tried again, so Pi takes it once.
     /// `after`: once the run under way ended, not into it.
     let onSend: (_ text: String, _ files: [Attachment], _ requestId: String, _ after: Bool) async throws -> Void
-    /// Below the words, on the left: where and on what it runs.
-    @ViewBuilder var controls: Controls
+    @ViewBuilder var destination: Destination
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
     @State private var attempt: (text: String, id: String)?
     @State private var busy = false
@@ -23,66 +25,100 @@ struct Composer<Controls: View>: View {
 
     private var isEmpty: Bool { said.isEmpty && files.isEmpty }
     private var said: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var expanded: Bool { focused || !text.isEmpty || !files.isEmpty || dictation.isOn || typeSize.isAccessibilitySize }
+    private var radius: CGFloat { expanded ? 26 : 30 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let error { Notice(text: error).padding(.horizontal, 6) }
             if dictation.isOn { DictationMeter(dictation: dictation).padding(.horizontal, 16).padding(.vertical, 6).glassEffect(.regular, in: .capsule) }
             VStack(alignment: .leading, spacing: 0) {
-                if !files.isEmpty { AttachmentStrip(files: $files) }
-                TextField(prompt, text: $text, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 10)
-                    .padding(.bottom, 4)
-                HStack(spacing: 0) {
-                    if dictation.isOn {
-                        Button { cancelDictation() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(.rect) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Discard dictation")
-                    } else {
-                        AttachMenu(files: $files, error: $error)
-                        controls
-                    }
-                    Spacer(minLength: 4)
-                    if dictation.isOn {
-                        Button { dictation.stop() } label: {
-                            Image(systemName: "checkmark").fontWeight(.semibold).frame(width: 44, height: 44).contentShape(.rect)
+                if !files.isEmpty { AttachmentStrip(files: $files).padding(.top, 4) }
+                ComposerLayout(expanded: expanded) {
+                    TextField(prompt, text: $text, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...(expanded ? 6 : 1))
+                        .focused($focused)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .accessibilitySortPriority(1)
+                    ZStack {
+                        if dictation.isOn {
+                            icon("Discard dictation", "xmark", action: cancelDictation)
+                        } else {
+                            AttachMenu(files: $files, error: $error)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Keep dictation")
-                    } else {
-                        // Also beside words already there: what is said is added to them.
-                        Button { listen() } label: { Image(systemName: "mic").frame(width: 44, height: 44).contentShape(.rect) }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dictate")
                     }
-                    if working, isEmpty, let onStop {
-                        action("Stop", "stop.fill") { try await onStop() }
-                    } else {
-                        action("Send", "arrow.up", enabled: !isEmpty) { try await send() }
-                            .contextMenu {
-                                if working, !isEmpty {
-                                    Button("Send now", systemImage: "arrow.up") { run { try await send() } }
-                                    Button("Send when it’s done", systemImage: "clock.arrow.circlepath") { run { try await send(after: true) } }
-                                }
-                            }
+                    HStack(spacing: 2) {
+                        if expanded, !dictation.isOn { destination }
+                        if let modelTarget, !dictation.isOn {
+                            ModelButton(target: modelTarget, compact: !expanded)
+                                .id(modelTarget)
+                        }
                     }
+                    .frame(minHeight: 44)
+                    icon(dictation.isOn ? "Keep dictation" : "Dictate", dictation.isOn ? "checkmark" : "mic") {
+                        if dictation.isOn { dictation.stop() } else { listen() }
+                    }
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
+                    submit
                 }
             }
-            .contentShape(.rect)
-            .onTapGesture { focused = true }
             .padding(6)
             // Not `.interactive()`: on iOS 27 such glass takes the taps meant for a menu lying over it.
-            .glassEffect(.regular.tint(Color(.secondarySystemBackground)), in: .rect(cornerRadius: 26))
-            .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(.separator) }
+            .glassEffect(.regular.tint(Color(.secondarySystemBackground).opacity(0.35)), in: .rect(cornerRadius: radius))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(.separator, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
-        .animation(.snappy, value: dictation.isOn)
+        .animation(reduceMotion ? nil : .snappy, value: expanded)
+        .animation(reduceMotion ? nil : .snappy, value: dictation.isOn)
         .sensoryFeedback(.impact(weight: .light), trigger: dictation.isOn)
         .onDisappear { dictation.stop() }
+    }
+
+    @ViewBuilder private var submit: some View {
+        if working, isEmpty, let onStop {
+            action("Stop", "stop.fill") { try await onStop() }
+        } else if !expanded {
+            Button(action: listen) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(Pixel.coral.opacity(0.35), in: .circle)
+                    .overlay { Circle().strokeBorder(Pixel.coral.opacity(0.65), lineWidth: 0.5) }
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .accessibilityLabel("Dictate")
+        } else {
+            action("Send", "arrow.up", enabled: !isEmpty) { try await send() }
+                .contextMenu {
+                    if working, !isEmpty {
+                        Button("Send now", systemImage: "arrow.up") { run { try await send() } }
+                        Button("Send when it’s done", systemImage: "clock.arrow.circlepath") { run { try await send(after: true) } }
+                    }
+                }
+        }
+    }
+
+    private func icon(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     /// Adds what is said to what is written, as it is said.
@@ -110,14 +146,14 @@ struct Composer<Controls: View>: View {
                 if busy { ProgressView().tint(.white) } else { Image(systemName: icon).fontWeight(.semibold) }
             }
             .foregroundStyle(enabled ? Color.white : .secondary)
-            .frame(width: 36, height: 36)
+            .frame(width: 40, height: 40)
             .background(enabled ? AnyShapeStyle(Pixel.action) : AnyShapeStyle(.fill), in: .circle)
             .frame(width: 44, height: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(busy || !enabled)
-        .animation(.snappy, value: enabled)
+        .animation(reduceMotion ? nil : .snappy, value: enabled)
         .accessibilityLabel(title)
     }
 
@@ -152,6 +188,40 @@ struct Composer<Controls: View>: View {
         }
         attempt = nil
         focused = false
+    }
+}
+
+/// Moves the same text field between rows without replacing its focus, selection or input session.
+private nonisolated struct ComposerLayout: Layout {
+    let expanded: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 44)).width
+        return CGSize(width: width, height: frames(width, subviews).map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(_ width: CGFloat, _ views: Subviews) -> [CGRect] {
+        let hit: CGFloat = 44
+        let micWidth: CGFloat = expanded ? hit : 0
+        let choicesRoom = max(0, width - 2 * hit - micWidth)
+        let choicesWidth = min(views[2].sizeThatFits(.unspecified).width, expanded ? choicesRoom : min(choicesRoom, hit))
+        let fieldWidth = max(0, expanded ? width - 24 : choicesRoom - choicesWidth - 4)
+        let fieldHeight = views[0].sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil)).height
+        let rowY = expanded ? fieldHeight + 4 : 0
+        return [
+            CGRect(x: expanded ? 12 : hit + 4, y: expanded ? 4 : (hit - fieldHeight) / 2, width: fieldWidth, height: fieldHeight),
+            CGRect(x: 0, y: rowY, width: hit, height: hit),
+            CGRect(x: expanded ? hit : width - hit - choicesWidth, y: rowY, width: choicesWidth, height: hit),
+            CGRect(x: width - hit - micWidth, y: rowY, width: micWidth, height: hit),
+            CGRect(x: width - hit, y: rowY, width: hit, height: hit)
+        ]
     }
 }
 
@@ -199,7 +269,7 @@ struct NewSessionComposer: View {
     }
 
     var body: some View {
-        Composer(prompt: words) { text, files, requestId, _ in
+        Composer(prompt: words, modelTarget: target) { text, files, requestId, _ in
             let id: String
             switch goal {
             case .chief:
@@ -214,7 +284,7 @@ struct NewSessionComposer: View {
             await Notifier.askOnce()
             Task { await model.refresh() }
             onStarted(id)
-        } controls: {
+        } destination: {
             if offersChief || !model.home.places.isEmpty {
                 Menu {
                     Picker("Send to", selection: Binding { goal } set: { picked = $0 }) {
@@ -230,20 +300,29 @@ struct NewSessionComposer: View {
                         .pickerStyle(.menu)
                     }
                 } label: {
-                    Group {
+                    HStack(spacing: 4) {
                         switch goal {
-                        case .chief: AppMark(size: 20)
-                        case .new(let place?): Glyph(place.id, size: 22)
-                        case .new(nil): Image(systemName: "folder").font(.pi(.body).weight(.medium))
+                        case .chief:
+                            AppMark(size: 20)
+                        case .new(let place):
+                            if let place {
+                                Glyph(place.id, size: 18)
+                                Text(place.name)
+                                    .font(.pi(.caption).weight(.semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(maxWidth: 64)
+                            } else {
+                                Image(systemName: "folder").font(.pi(.body).weight(.medium))
+                            }
                         }
                     }
-                    .frame(width: 44, height: 44)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(.rect)
                 }
                 .accessibilityLabel("Send to")
                 .accessibilityValue(words)
             }
-            ModelButton(target: target).id(target)
         }
         .task { try? await model.loadMachines() }
     }
