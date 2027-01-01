@@ -1,0 +1,83 @@
+/* The board app (board-app.tsx): four columns of cards, side by side where the pane is wide enough and
+ * stacked on a phone. Only layout and the page's own semantic tokens: the columns' and cards' colours stay
+ * the page's, so the board reads the same in light and dark. */
+
+.columns {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-medium);
+	grid-template-columns: 1fr;
+	align-items: start;
+}
+
+@container (width >= 40rem) {
+	.columns {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+.column {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	color: var(--semantic-color-text-secondary);
+}
+
+.name {
+	font: var(--semantic-typography-ui-primary);
+}
+
+.count {
+	font-variant-numeric: tabular-nums;
+}
+
+.cards {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-primary);
+	text-decoration: none;
+	min-inline-size: 0;
+}
+
+.card:hover,
+.card:focus-visible {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.cardName {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cardKind {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.cardFailure {
+	color: var(--semantic-color-text-negative);
+	font: var(--semantic-typography-ui-secondary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
