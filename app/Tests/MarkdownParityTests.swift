@@ -230,6 +230,12 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         check("<details>\n<details>x</details>y</details> after",
               [.details(summary: nil, blocks: [.details(summary: nil, blocks: [p("x")], open: false), p("y")], open: false), p("after")],
               "detailsNestedInline")
+        // A details opened later in the tail keeps its own closer; only a closer that closes nothing is dropped.
+        check("<details>a</details> mid <details>b</details>",
+              [.details(summary: nil, blocks: [p("a")], open: false), p("mid <details>b</details>")],
+              "detailsLaterOpenKept")
+        // `<detailsx>` is no details tag, in the block parser either.
+        check("<detailsx>\ntext", [p("<detailsx>\ntext")], "detailsPrefixNotTag")
     }
 
     func testTablesInsideListItemsAreLists() {
@@ -373,6 +379,14 @@ check("> a\r\n> b", [q([p("a\nb")])], "crlf")
         let bracket = inlineMarkdown("<a href=\"https://example.com\">a]b</a>")
         XCTAssertEqual(String(bracket.characters), "a]b")
         XCTAssertTrue(bracket.runs.compactMap(\.link).contains(URL(string: "https://example.com")!))
+
+        // A code span or a Markdown link inside an anchor keeps its own bracket: only a plain ] is escaped.
+        let anchorCode = inlineMarkdown("<a href=\"https://example.com\">code `a]b` end</a>")
+        XCTAssertEqual(String(anchorCode.characters), "code a]b end")
+        XCTAssertFalse(String(anchorCode.characters).contains("\\"))
+        let anchorLink = inlineMarkdown("<a href=\"https://example.com\">see [doc](https://d)</a>")
+        XCTAssertFalse(String(anchorLink.characters).contains("\\"))
+        XCTAssertTrue(String(anchorLink.characters).contains("doc"))
 
         // An autolink stays as written: a single ~ inside it is not escaped.
         let auto = inlineMarkdown("see <https://example.com/~u> now")

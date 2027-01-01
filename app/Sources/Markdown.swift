@@ -109,7 +109,11 @@ nonisolated private struct MarkdownParser {
         var i = bytes.startIndex
         while i < bytes.endIndex {
             if bytes[i] == 60, Self.matchesBytes(bytes, at: i, detailsTagBytes) {
-                opens += 1
+                let after = bytes.index(i, offsetBy: detailsTagBytes.count)
+                if after < bytes.endIndex {
+                    let next = bytes[after]
+                    if next == 62 || next == 32 || next == 9 || next == 47 { opens += 1 }
+                }
             } else if bytes[i] == 60, Self.matchesBytes(bytes, at: i, detailsCloseBytes) {
                 let after = bytes.index(i, offsetBy: detailsCloseBytes.count)
                 if after < bytes.endIndex, bytes[after] == 62 { closes += 1 }
@@ -433,7 +437,10 @@ nonisolated private struct MarkdownParser {
             let closeRange = text.range(of: "</details>", options: [.caseInsensitive], range: cursor..<text.endIndex)
             guard let closeRange, openRange == nil || closeRange.lowerBound < openRange!.lowerBound else {
                 if let openRange {
-                    depth += 1
+                    // Only a real tag (`<details …>`, `<details>`, `<details/>`) opens: `<detailsx>` is text.
+                    let after = openRange.upperBound
+                    let next: Character = after < text.endIndex ? text[after] : ">"
+                    if next == ">" || next == " " || next == "\t" || next == "/" { depth += 1 }
                     cursor = openRange.upperBound
                     continue
                 }
@@ -450,14 +457,32 @@ nonisolated private struct MarkdownParser {
         return (false, text, "", max(depth, 0))
     }
 
-    /// Drops `</details>` tags that close nothing once the disclosure is closed, so they are not shown as text.
+    /// Drops `</details>` tags that close nothing once the disclosure is closed, so they are not shown as text; a
+    /// closer for a `<details>` opened later in the text stays (its block still follows).
     private static func removingStrayDetailsCloses(_ text: String) -> String {
         guard text.range(of: "</details>", options: [.caseInsensitive]) != nil else { return text }
         var out = ""
         var rest = text[...]
-        while let range = rest.range(of: "</details>", options: [.caseInsensitive]) {
-            out += String(rest[..<range.lowerBound])
-            rest = rest[range.upperBound...]
+        var opened = 0
+        while true {
+            let open = rest.range(of: "<details", options: [.caseInsensitive])
+            let close = rest.range(of: "</details>", options: [.caseInsensitive])
+            if let close, open == nil || close.lowerBound < open!.lowerBound {
+                out += String(rest[..<close.lowerBound])
+                if opened > 0 {
+                    opened -= 1
+                    out += String(rest[close])
+                }
+                rest = rest[close.upperBound...]
+            } else if let open {
+                let after = open.upperBound
+                let next: Character = after < rest.endIndex ? rest[after] : ">"
+                if next == ">" || next == " " || next == "\t" || next == "/" { opened += 1 }
+                out += String(rest[..<after])
+                rest = rest[after...]
+            } else {
+                break
+            }
         }
         return out + String(rest)
     }
@@ -1319,13 +1344,43 @@ nonisolated enum MarkdownInline {
         return out
     }
 
-    /// Escapes `]` in the words a `<a href>` holds, so a bracket in them stays the link's text.
+    /// Escapes `]` in the words a `<a href>` holds, so a plain bracket in them stays the link's text; a code span,
+    /// an already escaped bracket and a Markdown link's own `]` (`](…)`, `][…]`) are left as they are.
     private static func escapeBracketText(_ out: inout String, from start: Int) {
         guard start >= 0, start <= out.count else { return }
         let index = out.index(out.startIndex, offsetBy: start)
-        let text = String(out[index...])
-        guard text.contains("]") else { return }
-        out = String(out[..<index]) + text.replacingOccurrences(of: "]", with: "\\]")
+        let chars = Array(out[index...])
+        guard chars.contains("]") else { return }
+        var escaped = ""
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\u{60}" {
+                var run = 0
+                while i + run < chars.count, chars[i + run] == "\u{60}" { run += 1 }
+                if let end = backtickClose(chars, from: i + run, length: run) {
+                    escaped.append(contentsOf: chars[i..<end])
+                    i = end
+                    continue
+                }
+            }
+            if ch == "\\", i + 1 < chars.count {
+                escaped.append(ch)
+                escaped.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if ch == "]" {
+                let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+                if next != "(" && next != "[" { escaped.append("\\") }
+                escaped.append(ch)
+                i += 1
+                continue
+            }
+            escaped.append(ch)
+            i += 1
+        }
+        out = String(out[..<index]) + escaped
     }
 
     /// The end of an autolink (`<https://…>`, `<a@b.c>`) starting at `<`, or nil: its text stays exactly as written.
