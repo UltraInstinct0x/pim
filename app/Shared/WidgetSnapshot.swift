@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 #if canImport(WidgetKit)
 import WidgetKit
@@ -5,7 +6,8 @@ import WidgetKit
 
 /// One Pi's Home as the app last read it, cut down to just what a widget draws: which host, when the app read it, the
 /// two counts and at most three session lines. Nothing else of Home (question texts, choices, what a tool does, the
-/// chief, places) is ever written to the shared container.
+/// chief, the list of places with their ids) is ever written to the shared container; the short place name a drawn
+/// session line shows is part of the card.
 nonisolated struct HostSnapshot: Codable, Equatable, Sendable, Identifiable {
     /// One line of the medium widget: a session's name, where it is, its state and when it was touched.
     struct Row: Codable, Equatable, Sendable, Identifiable {
@@ -73,7 +75,8 @@ nonisolated struct HostSnapshot: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// A host the app is signed in to, in the app's own order.
+/// A host the app is signed in to, in the app's own order. Only its id and short host name are shared; the full
+/// origin stays in the app.
 nonisolated struct HostRef: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let label: String
@@ -133,7 +136,7 @@ nonisolated struct WidgetStore: @unchecked Sendable {
     @discardableResult
     func save(_ accounts: [Account]) -> Bool {
         guard container != nil else { return false }
-        let refs = accounts.map { HostRef(id: $0.id, label: $0.label) }
+        let refs = accounts.map { HostRef(id: $0.id, label: HostSnapshot.shortLabel($0.label)) }
         if let old = read([HostRef].self, Self.hostsFile), old == refs { return false }
         guard write(refs, Self.hostsFile) else { return false }
         reload(at: now())
@@ -198,15 +201,20 @@ nonisolated struct WidgetStore: @unchecked Sendable {
 
     // MARK: files
 
-    /// The file a host's card lives in: its id kept clean when it is a plain word or UUID, hex-encoded otherwise, so
-    /// an id can never step outside the container.
+    /// The file a host's card lives in: its id kept clean when it is a plain word or UUID, encoded otherwise, so an
+    /// id can never step outside the container. A plain id holds only letters, digits, `-` and `_`, so the encoded
+    /// form's `home-~` can never be a plain id's file; an id too long for a file name is named by its SHA-256.
     static func hostFile(_ id: String) -> String {
         let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
         let chars = Array(id)
         if !chars.isEmpty, chars.count <= 64, chars.allSatisfy({ allowed.contains($0) }) {
             return "home-\(id).json"
         }
-        return "home-x" + id.utf8.map { String(format: "%02x", $0) }.joined() + ".json"
+        let hex = id.utf8.map { String(format: "%02x", $0) }.joined()
+        // "home-~" (6) + 232 + ".json" (5) = 243 characters, inside the 255-byte file name limit.
+        if hex.count <= 232 { return "home-~\(hex).json" }
+        let digest = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "home-~h\(digest).json"
     }
 
     private func url(_ name: String) -> URL? {

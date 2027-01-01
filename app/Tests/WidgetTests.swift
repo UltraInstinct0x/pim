@@ -205,6 +205,9 @@ struct WidgetTests {
             let b = account("https://b.example")
             expectEqual(f.store.save([a, b]), true, "hosts: first save writes")
             expectEqual(f.reloads.count, 1, "hosts: first save reloads once")
+            let hostsRaw = (try? String(contentsOf: f.directory.appendingPathComponent("hosts.json"), encoding: .utf8)) ?? ""
+            expect(hostsRaw.contains("a.example") && hostsRaw.contains("b.example"), "hosts: short host names stored")
+            expect(!hostsRaw.contains("https://"), "hosts: full origin URL is not shared")
             expectEqual(f.store.save([a, b]), false, "hosts: same list does not write")
             expectEqual(f.reloads.count, 1, "hosts: same list does not reload")
             expectEqual(f.store.save([b, a]), true, "hosts: order change writes")
@@ -393,12 +396,33 @@ struct WidgetTests {
             let a = account("https://a.example")
             expectEqual(WidgetStore.hostFile("legacy"), "home-legacy.json", "file name: plain id kept")
             expectEqual(WidgetStore.hostFile(uuid), "home-\(uuid).json", "file name: UUID kept")
-            for bad in ["", "..", "../x", "a/b", "a\\b", "a.json", String(repeating: "a", count: 65), "é"] {
+            let plainIds = ["x", "x2e2e2f78", "legacy", uuid, "e-abc"]
+            for bad in ["", "..", "../x", "a/b", "a\\b", "a.json", String(repeating: "a", count: 65), "é", "home-~00"] {
                 let name = WidgetStore.hostFile(bad)
-                expect(name.hasPrefix("home-x") && name.hasSuffix(".json"), "file name: \(bad.debugDescription) is hex-encoded")
+                expect(name.hasPrefix("home-~") && name.hasSuffix(".json"), "file name: \(bad.debugDescription) is encoded with the reserved prefix")
                 expect(!name.contains("..") && !name.contains("/") && !name.contains("\\"), "file name: \(bad.debugDescription) stays inside the container")
+                expect(name.count <= 255, "file name: \(bad.debugDescription) fits a file name")
+                expectEqual(WidgetStore.hostFile(bad), name, "file name: \(bad.debugDescription) is deterministic")
+                for plain in plainIds {
+                    expect(name != WidgetStore.hostFile(plain), "file name: \(bad.debugDescription) does not collide with plain id \(plain.debugDescription)")
+                }
             }
-            expect(WidgetStore.hostFile("../x") != WidgetStore.hostFile("x"), "file name: encoded ids do not collide with plain ones")
+            for plain in plainIds {
+                let name = WidgetStore.hostFile(plain)
+                expect(name.hasPrefix("home-") && !name.hasPrefix("home-~"), "file name: reserved prefix only for encoded ids, \(plain.debugDescription)")
+            }
+            expect(WidgetStore.hostFile("../x") != WidgetStore.hostFile("x2e2e2f78"), "file name: ../x does not collide with plain x2e2e2f78")
+            expect(WidgetStore.hostFile("") != WidgetStore.hostFile("x"), "file name: empty id does not collide with plain x")
+
+            // Very long ids are named by a digest: bounded length, still apart from each other.
+            let longA = String(repeating: "a", count: 500)
+            let longB = String(repeating: "a", count: 499) + "b"
+            let longName = WidgetStore.hostFile(longA)
+            expect(longName.hasPrefix("home-~h") && longName.count <= 76, "file name: long id is hashed to a bounded name")
+            expect(longName != WidgetStore.hostFile(longB), "file name: different long ids get different files")
+            expectEqual(WidgetStore.hostFile(longA), longName, "file name: long id name is deterministic")
+            let maxHex = String(repeating: "a", count: 116) // 116 bytes -> 232 hex characters, still encoded in full.
+            expect(WidgetStore.hostFile(maxHex).count <= 255, "file name: longest hex-encoded id fits")
 
             // A card in the first build's shape (the whole Home under `home`) is not read as a card.
             let legacy = "{\"id\":\"\(a.id)\",\"label\":\"https://a.example\",\"savedAt\":1,\"home\":{\"sessions\":[]}}"

@@ -38,6 +38,7 @@ struct WidgetHeader: View {
                 .font(.pi(.caption2))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+                .privacySensitive()
         }
     }
 }
@@ -60,6 +61,7 @@ struct SmallHomeView: View {
                 Text("Nothing needs you")
                     .font(.pi(.title3).weight(.medium))
                     .foregroundStyle(.secondary)
+                    .privacySensitive()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -86,6 +88,7 @@ struct CountLine: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
+        .privacySensitive()
     }
 }
 
@@ -118,6 +121,7 @@ struct SessionRowLine: View {
     var body: some View {
         HStack(spacing: 7) {
             StateMark(state: session.state, unread: session.unread)
+                .privacySensitive()
             Text(session.place.map { "\($0) · \(session.name)" } ?? session.name)
                 .font(.pi(.subheadline))
                 .lineLimit(1)
@@ -127,6 +131,7 @@ struct SessionRowLine: View {
                 .font(.pi(.caption2))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+                .privacySensitive()
         }
     }
 }

@@ -141,9 +141,11 @@ Paste this into a Pi Roam session on your Mac:
 - **Alerts may come late.** Without a push server, iOS decides when the app may look for answers.
 - **Widgets show what the app last read.** The app leaves the card its widgets draw (which host, when it was read,
   what waits on you, what works, and the three sessions the widget shows) in an App Group, and refreshes them when
-  that card changes (and the "last read" time every 15 minutes at most). Nothing else of your Home (questions, tools,
-  places) reaches the widget, and names and counts hide on a locked screen. An App Group needs a paid Apple Developer
-  account: with a free account `install.sh` builds without one and the widget only says to open Pim. After upgrading to
+  that card changes (and the "last read" time every 15 minutes at most). Nothing else of your Home (question texts,
+  choices, tools, the chief, the list of places with their ids) reaches the widget; the short place name a drawn
+  session line shows is part of the card. On a locked screen the card's data (host name, counts, session names and
+  places, state marks, times) is hidden, leaving only the app mark and, with no card yet, "Open Pim". An App Group
+  needs a paid Apple Developer account: with a free account `install.sh` builds without one and the widget only says to open Pim. After upgrading to
   a paid account, run `./app/install.sh` again: it retries the App Group each time.
 - **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
 - **Diagrams in answers** (a `mermaid` code block) are drawn in the app, the way Pi Roam's page draws them. One that
@@ -244,8 +246,8 @@ projects.
 `app/Shared` is the code the app and its widgets both compile: the models Pi answers with, the look, and
 `WidgetStore`, which leaves each host's card for `app/Widgets` to draw in the App Group's container
 (`ROAM_APP_GROUP`). The card is only the fields the widget reads, cut from Home when the app writes it: the footer
-counts and at most three session lines, never question texts, choices, tools, places or the chief. Each card is a
-small JSON file written atomically, and the app reloads the widget timelines only after the write has landed, so a
+counts and at most three session lines, never question texts, choices, tools, the chief or the list of places with
+their ids (only the short place name a drawn session line shows). Each card is a small JSON file written atomically, and the app reloads the widget timelines only after the write has landed, so a
 widget waking to a reload never reads an older or half-written card. The app writes there when it reads a Home whose
 card differs (on screen in `SessionsModel.refresh`, in the background in `Notifier.look`) and reloads then. Changes
 the card does not hold cost no write and no reload; the header's "last read" time refreshes at most every 15 minutes
