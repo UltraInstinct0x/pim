@@ -31,6 +31,12 @@ Your agents, chats and files stay on your Mac. The app does nothing without Pi R
 - **Goals** that you and your agents check off together
 - Rename, pin, move and archive sessions
 
+## On the web, without Xcode (new, being tried out)
+
+Pim is also an app inside Pi Roam. Add the plugin (step 1) and let your phone reach your Mac (step 2), then in Safari,
+signed in to your Pi, open `https://<your address>/x/khosla.ios/phone` and follow its three steps. It opens from the home
+screen like an app, updates by itself, and can alert you. Siri and the Action button need the iPhone app.
+
 ## See it
 
 <p align="center">

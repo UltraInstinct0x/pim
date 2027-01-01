@@ -1,20 +1,26 @@
-// Apps live on the page, not the server. This unlisted app publishes only the user's launcher entries.
+// Apps live on the page, not the server: Pim, a phone-first app of Pi Roam's, and the unlisted app that publishes only
+// the user's launcher entries to the Pim iPhone app.
+
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { Apps, AppsIcon, appView, homePath, useMessageText, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useEffect } from "react";
+import { PimApp } from "./contract.ts";
+import { messages } from "./messages.ts";
 import { iosPlugin } from "./plugin.ts";
-
-const messages = iosPlugin.messages({ en: { title: "Pim" } });
+import { PimAppView } from "./web/app.tsx";
+import { PimIcon } from "./web/icon.tsx";
+import { pimRoute } from "./web/route.ts";
 
 export default defineFacet((_host, self) => {
-	self.contribute(Translations, messages.translations);
+	appView(self, { id: PimApp, title: messages.message("app"), icon: PimIcon, component: PimAppView, route: pimRoute, chrome: "app" });
 	appView(self, {
 		id: iosPlugin.app("catalog"),
-		title: messages.message("title"),
+		title: messages.message("app"),
 		icon: AppsIcon,
 		listed: false,
 		component: Catalog,
 	});
+	self.contribute(Translations, messages.translations);
 });
 
 function Catalog() {
