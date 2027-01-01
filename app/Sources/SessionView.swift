@@ -224,7 +224,7 @@ struct ItemView: View {
 struct NoticeRow: View {
     let item: Item
 
-    private var symbol: String {
+    var symbol: String {
         switch item.icon {
         case "bot": "cpu"
         case "comms": "bubble.left.and.text.bubble.right"
@@ -236,7 +236,7 @@ struct NoticeRow: View {
         }
     }
 
-    private var tint: Color {
+    var tint: Color {
         switch item.tone {
         case "warning": .orange
         case "error": .red
@@ -244,7 +244,7 @@ struct NoticeRow: View {
         }
     }
 
-    private var lineTint: Color { item.title == nil ? .secondary : .primary }
+    var lineTint: Color { item.title == nil ? .secondary : .primary }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
