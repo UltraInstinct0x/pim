@@ -93,7 +93,6 @@ struct QuestionCard: View {
     @Environment(\.open) private var open
     @State private var words = ""
     @State private var sending: String?
-    @State private var showsPage = false
     @State private var error: String?
 
     var body: some View {
@@ -116,7 +115,7 @@ struct QuestionCard: View {
             if !question.why.isEmpty { Text(question.why).font(.pi(.subheadline)).foregroundStyle(.secondary) }
             if !question.answerable {
                 if PiPage.works {
-                    Button("Answer in Pi Roam") { showsPage = true }.buttonStyle(.bordered)
+                    Button("Answer in Pi Roam") { open(.page(path: question.session.map(PiPage.sessionPath) ?? "/")) }.buttonStyle(.bordered)
                 } else {
                     Text("Answer this one in Pi on your computer.").font(.pi(.subheadline)).foregroundStyle(.secondary)
                 }
@@ -138,7 +137,6 @@ struct QuestionCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Pixel.yellow.opacity(0.14), in: .rect(cornerRadius: 16))
-        .fullScreenCover(isPresented: $showsPage) { question.session.map { PiPage.session($0) } ?? PiPage(path: "/") }
         .contextMenu {
             Button("Skip this question", systemImage: "forward") { Task { await model.change { try await $0.decline(question) } } }
         }

@@ -219,14 +219,13 @@ struct HomeView: View {
 private struct PageCard: View {
     let title: String
     let path: String
-    @State private var presented = false
+    @Environment(\.open) private var open
 
     var body: some View {
-        Button { presented = true } label: {
+        Button { open(.page(path: path)) } label: {
             Label(title, systemImage: "macwindow").card()
         }
         .buttonStyle(.plain)
-        .fullScreenCover(isPresented: $presented) { PiPage(path: path) }
     }
 }
 

@@ -83,6 +83,7 @@ private struct HostSection: View {
                 Button(expanded ? "Show fewer" : "Show all sessions") { expanded.toggle() }
             }
             AppsButton()
+                .environment(\.open, OpenRoute { open($0) })
         } footer: {
             if primary { Text("Ask Pi in Siri and Shortcuts uses this host.") }
         }
