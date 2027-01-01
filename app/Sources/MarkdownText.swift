@@ -328,6 +328,12 @@ private nonisolated func styledInline(_ parsed: AttributedString) -> AttributedS
                 stack.append((marker.tag, at))
             }
         }
+        // A formatting tag left open runs to the end of the text, as Pi Roam's page reads `<b>unclosed`.
+        let textEnd = attr.characters.count
+        for entry in stack where entry.at < textEnd {
+            let range = attr.characters.index(attr.startIndex, offsetBy: entry.at)..<attr.characters.index(attr.startIndex, offsetBy: textEnd)
+            applyTag(entry.tag, to: &attr, range: range)
+        }
     }
 
     // Inline code in the code face on a soft fill.

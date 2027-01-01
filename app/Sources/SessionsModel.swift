@@ -96,9 +96,13 @@ final class SessionsModel {
     func questions(in session: String) -> [Question] { questions.filter { $0.session == session } }
 
     /// Quotes an answer into the session's composer: a blockquote of it after what is written, ready for a reply.
+    /// The quote is cut short when needed to keep the draft within the length the app keeps on disk: quoting a long
+    /// answer must not push the draft past it, where a restart would cut it in the middle.
     func quote(_ markdown: String, for session: String) {
         let draft = draft(for: session)
-        draft.text = QuoteText.inserted(markdown, into: draft.text)
+        let quoted = QuoteText.inserted(markdown, into: draft.text, limit: Self.draftLength)
+        guard quoted != draft.text else { return }
+        draft.text = quoted
         draft.quoteRequests += 1
     }
 
