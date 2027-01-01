@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { ConversationKey, InputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { itemsOf } from "../transcript.ts";
 
@@ -419,4 +420,69 @@ it("keeps a malformed widget's send as words, never a throw", () => {
 	}
 	// The items the app decodes carry only whole versions and bounded text.
 	assert.ok(items.every((item) => item.kind !== "widget" || (Number.isSafeInteger(item.version) && item.version >= 1)));
+});
+
+it("keeps an agent's session only when it is one route component the app can open", () => {
+	const sessionOf = (session: string) => {
+		const item = itemsOf([said("1", { kind: "agent", session, name: "Chief" }, "Hi")])[0];
+		return item?.kind === "input" ? item.session : undefined;
+	};
+	assert.equal(sessionOf("menu-1"), "menu-1");
+	assert.equal(sessionOf("01a2d1d7-e313-7499-9f0a-a9fb66c772ec"), "01a2d1d7-e313-7499-9f0a-a9fb66c772ec");
+	for (const bad of ["", ".", "..", "a/b", "a\\b", "line\nbreak", "x".repeat(257)])
+		assert.equal(sessionOf(bad), undefined, JSON.stringify(bad));
+});
+
+it("stays in step with the harness's sender schema", () => {
+	type Variant = {
+		properties: {
+			kind: { const: string };
+			conversation?: unknown;
+			outcome?: { anyOf: readonly { const: string }[] };
+		};
+	};
+	const variants = (InputAuthor as unknown as { anyOf: readonly Variant[] }).anyOf;
+	// Every kind the harness writes is one the app keeps, with the fields its variant carries.
+	assert.deepEqual(
+		variants.map((variant) => variant.properties.kind.const).sort(),
+		["agent", "conversation", "person", "plugin", "subagent"],
+	);
+	for (const [index, variant] of variants.entries()) {
+		const kind = variant.properties.kind.const;
+		const author = {
+			kind,
+			...(variant.properties.conversation === undefined ? {} : { conversation: "42" }),
+			...(kind === "agent" ? { session: "menu-1" } : {}),
+			...(variant.properties.outcome === undefined ? {} : { outcome: variant.properties.outcome.anyOf[0]?.const }),
+			name: "scout",
+		};
+		const items = itemsOf([said(`k${index}`, author, "Hi")]);
+		assert.deepEqual(
+			items.map((item) => (item.kind === "input" ? item.authorKind : undefined)),
+			[kind],
+			`kind ${kind}`,
+		);
+	}
+	// Every outcome the subagent variant carries is one the app keeps.
+	const outcomes = variants.flatMap((variant) => variant.properties.outcome?.anyOf.map((one) => one.const) ?? []);
+	assert.deepEqual(outcomes.toSorted(), ["answered", "failed", "stopped"]);
+	for (const outcome of outcomes) {
+		const items = itemsOf([said("o1", { kind: "subagent", conversation: "42", name: "scout", outcome }, "Hi")]);
+		assert.equal(items[0].kind === "input" ? items[0].outcome : undefined, outcome);
+	}
+	// A conversation key is one the schema's shape accepts: the decimal text of an id, at most its length.
+	const key = ConversationKey as unknown as { maxLength: number; pattern: string };
+	const pattern = new RegExp(key.pattern);
+	const keys = ["1", "42", "12345678901234567890", "0", "01", "../2", "1".repeat(21)];
+	assert.notEqual(keys.filter((text) => pattern.test(text) && text.length <= key.maxLength).length, 0);
+	for (const conversation of keys) {
+		const items = itemsOf([
+			said("c1", { kind: "subagent", conversation, name: "scout", outcome: "answered" }, "Hi"),
+		]);
+		assert.equal(
+			items[0].kind === "input" ? items[0].conversation : undefined,
+			pattern.test(conversation) && conversation.length <= key.maxLength ? conversation : undefined,
+			`conversation key ${conversation}`,
+		);
+	}
 });

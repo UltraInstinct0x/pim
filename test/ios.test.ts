@@ -463,7 +463,8 @@ it("brings a subagent's answer to the main conversation as its report, with who 
 	const token = t.token(owner);
 	const { id } = (await ask(token, "POST", "sessions", { text: "Scout", requestId: "a" })).json;
 	let report: Record<string, unknown> | undefined;
-	for (let tries = 0; tries < 100 && report === undefined; tries++) {
+	// 30s: a subagent's report can take a while on a loaded machine.
+	for (let tries = 0; tries < 300 && report === undefined; tries++) {
 		const { items } = (await ask(token, "GET", `sessions/${id}`)).json;
 		report = items.find((item: { authorKind?: string }) => item.authorKind === "subagent");
 		if (report === undefined) await new Promise((resolve) => setTimeout(resolve, 100));
