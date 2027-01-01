@@ -198,6 +198,7 @@ struct ItemView: View {
         case .input: input
         case .answer: MarkdownText(item.text ?? "")
         case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
+        case .widget: WidgetCard(item: item, session: session)
         }
     }
 

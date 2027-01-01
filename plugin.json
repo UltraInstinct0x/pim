@@ -17,6 +17,7 @@
 		"pi.ssh",
 		"pi.agent-to-agent",
 		"pi.markdown-documents",
+		"pi.html-widgets",
 		"pi.chrome",
 		"pi.transcript",
 		"pi.things"

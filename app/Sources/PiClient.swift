@@ -70,6 +70,21 @@ nonisolated struct PiClient: Sendable {
         return try await ask("GET", "sessions/\(id)", query: query)
     }
 
+    /// The widgets living in session `id`, with the newest version and the errors it reported.
+    func widgets(in id: String) async throws -> [WidgetRow] {
+        struct Widgets: Decodable { let widgets: [WidgetRow] }
+        let found: Widgets = try await ask("GET", "sessions/\(id)/widgets")
+        return found.widgets
+    }
+
+    /// A version of widget `widget`'s one-time address (the newest when `version` is `nil`): the widget route that
+    /// serves it into its sandboxed frame, good once and for a minute.
+    func widgetFrame(_ widget: String, in id: String, version: Int? = nil) async throws -> WidgetFrame {
+        var query: [URLQueryItem] = []
+        if let version { query.append(URLQueryItem(name: "version", value: String(version))) }
+        return try await ask("GET", "sessions/\(id)/widgets/\(widget)/frame", query: query)
+    }
+
     func step(_ call: String, entry: Int, in id: String, agent: String?) async throws -> StepDetail {
         var query = [URLQueryItem(name: "call", value: call)]
         if let agent { query.append(URLQueryItem(name: "agent", value: agent)) }
