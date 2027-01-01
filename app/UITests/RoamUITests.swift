@@ -202,9 +202,18 @@ final class RoamUITests: XCTestCase {
         return app
     }
 
+    /// The composer field named for `prompt`: written in straight away on a session or sheet; on Home, a space or
+    /// Goals it rests as a docked button first, and tapping that opens the field.
     @MainActor
     private func field(_ app: XCUIApplication, _ prompt: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", prompt)).firstMatch
+        let text = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue == %@", prompt)).firstMatch
+        if text.waitForExistence(timeout: 2) { return text }
+        let dock = app.buttons.matching(NSPredicate(format: "label == %@", prompt)).firstMatch
+        if dock.waitForExistence(timeout: 5) {
+            dock.tap()
+            _ = text.waitForExistence(timeout: 10)
+        }
+        return text
     }
 
     @MainActor

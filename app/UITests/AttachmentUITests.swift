@@ -13,10 +13,14 @@ final class AttachmentUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Spaces"].waitForExistence(timeout: 20))
         pickPicture(app)
         shot("a1-picked")
-        let ask = app.textViews["Ask Pi"].exists ? app.textViews["Ask Pi"] : app.textFields["Ask Pi"]
+        // A picture at rest opens the editor; its field is ready for the words.
+        let ask = app.descendants(matching: .any).matching(NSPredicate(format: "placeholderValue IN %@", ["Ask Pi", "Ask your chief"])).firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 10))
         ask.tap()
         ask.typeText("This card is cut off")
-        app.buttons["Send"].tap()
+        let send = app.buttons["Send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
         if allow.waitForExistence(timeout: 3) { allow.tap() }
         let sent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Picture Photo'"))
@@ -33,6 +37,7 @@ final class AttachmentUITests: XCTestCase {
 
         // A picture alone is a message too.
         pickPicture(app)
+        XCTAssertTrue(app.buttons["Send"].waitForExistence(timeout: 10))
         app.buttons["Send"].tap()
         let both = NSPredicate(format: "count >= 2")
         wait(for: [XCTNSPredicateExpectation(predicate: both, object: sent)], timeout: 20)
