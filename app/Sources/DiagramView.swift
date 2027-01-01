@@ -11,11 +11,13 @@ struct DiagramView: View {
     /// The column the answer is read in: a drawing wider than it is drawn again to fit, as Pi Roam's page fits one.
     @State private var width: CGFloat = 0
     @State private var diagram: Diagram?
+    /// The source `diagram` was drawn from: a slot reused for other code never keeps showing the old drawing.
+    @State private var drawnCode: String?
     @State private var failed = false
 
     var body: some View {
         Group {
-            if let diagram {
+            if let diagram, drawnCode == code {
                 Drawing(diagram: diagram, width: width)
             } else if failed {
                 CodeBlock(code: code)
@@ -30,10 +32,22 @@ struct DiagramView: View {
         .task(id: DiagramAsk(code: code, width: Int(max(0, width.rounded(.down))))) {
             let column = Int(width.rounded(.down))
             guard column >= 1 else { return }
-            failed = false
+            if drawnCode != code {
+                diagram = nil
+                drawnCode = nil
+                failed = false
+            }
+            // As Pi Roam's page waits before it draws a resized diagram: a column still moving is not drawn again.
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             let drawn = await DiagramRenderer.shared.render(code, maxWidth: column)
             guard !Task.isCancelled else { return }
-            if let drawn { diagram = drawn } else { failed = true }
+            if let drawn {
+                diagram = drawn
+                drawnCode = code
+                failed = false
+            } else if drawnCode != code {
+                failed = true
+            }
         }
     }
 }
@@ -80,16 +94,17 @@ extension Diagram {
     /// Its kind as a reader says it: "Flowchart", "Sequence", "Pie", …
     var kind: String { type.replacingOccurrences(of: "-", with: " ").capitalized }
 
-    /// The words in the drawing's labels, for a reader who can't see it.
+    /// The words in the drawing's labels, for a reader who can't see it: Pele sets many labels as `<tspan>` runs
+    /// inside a `<text>`, so tags are dropped and the words kept.
     var words: String {
         var seen = Set<String>()
         var labels: [String] = []
-        for match in svg.matches(of: #/<text\b[^>]*>([^<]*)</text>/#) {
-            var text = String(match.output.1)
+        for match in svg.matches(of: #/<text\b[^>]*>([\s\S]*?)</text>/#) {
+            var text = String(match.output.1).replacingOccurrences(of: "<[^>]*>", with: " ", options: .regularExpression)
             for (entity, word) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&nbsp;", " ")] {
                 text = text.replacingOccurrences(of: entity, with: word)
             }
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             if !text.isEmpty, seen.insert(text).inserted, labels.count < 24 { labels.append(text) }
         }
         let joined = labels.joined(separator: ", ")
@@ -100,12 +115,18 @@ extension Diagram {
 /// The drawn SVG in a web view that only shows it, with its kind and the words inside it for VoiceOver.
 private struct Drawing: View {
     let diagram: Diagram
-    /// The column it was drawn for: a web view asks for no size of its own, so it is given the one laid out for it.
+    /// The column laid out for it: a web view asks for no size of its own, so it is given the one laid out for it.
     let width: CGFloat
+
+    /// Pele sometimes draws a little wider than the column it was fitted to (a gantt chart, a timeline); the web
+    /// view's `max-width: 100%` scales the SVG down to the column, and its frame takes the height at that scale.
+    private var scale: CGFloat {
+        diagram.width > 0 ? min(1, width / CGFloat(diagram.width)) : 1
+    }
 
     var body: some View {
         DiagramWebView(html: DiagramWebView.html(svg: diagram.svg))
-            .frame(width: width, height: CGFloat(diagram.height), alignment: .topLeading)
+            .frame(width: width, height: CGFloat(diagram.height) * scale, alignment: .topLeading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(diagram.kind) diagram")
             .accessibilityValue(diagram.words)
@@ -216,10 +237,11 @@ private enum DiagramColors {
 
 /// The one JavaScript context Pele draws in: loaded once with Pele and the renderer's own script, it turns the source
 /// of a ```mermaid block into SVG for the views that show diagrams. A source it can't draw (`nil`) leaves the code.
-@MainActor
-final class DiagramRenderer {
+/// It draws on its own serial queue: one thread owns the JavaScript context, and a long draw never stalls scrolling.
+nonisolated final class DiagramRenderer: @unchecked Sendable {
     static let shared = DiagramRenderer()
 
+    private let queue = DispatchQueue(label: "pim.diagram-renderer", qos: .userInitiated)
     private var context: JSContext?
     private let cache = NSCache<NSString, NSString>()
 
@@ -227,13 +249,23 @@ final class DiagramRenderer {
 
     /// `code` drawn as SVG, fitted to `maxWidth` points; `nil` when it can't be drawn and the source should show.
     func render(_ code: String, maxWidth: Int) async -> Diagram? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.draw(code: code, maxWidth: maxWidth))
+            }
+        }
+    }
+
+    /// One draw on the renderer's queue: what the cache keeps, or Pele's answer read back as a `Diagram`.
+    private func draw(code: String, maxWidth: Int) -> Diagram? {
         let key = "\(maxWidth)\n\(code)" as NSString
         if let kept = cache.object(forKey: key), let diagram = Diagram(reply: kept as String) { return diagram }
         guard let context = context ?? load(),
-              let draw = context.objectForKeyedSubscript("pimDiagram"),
-              let drawn = draw.call(withArguments: [code, maxWidth]),
+              let render = context.objectForKeyedSubscript("pimDiagram"),
+              let drawn = render.call(withArguments: [code, maxWidth]),
               let reply = drawn.toString(),
               let diagram = Diagram(reply: reply) else { return nil }
+        // Only a drawing is kept: an error would be looked up, miss `Diagram(reply:)` and be asked for again anyway.
         cache.setObject(reply as NSString, forKey: key)
         return diagram
     }
