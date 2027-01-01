@@ -14,12 +14,16 @@ targets:
   Roam:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, Shared]
+    dependencies:
+      - target: PimWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: $(ROAM_ENTITLEMENTS)
     info:
       path: Info.plist
       properties:
@@ -36,6 +40,41 @@ targets:
         NSCameraUsageDescription: Scans the sign-in code your Pi shows, and takes photos you send to Pi.
         # Plain http only to this network (the simulator's localhost); anywhere else needs https.
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        # The App Group shared with the widgets; empty when this build has none.
+        PimAppGroup: $(ROAM_APP_GROUP)
+        # A widget opens the app on pim://home or pim://session?host=…&id=…&name=… (PimLink).
+        CFBundleURLTypes:
+          - CFBundleURLName: $(ROAM_BUNDLE_ID)
+            CFBundleURLSchemes: [pim]
+  PimWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widgets
+      - Shared
+      # The same face as the app, in its bundle too.
+      - path: Sources/Fonts/AtkinsonHyperlegibleNext.ttf
+        buildPhase: resources
+      - path: Sources/Fonts/AtkinsonHyperlegibleNext-Italic.ttf
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(ROAM_WIDGETS_ID)
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        CODE_SIGN_ENTITLEMENTS: $(ROAM_WIDGET_ENTITLEMENTS)
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Pim
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        UIAppFonts: [AtkinsonHyperlegibleNext.ttf, AtkinsonHyperlegibleNext-Italic.ttf]
+        PimAppGroup: $(ROAM_APP_GROUP)
   RoamUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -47,3 +86,12 @@ schemes:
   Roam:
     build: { targets: { Roam: all } }
     test: { targets: [RoamUITests] }
+  PimWidgets:
+    build: { targets: { PimWidgets: all, Roam: all } }
+    run:
+      config: Debug
+      executable: Roam
+      environmentVariables:
+        _XCWidgetKind: HomeWidget
+        _XCWidgetDefaultView: timeline
+        _XCWidgetFamily: systemSmall

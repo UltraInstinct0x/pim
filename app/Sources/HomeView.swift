@@ -18,7 +18,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.label).font(.pi(.caption)).foregroundStyle(.secondary)
                         Text(greeting).font(.pi(.title).weight(.medium))
-                        if model.loaded { Text(summary).foregroundStyle(.secondary) }
+                        if model.loaded { Text(model.home.summary).foregroundStyle(.secondary) }
                     }
                 }
                 if let error = model.error { Notice(text: error) }
@@ -210,14 +210,6 @@ struct HomeView: View {
         Text(title).font(.pi(.title3).weight(.semibold)).accessibilityAddTraits(.isHeader)
     }
 
-    /// The whole state in a line.
-    private var summary: String {
-        let working = model.home.sessions.count { $0.state == .working }
-        let parts = [model.needed > 0 ? "\(model.needed) \(model.needed == 1 ? "needs" : "need") you" : nil, working > 0 ? "\(working) working" : nil]
-        let said = parts.compactMap(\.self)
-        return said.isEmpty ? "Nothing needs you" : said.joined(separator: ", ")
-    }
-
     private var greeting: String {
         switch Calendar.current.component(.hour, from: .now) {
         case 5..<12: "Good morning"
@@ -238,30 +230,6 @@ private struct PageCard: View {
         }
         .buttonStyle(.plain)
         .fullScreenCover(isPresented: $presented) { PiPage(path: path) }
-    }
-}
-
-/// Says only what differs from a session at rest and read.
-struct StateMark: View {
-    let session: SessionRow
-    var pins = true
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if pins, session.isPinned { Image(systemName: "pin.fill").font(.pi(.caption)).foregroundStyle(.secondary).accessibilityLabel("Pinned") }
-            state
-        }
-    }
-
-    @ViewBuilder
-    private var state: some View {
-        switch session.state {
-        case .working: ProgressView().controlSize(.small).accessibilityLabel("Working")
-        case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red).accessibilityLabel("Failed")
-        case .needsYou: Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange).accessibilityLabel("Needs you")
-        case .idle:
-            if session.unread { Circle().fill(Pixel.blue).frame(width: 9, height: 9).accessibilityLabel("Unread") }
-        }
     }
 }
 

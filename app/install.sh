@@ -64,15 +64,34 @@ P
 	[ -n "$device" ] || stop "No such iPhone."
 fi
 
+# Written fresh each run: cleared App Group settings from a free-account run are not kept, so the build tries the App
+# Group again (a paid account gets widgets back, and a passing build keeps it).
 printf 'DEVELOPMENT_TEAM = %s\nROAM_BUNDLE_ID = %s\nROAM_DEVICE = %s\n' "$team" "$bundle" "$device" >Local.xcconfig
 
 echo "Building… (a few minutes the first time)"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
 xcodegen generate --quiet
-xcodebuild -project Roam.xcodeproj -scheme Roam -configuration Release -destination generic/platform=iOS \
-	-derivedDataPath "$build" -allowProvisioningUpdates -quiet build ||
-	stop "The build failed: the lines above say why. The README's Troubleshooting may help."
+build_app() {
+	xcodebuild -project Roam.xcodeproj -scheme Roam -configuration Release -destination generic/platform=iOS \
+		-derivedDataPath "$build" -allowProvisioningUpdates -quiet build >"$build/build.log" 2>&1
+}
+if ! build_app; then
+	# Widgets read the Home the app leaves, through an App Group; a free Apple account has none. Build without it: the
+	# app works as before, and the widget only says to open Pim. The cleared settings stay for Xcode until the next run
+	# of this script, which tries the App Group again (README, Troubleshooting).
+	if grep -qiE 'application[-_ ]?groups|app groups|com\.apple\.security\.application[-_]groups' "$build/build.log"; then
+		echo "A free Apple account can’t share data with widgets (App Groups). Building without that: widgets will say to open Pim."
+		printf '// Free-account build: no App Group (widgets say to open Pim). Run ./app/install.sh again to retry the App Group.\nROAM_ENTITLEMENTS =\nROAM_WIDGET_ENTITLEMENTS =\nROAM_APP_GROUP =\n' >>Local.xcconfig
+		if ! build_app; then
+			cat "$build/build.log" >&2
+			stop "The build failed: the lines above say why. The README's Troubleshooting may help."
+		fi
+	else
+		cat "$build/build.log" >&2
+		stop "The build failed: the lines above say why. The README's Troubleshooting may help."
+	fi
+fi
 echo "Installing…"
 xcrun devicectl device install app --device "$device" "$build/Build/Products/Release-iphoneos/Roam.app" >/dev/null ||
 	stop "The app was built but not installed: unlock the iPhone, turn on Developer Mode (Settings, Privacy & Security), then run this again."
