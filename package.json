@@ -8,5 +8,5 @@
 	"repository": "github:gvkhosla/pim",
 	"engines": { "node": ">=26.15.1" },
 	"scripts": { "test": "node --import @earendil-works/pi-roam/v1/testing/register --test \"test/*.test.ts\"" },
-	"peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" }
+	"peerDependencies": { "@earendil-works/pi-roam": "^1.11.0" }
 }

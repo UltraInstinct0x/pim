@@ -4,7 +4,7 @@
 // the widget in a card instead of the words the agent was sent.
 
 import { drawnInput, inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
-import { WidgetSend, type WidgetSendData } from "@earendil-works/pi-roam/v1/html-widgets";
+import { SEND_MAX, WidgetSend } from "@earendil-works/pi-roam/v1/html-widgets";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
 import { type ShownFile, shownFiles } from "./attachments.ts";
 import { type Step, settle, stepsOf, tailOf } from "./steps.ts";
@@ -83,43 +83,61 @@ export function liveOf(view: ConversationView): { working: boolean; writing: str
 	};
 }
 
+/** The longest widget id, name or person name a drawn send may carry: past it the record is not one the app draws. */
+const NAME_MAX = 256;
+
+/** `value` as a JSON object (`undefined` for anything else: null, an array, a primitive). */
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+	return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+/** A string field `value` no longer than `max`, or `undefined` when it is not one. */
+function textOfField(value: unknown, max: number): string | undefined {
+	return typeof value === "string" && value.length <= max ? value : undefined;
+}
+
 /** A widget's send as an item, `undefined` for one whose record lacks a field the app draws (it stays its words). */
 function widgetOf(entry: EntryRecord): Item | undefined {
 	const drawn = drawnInput(entry);
 	if (drawn === undefined) return undefined;
-	// The record is the plugin's (a trust boundary as any stored text is): each field is checked before the app gets it.
-	const data = drawn.data as Partial<WidgetSendData> | undefined;
-	if (
-		data === undefined ||
-		typeof data.widget !== "string" ||
-		typeof data.name !== "string" ||
-		typeof data.version !== "number" ||
-		typeof data.json !== "string"
-	)
-		return undefined;
+	// The record is the plugin's (a trust boundary as any stored text is): each field is checked before the app gets it,
+	// since the app's item decodes `version` as an integer and a bad record must not take the whole transcript down.
+	const data = recordOf(drawn.data);
+	const author = recordOf(drawn.author);
+	if (data === undefined || author === undefined) return undefined;
+	const widget = textOfField(data.widget, NAME_MAX);
+	const name = textOfField(data.name, NAME_MAX);
+	const json = textOfField(data.json, SEND_MAX);
+	const version = typeof data.version === "number" && Number.isSafeInteger(data.version) && data.version >= 1 ? data.version : undefined;
+	if (widget === undefined || name === undefined || json === undefined || version === undefined) return undefined;
+	const person = author.kind === "person";
+	const authorName = person ? textOfField(author.name, NAME_MAX) : "";
+	if (authorName === undefined) return undefined;
 	return {
 		kind: "widget",
 		id: `${entry.id}`,
-		author: drawn.author.kind === "person" ? drawn.author.name : "",
-		mine: drawn.author.kind === "person",
-		widget: data.widget,
-		name: data.name,
-		version: data.version,
-		json: data.json,
+		author: authorName,
+		mine: person,
+		widget,
+		name,
+		version,
+		json,
 	};
 }
 
 /** A user entry as an item: `undefined` for a context's own notes (a compaction's summary, a handoff). */
 function inputOf(entry: EntryRecord, parts: readonly Part[]): Item | undefined {
-	const author = inputAuthor(entry);
-	if (author === undefined && entry.kind !== "pi.user") return undefined;
+	// A sender block a plugin wrote is stored data too: a malformed one leaves the words with no sender, never a throw.
+	const author = recordOf(inputAuthor(entry));
+	const drawn = drawnInput(entry);
+	if (author === undefined && entry.kind !== "pi.user" && drawn === undefined) return undefined;
 	// The model reads a sender block before the words and mentions' contents after them: neither was said.
-	const said = author === undefined ? parts : saidParts(parts, entry);
+	const said = author === undefined && drawn === undefined ? parts : saidParts(parts, entry);
 	// Untrimmed: a mention's place counts from the start.
 	const whole = said.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("");
 	const { text, files } = shownFiles(whole, inputMentions(entry));
 	if (text === "" && files.length === 0) return undefined;
-	const name = author !== undefined && "name" in author ? String(author.name) : "";
+	const name = textOfField(author?.name, NAME_MAX) ?? "";
 	const plugin = author?.kind === "plugin";
 	return {
 		kind: "input",

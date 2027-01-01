@@ -32,11 +32,12 @@ struct WidgetCard: View {
         VStack(alignment: .leading, spacing: 0) {
             strip
             Divider()
-            if let address {
+            // The failure comes first: a web view that failed keeps its address, and its notice must replace it.
+            if let failure {
+                Notice(text: failure).padding(14)
+            } else if let address {
                 WidgetWebView(address: address, height: $height, failure: $failure)
                     .frame(height: height)
-            } else if let failure {
-                Notice(text: failure).padding(14)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
@@ -94,20 +95,28 @@ struct WidgetCard: View {
         address = nil
         height = 180
         do {
+            // The version the send came from is the one its value belongs to: the card asks for it, not the newest.
             let frame = try await model.client.widgetFrame(widget, in: session, version: item.version)
             guard let url = URL(string: frame.url, relativeTo: model.client.account.origin),
                   Self.onSamePi(url, model.client.account.origin) else {
                 throw PiError.refused("The widget’s address isn’t this Pi.")
             }
             version = frame.version
+            if let newestVersion = frame.newestVersion, let reported = frame.errors {
+                newest = newestVersion
+                errors = reported
+            } else if let list = try? await model.client.widgets(in: session), let row = list.first(where: { $0.id == widget }) {
+                // An older plugin sends only the address: the session's list is where its errors are.
+                newest = row.version
+                errors = row.errors
+            }
             address = url
+        } catch is CancellationError {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch {
             failure = error.localizedDescription
-        }
-        // The widget's errors are the newest version's: another version's errors are none the card can show.
-        if let list = try? await model.client.widgets(in: session), let row = list.first(where: { $0.id == widget }) {
-            newest = row.version
-            errors = row.errors
         }
     }
 
@@ -153,6 +162,8 @@ private struct WidgetWebView: UIViewRepresentable {
         /// The address the view holds now: a new one (a reload's fresh token) loads, the same one is left alone.
         private var loaded: URL?
         private var seen: NSKeyValueObservation?
+        /// The view whose page is measured, to let a page taller than the card's cap scroll inside it.
+        private weak var view: WKWebView?
 
         init(height: Binding<CGFloat>, failure: Binding<String?>) {
             self.height = height
@@ -161,6 +172,7 @@ private struct WidgetWebView: UIViewRepresentable {
 
         /// The page's height as it lays out.
         func watch(_ view: WKWebView) {
+            self.view = view
             seen = view.scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, change in
                 let content = change.newValue?.height ?? 0
                 Task { @MainActor in self?.resized(content) }
@@ -175,7 +187,10 @@ private struct WidgetWebView: UIViewRepresentable {
 
         @MainActor private func resized(_ content: CGFloat) {
             guard content > 0 else { return }
-            let next = min(max(content, 80), 2400)
+            let cap: CGFloat = 2400
+            let next = min(max(content, 80), cap)
+            // A page taller than the cap keeps its own scroll: none of it is out of reach.
+            view?.scrollView.isScrollEnabled = content > cap
             if abs(next - height.wrappedValue) > 0.5 { height.wrappedValue = next }
         }
 
@@ -193,8 +208,37 @@ private struct WidgetWebView: UIViewRepresentable {
             failed(error)
         }
 
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // The frame's process went away (its memory, a crash): its one-time address is spent, so the card asks
+            // for a fresh one on reload rather than loading the same address again.
+            show("The widget stopped. Tap reload to open it again.")
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            guard response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 else {
+                return .allow
+            }
+            // The frame route answers a spent or expired one-time token with 403: its body is not the widget, and
+            // showing it would hide why nothing loaded.
+            if http.statusCode == 403 {
+                show("The widget’s link has expired or was refused. Tap reload for a fresh one.")
+            } else {
+                show("The widget could not be loaded (HTTP \(http.statusCode)).")
+            }
+            return .cancel
+        }
+
         @MainActor private func failed(_ error: any Error) {
-            failure.wrappedValue = error.localizedDescription
+            let error = error as NSError
+            // A navigation the policy turned away is not a failure to show.
+            guard !(error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) else { return }
+            show(error.localizedDescription)
+        }
+
+        /// Shows `message` once: a clearer reason already set (a 403, a spent token) is not overwritten by a cancel.
+        @MainActor private func show(_ message: String) {
+            guard failure.wrappedValue == nil else { return }
+            failure.wrappedValue = message
         }
     }
 }

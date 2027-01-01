@@ -53,7 +53,7 @@ screen like an app, updates by itself, and can alert you. Siri and the Action bu
 
 **You need**
 
-- A Mac running [Pi Roam](https://pi.dev/download) 1.10 or newer
+- A Mac running [Pi Roam](https://pi.dev/download) 1.11 or newer
 - [Xcode](https://apps.apple.com/app/xcode/id497799835) 26 or newer, opened once
 - An iPhone with iOS 26 or newer, and a cable
 - [Tailscale](https://tailscale.com/download), free, on both the Mac and the iPhone, signed in to the same account
@@ -217,7 +217,7 @@ once use more of your model budget.
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
 | `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported |
-| `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame |
+| `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame, with the widget's newest version and its errors |
 
 </details>
 
