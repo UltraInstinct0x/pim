@@ -144,6 +144,8 @@ Paste this into a Pi Roam session on your Mac:
   Group needs a paid Apple Developer account: with a free account `install.sh` builds without one and the widget only
   says to open Pim. After upgrading to a paid account, run `./app/install.sh` again: it retries the App Group each time.
 - **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
+- **Diagrams in answers** (a `mermaid` code block) are drawn in the app, the way Pi Roam's page draws them. One that
+  can't be drawn shows its code instead.
 
 ## Other machines
 
@@ -262,6 +264,9 @@ this possible.
 
 The app's typeface is [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next), under the
 [SIL Open Font License](app/Sources/Fonts/OFL.txt).
+
+Diagrams in answers are drawn with [Pele](https://github.com/obsidianmd/pele), under the
+[MIT licence](app/Sources/Diagrams/pele.LICENSE.txt): the same renderer Pi Roam's page uses.
 
 The [MIT licence](LICENSE) here covers that code only. It gives no rights to Earendil's names or logo; see
 [their brand guidelines](https://elanor.earendil.com/brand).
