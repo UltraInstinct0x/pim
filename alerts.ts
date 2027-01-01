@@ -4,12 +4,16 @@
 
 import { setTimeout } from "node:timers/promises";
 import {
+	arr,
 	BACKGROUND_CONTEXT,
+	type ChildRow,
 	type Ctx,
 	contribute,
 	type FacetHost,
 	type Host,
+	inArray,
 	invalid,
+	isChordError,
 	method,
 	obj,
 	PersonId,
@@ -18,13 +22,13 @@ import {
 	query,
 	reportError,
 	RequestInbox,
-	type SelectionRow,
-	SelectionList,
 	str,
 	until,
+	Workspace,
+	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { ServerRuntime, serveSelections } from "@earendil-works/pi-roam/v1/server";
+import { PersonsRemoved, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { waiting } from "./board.ts";
@@ -61,14 +65,9 @@ export const Alerts = iosPlugin.local("alerts", {
 		remove: method(obj({ endpoint: str(), person: PersonId })),
 		/** Sends `person`'s phones a first alert. */
 		hello: method(obj({ endpoint: str(), person: PersonId })),
+		/** Forgets the phones of persons removed from the Pi. */
+		forgetPersons: method(obj({ persons: arr(PersonId) })),
 	},
-});
-
-/** The sessions a person sees, the last active first. */
-const Recent = iosPlugin.selection("recent", {
-	kinds: [SessionWorkspace],
-	depth: "everything",
-	sort: [{ by: "touchedAt", dir: "desc" }],
 });
 
 const HOME = `/?app=${PimApp}`;
@@ -86,13 +85,23 @@ const patience = () => Number(process.env.PIM_ALERT_DELAY_MS ?? 8_000);
 const AGAIN_MS = 30_000;
 
 /** Browsers' own push services: a phone's page can name no other address for the server to call. */
-const SERVICES = /(^|\.)(push\.apple\.com|googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
+function pushServiceHost(host: string): boolean {
+	return (
+		host === "fcm.googleapis.com" ||
+		host === "web.push.apple.com" ||
+		host.endsWith(".push.apple.com") ||
+		host.endsWith(".push.services.mozilla.com") ||
+		host.endsWith(".notify.windows.com")
+	);
+}
 
 /** Whether `endpoint` is a browser's push service. */
 export function isPushService(endpoint: string): boolean {
 	const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
-	if (process.env.PIM_ALERT_SERVICE !== undefined && url?.origin === process.env.PIM_ALERT_SERVICE) return true;
-	return url?.protocol === "https:" && SERVICES.test(url.hostname);
+	if (url === undefined || url.username !== "" || url.password !== "") return false;
+	if (process.env.PIM_ALERT_SERVICE !== undefined && url.origin === process.env.PIM_ALERT_SERVICE) return true;
+	if (url.protocol !== "https:" || url.port !== "") return false;
+	return pushServiceHost(url.hostname.toLowerCase());
 }
 
 /** What a phone shows, and what a tap opens. */
@@ -100,7 +109,6 @@ type Alert = { readonly title: string; readonly body: string; readonly tag: stri
 
 /** Serves the phones on `host`, and follows everyone who has one. */
 export function serveAlerts(host: FacetHost<PiRoamPrincipal>): void {
-	serveSelections(host, [Recent]);
 	host.serve(Alerts, (_params, self) => {
 		const runtime = self.registry(ServerRuntime);
 		const phones = self.table(Phones);
@@ -154,7 +162,27 @@ export function serveAlerts(host: FacetHost<PiRoamPrincipal>): void {
 					changed = done;
 					ending.addEventListener("abort", () => done(), { once: true });
 				});
-				const people = new Set((await all()).map(({ person }) => person));
+				const byPerson = new Map<PersonId, { endpoint: string; signIn: string }[]>();
+				for (const phone of await all()) {
+					const own = byPerson.get(phone.person) ?? [];
+					own.push(phone);
+					byPerson.set(phone.person, own);
+				}
+				const people = new Set<PersonId>();
+				for (const [person, own] of byPerson) {
+					// A sign-in that ended takes its phones with it, whether or not an alert is sent now.
+					const { items } = await signIns.rows.ofPersonByLastUse.page({ person }, SIGN_INS_MAX, BACKGROUND_CONTEXT);
+					const standing = new Set(items.map(({ signIn }) => signIn));
+					for (const phone of own) if (!standing.has(phone.signIn)) await forget(phone.endpoint);
+					const kept = own.filter((phone) => standing.has(phone.signIn));
+					if (kept.length === 0) continue;
+					// A removed person, or one with no place at Pi to be let in, is pruned: never retried in a denied loop.
+					if (!(await standingAtPi(runtime.value.host, person, ending))) {
+						for (const phone of kept) await forget(phone.endpoint);
+						continue;
+					}
+					people.add(person);
+				}
 				for (const [person, stop] of followed)
 					if (!people.has(person)) {
 						stop.abort();
@@ -185,6 +213,13 @@ export function serveAlerts(host: FacetHost<PiRoamPrincipal>): void {
 				changed();
 				return null;
 			},
+			forgetPersons: async ({ persons }, ctx) => {
+				await self.tx(async (tx) => {
+					tx.deleteWhere(phones, (row) => inArray(row.person, persons));
+				}, ctx);
+				changed();
+				return null;
+			},
 			hello: async ({ endpoint, person }) => {
 				const words = { title: "Pim", body: "Alerts are on. You hear when Pi needs you or is done." };
 				await tell(person, { ...words, tag: "hello", open: HOME, count: 0 }, endpoint);
@@ -192,9 +227,12 @@ export function serveAlerts(host: FacetHost<PiRoamPrincipal>): void {
 			},
 		};
 	});
-	// Holds the alerts while the server runs: nothing else keeps them following.
+	// Holds the alerts while the server runs: nothing else keeps them following; rows go with their person.
 	contribute(host, iosPlugin.id("alerting"), (self) => {
-		self.get(Alerts, {});
+		const alerts = self.get(Alerts, {});
+		self.contribute(PersonsRemoved, async (persons, ctx) => {
+			await alerts.forgetPersons({ persons: [...persons] }, ctx);
+		});
 	});
 }
 
@@ -212,39 +250,150 @@ async function keepFollowing(
 			await host.root((ctx) => Promise.all([followSessions(tell, ctx), followQuestions(tell, ctx)]), withAbortSignal(ending, BACKGROUND_CONTEXT), { principal });
 		} catch (error) {
 			if (ending.aborted) return;
+			// No standing at Pi any more (a role taken, a person removed): nothing to follow, not a failure.
+			if (isChordError(error, "forbidden")) return;
 			reportError("pim: a person's sessions are not followed for alerts; starting again", error);
 			await setTimeout(AGAIN_MS, undefined, { signal: ending, ref: false }).catch(() => undefined);
 		}
 	}
 }
 
+/** Whether `person` still has a place at Pi (present or on the path to one below). */
+async function standingAtPi(host: Host<PiRoamPrincipal>, person: PersonId, ending: AbortSignal): Promise<boolean> {
+	try {
+		return await host.root(
+			async (ctx) => {
+				await ctx.get(Workspace, { workspace: PI_WORKSPACE });
+				return true;
+			},
+			withAbortSignal(ending, BACKGROUND_CONTEXT),
+			{ principal: { kind: "person", person, name: "" } },
+		);
+	} catch (error) {
+		if (ending.aborted) throw error;
+		if (isChordError(error, "forbidden")) return false;
+		throw error;
+	}
+}
+
+/** One session as the person's own tree shows it. */
+type SeenSession = {
+	readonly row: string;
+	readonly name: string;
+	readonly attention: "failed" | "needs-you" | "none" | "working";
+	readonly summary: Record<string, unknown> | null;
+	readonly marks: Record<string, string | number | boolean>;
+};
+
+const workspaceRefOf = (ctx: Caller, workspace: WorkspaceId) => ctx.get(Workspace, { workspace });
+type WorkspaceRef = Awaited<ReturnType<typeof workspaceRefOf>>;
+
+/** A workspace, its reference and its children as last read: what a change is waited for. */
+type SeenParent = { readonly workspace: WorkspaceId; readonly ref: WorkspaceRef; readonly version: string };
+
+function rowsVersion(rows: readonly ChildRow[]): string {
+	return JSON.stringify(rows);
+}
+
+async function refOf(ctx: Caller, refs: Map<WorkspaceId, WorkspaceRef>, workspace: WorkspaceId): Promise<WorkspaceRef> {
+	const held = refs.get(workspace);
+	if (held !== undefined) return held;
+	const ref = await ctx.get(Workspace, { workspace });
+	refs.set(workspace, ref);
+	return ref;
+}
+
+/** The sessions `ctx`'s person is present in, and the workspace children to watch for changes; as `home()` walks. */
+async function walkSessions(
+	ctx: Caller,
+	refs: Map<WorkspaceId, WorkspaceRef>,
+): Promise<{ rows: SeenSession[]; parents: SeenParent[] }> {
+	const rows: SeenSession[] = [];
+	const parents: SeenParent[] = [];
+	const walk = async (workspace: WorkspaceId): Promise<void> => {
+		const ref = await refOf(ctx, refs, workspace);
+		const children = (await until(ref.children, () => true, ctx)).rows;
+		parents.push({ workspace, ref, version: rowsVersion(children) });
+		for (const child of children) {
+			if (child.kind === SessionWorkspace.name) {
+				if (child.presence.kind !== "present") continue;
+				rows.push({
+					row: child.workspace,
+					name: child.name,
+					attention: child.presence.attention,
+					summary: child.presence.summary,
+					marks: child.presence.marks,
+				});
+			} else if (!child.leaf) {
+				await walk(child.workspace);
+			}
+		}
+	};
+	await walk(PI_WORKSPACE);
+	rows.sort((a, b) => a.row.localeCompare(b.row));
+	return { rows, parents };
+}
+
+/** Waits until the children of any watched workspace differ, or `ctx` ends. */
+async function waitForChildren(parents: readonly SeenParent[], ctx: Caller): Promise<void> {
+	const change = new AbortController();
+	try {
+		const waits = parents.map(async ({ ref, version }) => {
+			try {
+				await until(ref.children, (list) => rowsVersion(list.rows) !== version, withAbortSignal(change.signal, ctx));
+				return true;
+			} catch (error) {
+				if (change.signal.aborted && !ctx.abortSignal?.aborted) return false;
+				if (isChordError(error, "forbidden") && !ctx.abortSignal?.aborted) return true;
+				throw error;
+			}
+		});
+		await Promise.race(waits);
+	} finally {
+		change.abort();
+	}
+}
+
 /** Tells of each session that answered or failed since this began, once nobody read it for a moment. */
 async function followSessions(tell: (alert: Alert) => Promise<void>, ctx: Caller): Promise<void> {
-	const list = await ctx.get(SelectionList, { screen: iosPlugin.id("alerts"), selection: Recent.name, workspace: PI_WORKSPACE });
-	const factsOf = (row: SelectionRow) => ({ answered: numberOf(row.summary?.answeredAt), failed: row.attention === "failed" });
+	const factsOf = (row: SeenSession) => ({ answered: numberOf(row.summary?.answeredAt), failed: row.attention === "failed" });
 	let before: ReadonlyMap<string, ReturnType<typeof factsOf>> | undefined;
 	let last = "";
-	const versionOf = (rows: readonly SelectionRow[]) => rows.map((row) => `${row.row} ${numberOf(row.summary?.answeredAt)} ${row.attention === "failed"}`).join();
+	let latest: readonly SeenSession[] = [];
+	const refs = new Map<WorkspaceId, WorkspaceRef>();
+	const versionOf = (rows: readonly SeenSession[]) => rows.map((row) => `${row.row} ${numberOf(row.summary?.answeredAt)} ${row.attention === "failed"}`).join();
 	while (true) {
-		const { rows } = await until(list.list, (now) => before === undefined || versionOf(now.rows) !== last, ctx);
-		last = versionOf(rows);
-		const now = new Map(rows.map((row) => [row.row as string, factsOf(row)]));
-		for (const row of rows) {
-			// Not in the list before: it was active before this began, or is new and has not answered yet.
-			const was = before?.get(row.row) ?? (before === undefined ? now.get(row.row)! : { answered: 0, failed: false });
-			const is = now.get(row.row)!;
-			if (is.answered <= was.answered && (!is.failed || was.failed)) continue;
-			void later(async () => {
-				const current = list.list.value.rows.find((it) => it.row === row.row);
-				if (current === undefined) return;
-				const status = markOf(current);
-				if (status !== "unread" && status !== "failed") return;
-				const reason = current.summary?.reason;
-				const body = status === "unread" ? "New answer" : typeof reason === "string" ? `Failed: ${reason}` : "Failed";
-				await tell({ title: current.name, body, tag: row.row, open: `/-/session/${row.row}?app=${PimApp}`, count: 0 });
-			}, ctx);
+		const snapshot = await walkSessions(ctx, refs);
+		const watched = new Set(snapshot.parents.map(({ workspace }) => workspace));
+		for (const [workspace, ref] of refs) {
+			if (watched.has(workspace)) continue;
+			ref.release();
+			refs.delete(workspace);
 		}
-		before = new Map([...(before ?? []), ...now]);
+		const rows = snapshot.rows;
+		latest = rows;
+		const version = versionOf(rows);
+		if (version !== last) {
+			last = version;
+			const now = new Map(rows.map((row) => [row.row, factsOf(row)]));
+			for (const row of rows) {
+				// Not in the list before: it was active before this began, or is new and has not answered yet.
+				const was = before?.get(row.row) ?? (before === undefined ? now.get(row.row)! : { answered: 0, failed: false });
+				const is = now.get(row.row)!;
+				if (is.answered <= was.answered && (!is.failed || was.failed)) continue;
+				void later(async () => {
+					const current = latest.find((it) => it.row === row.row);
+					if (current === undefined) return;
+					const status = markOf(current);
+					if (status !== "unread" && status !== "failed") return;
+					const reason = current.summary?.reason;
+					const body = status === "unread" ? "New answer" : typeof reason === "string" ? `Failed: ${reason}` : "Failed";
+					await tell({ title: current.name, body, tag: row.row, open: `/-/session/${row.row}?app=${PimApp}`, count: 0 });
+				}, ctx);
+			}
+			before = new Map([...(before ?? []), ...now]);
+		}
+		await waitForChildren(snapshot.parents, ctx);
 	}
 }
 
@@ -306,8 +455,8 @@ function numberOf(value: unknown): number {
 	return typeof value === "number" ? value : 0;
 }
 
-/** A session's status as Pi's lists show it. */
-function markOf({ attention, summary, marks }: SelectionRow): "failed" | "unread" | "other" {
+/** A session's status as its row shows it. */
+function markOf({ attention, summary, marks }: SeenSession): "failed" | "unread" | "other" {
 	if (attention === "failed") return "failed";
 	const read = marks[ReadAt.name];
 	return attention !== "working" && typeof read === "number" && read < numberOf(summary?.answeredAt) ? "unread" : "other";

@@ -1,23 +1,19 @@
 // What the iOS app reads and does of a person's sessions, each as that person (`ctx.principal`).
 
-import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	type ChildRow,
-	type Context,
 	type Ctx,
 	type EpochMs,
 	forbidden,
-	idOf,
 	invalid,
 	isChordError,
 	MyMarks,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
-	type SessionId,
 	sessionOf,
-	ThingsList,
 	until,
 	Workspace,
 	type WorkspaceId,
@@ -25,11 +21,12 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { AgentConversation, AgentKind, type LocationChoiceInput, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { type LocationChoiceInput, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { type Attached, filePart } from "./attachments.ts";
-import { PINNED } from "./manage.ts";
+import { feedOf, startWithin } from "./feed.ts";
+import { PINNED_MARK } from "./pin-mark.ts";
 import { detailOf, type StepDetail } from "./steps.ts";
 import { type Item, itemsOf, liveOf } from "./transcript.ts";
 
@@ -37,9 +34,6 @@ type Caller = Ctx<PiRoamPrincipal>;
 
 /** How many entries before the view's window a session's screen reads at most. */
 const ENTRIES = 100;
-
-/** How long a session's worker may take to start and answer before the request gives up. */
-const START_MS = 20_000;
 
 /** How long a read waits for a change: below the app's and proxies' timeouts. */
 const WAIT_MS = 20_000;
@@ -102,7 +96,7 @@ function sessionRow(row: ChildRow, place: Place | null): SessionRow | undefined 
 		state: attention === "none" ? "idle" : attention,
 		// A session never marked is not unread, as everywhere in Pi.
 		unread: typeof readAt === "number" && answeredAt > readAt,
-		pinned: marks[PINNED] === true,
+		pinned: marks[PINNED_MARK] === true,
 	};
 }
 
@@ -143,7 +137,8 @@ export async function readSession(session: string, agent: string | undefined, se
 			? { items: [], more: false }
 			: await read.entries({ maxEntry: (first - 1) as typeof first, order: "descending", limit: ENTRIES }, ctx);
 	const earlier = (before.items as EntryRecord[]).toSorted((a, b) => a.id - b.id);
-	const items: Item[] = itemsOf([...earlier, ...view.entries]);
+	const reader = ctx.principal?.kind === "person" ? ctx.principal.person : undefined;
+	const items: Item[] = itemsOf([...earlier, ...view.entries], reader);
 	return { ...base, items, more: before.more };
 }
 
@@ -240,44 +235,49 @@ export async function archiveSession(session: string, ctx: Caller): Promise<void
 export async function makeSpace(name: string, homeFolder: string, ctx: Caller) {
 	const make = withTicks(await ctx.get(Workspace, { workspace: PI_WORKSPACE }), "make");
 	if (make === undefined) throw forbidden("ios: you may not make spaces here");
-	// One path part, never hidden and never a way up.
-	const part = name.replace(/[/\\:\0]/g, "-").replace(/^[.\s]+/, "").trim();
-	if (part === "") throw invalid("args", "Give the space a name with letters or digits.");
-	const folder = join(homeFolder, SPACES, part);
-	await mkdir(folder, { recursive: true });
-	const { workspace } = await make.makeWorkspace({ kind: Project.name, name, input: { folder } }, ctx);
-	return { id: workspace };
+	if (name.trim() === "") throw invalid("args", "Give the space a name with letters or digits.");
+	// The folder is the app's own, never the display name (which can collide or be a link): a fresh random one under
+	// the spaces folder, made only after the caller was let make here and removed again if the project is refused.
+	const spaces = join(homeFolder, SPACES);
+	await mkdir(spaces, { recursive: true });
+	const base = await lstat(spaces);
+	if (base.isSymbolicLink() || !base.isDirectory()) throw invalid("args", "ios: the spaces folder is no folder");
+	for (let tries = 0; ; tries++) {
+		const folder = join(spaces, `space-${randomUUID()}`);
+		try {
+			// Not recursive: an existing entry (a folder or a link left behind) is refused, never reused.
+			await mkdir(folder);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST" && tries < 5) continue;
+			throw error;
+		}
+		const made = await lstat(folder);
+		if (made.isSymbolicLink() || !made.isDirectory()) {
+			await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+			if (tries < 5) continue;
+			throw invalid("args", "ios: could not make the space folder");
+		}
+		try {
+			const { workspace } = await make.makeWorkspace({ kind: Project.name, name, input: { folder } }, ctx);
+			return { id: workspace };
+		} catch (error) {
+			// The project was refused (or failed): leave no empty folder behind.
+			await rm(folder, { recursive: true, force: true }).catch(() => undefined);
+			throw error;
+		}
+	}
 }
 
 /** Marks session `session` read up to its answer of `at`. */
 export async function markRead(session: string, at: number, ctx: Caller): Promise<void> {
 	const workspace = session as WorkspaceId;
+	// A future mark would hide every later answer: never past now.
+	const marked = Math.min(at, Date.now()) as EpochMs;
 	try {
 		const marks = await ctx.get(MyMarks, {});
-		await marks.set({ workspace, row: workspace, mark: ReadAt.name, value: at as EpochMs }, ctx);
+		await marks.set({ workspace, row: workspace, mark: ReadAt.name, value: marked }, ctx);
 	} catch (error) {
 		// Below the stored mark: another device saw further, so this one is done.
 		if (!(isChordError(error, "invalid") && JSON.stringify(error.details ?? "").includes("markBelow"))) throw error;
 	}
-}
-
-/** Session `session`'s conversation `asked`, else its main one; holding it starts the session's worker. */
-async function feedOf(session: string, asked: string | undefined, ctx: Caller) {
-	if (asked !== undefined) {
-		const conversation = asked as ConversationKey;
-		return ctx.get(AgentConversation, { session: session as SessionId, conversation });
-	}
-	const workspace = session as WorkspaceId;
-	const within = startWithin(ctx);
-	const things = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });
-	const [row] = (await until(things.list, (list) => list.rows.length > 0, within)).rows;
-	const agent = await ctx.get(AgentKind.contract, { workspace, thing: idOf(AgentKind, row!)! });
-	const conversation = (await until(agent.main, (key) => key !== null, within))!;
-	// Cast: a session is a workspace, by the same id.
-	return ctx.get(AgentConversation, { session: session as SessionId, conversation });
-}
-
-/** `ctx`, ended after `START_MS`. */
-function startWithin(ctx: Caller): Context {
-	return withAbortSignal(AbortSignal.timeout(START_MS), ctx);
 }

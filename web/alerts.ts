@@ -69,7 +69,9 @@ export function useAlertTaps(waiting: number): void {
 	useEffect(() => {
 		if (!("serviceWorker" in navigator)) return;
 		const tapped = ({ data }: MessageEvent) => {
-			if (data?.pim === "open" && typeof data.open === "string" && data.open.startsWith("/")) navigate(data.open);
+			if (data?.pim !== "open" || typeof data.open !== "string") return;
+			// A path on this Pi only: never a protocol-relative address (`//host`) or a backslash reading as one.
+			if (data.open.startsWith("/") && !data.open.startsWith("//") && !data.open.startsWith("/\\")) navigate(data.open);
 		};
 		navigator.serviceWorker.addEventListener("message", tapped);
 		navigator.serviceWorker.startMessages();

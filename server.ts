@@ -207,7 +207,8 @@ export default defineFacet((host) => {
 				[`POST ${iosPlugin.route("sessions/:session/read")}`]: route(async (request, ctx) => {
 					const { at } = await fields(request);
 					if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0) throw invalid("args", "ios: `at` is a time");
-					await markRead(request.params.session!, at, ctx);
+					// A client may not mark the future read: no later answer would count as new.
+					await markRead(request.params.session!, Math.min(at, Date.now()), ctx);
 					return {};
 				}),
 			},
@@ -271,9 +272,14 @@ function versionOf(value: string | null): number | undefined {
 
 /** The request's body as an object. */
 async function fields(request: HttpRequest): Promise<Readonly<Record<string, unknown>>> {
-	const body = await request.json();
+	let body: unknown;
+	try {
+		body = await request.json();
+	} catch {
+		throw invalid("args", "ios: a JSON object is needed");
+	}
 	if (typeof body !== "object" || body === null || Array.isArray(body)) throw invalid("args", "ios: an object is needed");
-	return body;
+	return body as Readonly<Record<string, unknown>>;
 }
 
 /** `body`'s SSH address, checked as Pi checks it. */

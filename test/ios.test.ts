@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+	AllPeople,
 	BACKGROUND_CONTEXT as context,
 	type Ctx,
 	type PiRoamPrincipal,
@@ -37,7 +38,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
-import { Alerts } from "../alerts.ts";
+import { Alerts, isPushService } from "../alerts.ts";
 import { type Goal, Pim } from "../contract.ts";
 import { makeKeys, seal, vapid } from "../push-crypto.ts";
 import { markRead } from "../sessions.ts";
@@ -146,6 +147,12 @@ it("signs in with a device link, starts a session, reads its answer and writes o
 	assert.equal((await row()).unread, false);
 	// An older mark after a newer one is no error.
 	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/read`, { at: 1 })).status, 200);
+	// A mark in the future is kept to now: the next answer still counts as new.
+	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/read`, { at: Date.now() + 86_400_000 })).status, 200);
+	await script(["After the future mark."]);
+	await ask(token, "POST", `sessions/${made.json.id}/messages`, { text: "One more", requestId: "c" });
+	await answered(token, made.json.id, 3);
+	assert.equal((await row()).unread, true);
 });
 
 it("lets nobody in without a sign-in, and shows a person without a role nothing", async () => {
@@ -202,17 +209,29 @@ it("waits for a change of what the app has seen, and sends only what changed", a
 	assert.equal(same.json.items, null);
 });
 
-it("makes a space with a folder, and archives a session", async () => {
+it("makes a space with a folder of its own, and archives a session", async () => {
 	const token = t.token(owner);
+	const spaces = join(t.home, "Pi Spaces");
 	const space = await ask(token, "POST", "spaces", { name: "../Play" });
 	assert.equal(space.status, 200, JSON.stringify([space.json, t.errors]));
-	assert.ok((await stat(join(t.home, "Pi Spaces", "-Play"))).isDirectory());
+	const first = await readdir(spaces);
+	assert.equal(first.length, 1, JSON.stringify(first));
+	assert.match(first[0]!, /^space-[0-9a-f-]{36}$/);
+	assert.ok((await stat(join(spaces, first[0]!))).isDirectory());
+	// Names that would collide (and the same name again) get folders of their own.
+	for (const name of ["../Play", "a/b", "a-b"]) {
+		assert.equal((await ask(token, "POST", "spaces", { name })).status, 200, JSON.stringify(t.errors));
+	}
+	const all = await readdir(spaces);
+	assert.equal(all.length, 4, JSON.stringify(all));
+	for (const name of all) assert.ok((await stat(join(spaces, name))).isDirectory());
 	const made = await ask(token, "POST", "sessions", { place: space.json.id, text: "Game night", requestId: "a" });
 	await answered(token, made.json.id, 1);
 	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/archive`)).status, 200);
 	assert.deepEqual((await ask(token, "GET", "home")).json.sessions, []);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "POST", "spaces", { name: "Mine" })).status, 403);
+	assert.equal((await readdir(spaces)).length, 4, "a refused make leaves no folder behind");
 });
 
 it("lists goals from documents with checkboxes, and checks a step off", async () => {
@@ -341,6 +360,29 @@ it("sends a picture with a message: the agent gets it, and the app can show it",
 	assert.deepEqual([items.at(-2).text, items.at(-2).files.length], ["", 1]);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 403);
+});
+
+it("refuses a Viewer's upload, and marks only the reader's own messages", async () => {
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { name: "Shared notes", requestId: "a" })).json;
+	const editor = await person(t, { name: "Ann", in: [id as WorkspaceId], role: "editor" }, context);
+	const viewer = await person(t, { name: "Viewer", in: [id as WorkspaceId], role: "viewer" }, context);
+	const editorToken = t.token(editor);
+	assert.equal((await ask(editorToken, "POST", `sessions/${id}/messages`, { text: "From Ann", requestId: "b" })).status, 200);
+	await answered(editorToken, id, 1);
+	// The owner reads another person's message as theirs, not as mine.
+	const mine = async (who: string) => {
+		const { status, json } = await ask(who, "GET", `sessions/${id}`);
+		assert.equal(status, 200, JSON.stringify(json));
+		return json.items.find((item: { text?: string }) => item.text === "From Ann");
+	};
+	assert.deepEqual([(await mine(token)).author, (await mine(token)).mine], ["Ann", false]);
+	assert.deepEqual([(await mine(editorToken)).author, (await mine(editorToken)).mine], ["Ann", true]);
+	// A Viewer may read the session, not write a file into it.
+	const viewerToken = t.token(viewer);
+	assert.equal((await ask(viewerToken, "GET", `sessions/${id}`)).status, 200);
+	assert.equal((await ask(viewerToken, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 403);
+	assert.equal((await ask(token, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 200);
 });
 
 it("shows a question, takes its answer, and lists what works", async () => {
@@ -492,6 +534,12 @@ it("refuses a malformed body", async () => {
 	const token = t.token(owner);
 	assert.equal((await ask(token, "POST", "sessions", { text: "  ", requestId: "a" })).status, 400);
 	assert.equal((await ask(token, "POST", "sessions", [])).status, 400);
+	const broken = await fetch(`${base()}/x/khosla.ios/sessions`, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+		body: "{not json",
+	});
+	assert.equal(broken.status, 400);
 });
 
 it("answers Pim's page as the person: goals, spaces, the chief, and what is done with a session", async () => {
@@ -620,7 +668,76 @@ it("alerts a phone when a session answered or needs the person, never one whose 
 	}
 });
 
+it("alerts a phone of someone invited to one session", async () => {
+	const phone = newPhone();
+	const got: { title: string; body: string; open: string }[] = [];
+	const service = createServer((request, response) => {
+		const chunks: Buffer[] = [];
+		request.on("data", (chunk) => chunks.push(chunk));
+		request.on("end", () => {
+			got.push(JSON.parse(phone.open(Buffer.concat(chunks))));
+			response.writeHead(201).end();
+		});
+	});
+	await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
+	const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+	process.env.PIM_ALERT_SERVICE = origin;
+	process.env.PIM_ALERT_DELAY_MS = "50";
+	const until = async (what: string, test: () => boolean) => {
+		for (let tries = 0; tries < 300 && !test(); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(test(), `${what}: ${JSON.stringify(got)} ${JSON.stringify(t.errors)}`);
+	};
+	try {
+		const token = t.token(owner);
+		const { id } = (await ask(token, "POST", "sessions", { name: "Shared plan", requestId: "a" })).json;
+		const invitee = await person(t, { name: "Invitee", in: [id as WorkspaceId], role: "editor" }, context);
+		// Marked read now: the answer written after this counts as new.
+		await as(invitee, async (ctx) => markRead(id, Date.now(), ctx));
+		const { json } = await ask(t.token(invitee), "POST", "phone/link", { origin: base() });
+		const link = new URL(json.url);
+		await fetch(`${base()}${link.pathname}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ token: link.hash.slice(1) }),
+		});
+		const signIns = await t.host.get(SignIns, {}, context);
+		const { items } = await signIns.rows.ofPersonByLastUse.page({ person: invitee.person }, 10, context);
+		const { signIn } = items.find((it) => it.provider === "link")!;
+		const endpoint = `${origin}/send/invitee`;
+		const alerts = await t.host.get(Alerts, {}, context);
+		await alerts.put({ ...phone.keys, endpoint, person: invitee.person, signIn }, context);
+		await alerts.hello({ endpoint, person: invitee.person }, context);
+		await until("the hello alert", () => got.some(({ tag }) => tag === "hello"));
+		// Let the follower seed its first look at the session before an answer arrives.
+		await new Promise((resolve) => setTimeout(resolve, 1_000));
+		await ask(token, "POST", `sessions/${id}/messages`, { text: "Kickoff", requestId: "b" });
+		await until("the invitee's answer alert", () => got.some(({ title, body }) => title === "Shared plan" && body === "New answer"));
+		// Removing the person cleans up their phones and chief row, and the follower lets go quietly.
+		await as(owner, async (ctx) => (await ctx.get(AllPeople, {})).removePerson({ person: invitee.person }, ctx));
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		assert.deepEqual(t.errors, []);
+	} finally {
+		delete process.env.PIM_ALERT_SERVICE;
+		delete process.env.PIM_ALERT_DELAY_MS;
+		service.close();
+	}
+});
+
 it("seals a push for one phone, and proves who sends it", () => {
+	// Only the browsers' push services are called, over https, with no userinfo and no other port.
+	for (const endpoint of [
+		"https://fcm.googleapis.com/fcm/send/abc",
+		"https://web.push.apple.com/abc",
+		"https://updates.push.services.mozilla.com/wpush/v2/x",
+		"https://wns2-abc.notify.windows.com/w/?token=x",
+	]) assert.equal(isPushService(endpoint), true, endpoint);
+	for (const endpoint of [
+		"https://storage.googleapis.com/x",
+		"https://evilpush.apple.com/x",
+		"https://u:p@fcm.googleapis.com/fcm/send/abc",
+		"https://fcm.googleapis.com:8443/fcm/send/abc",
+		"http://fcm.googleapis.com/fcm/send/abc",
+	]) assert.equal(isPushService(endpoint), false, endpoint);
 	const phone = newPhone();
 	assert.equal(phone.open(seal("Grüße", { ...phone.keys, endpoint: "" })), "Grüße");
 	const keys = makeKeys();

@@ -3,9 +3,12 @@
 // the person chose, which lets them start sessions there and write to them (Pi's agent-to-agent tools).
 
 import {
+	arr,
+	contribute,
 	type Ctx,
 	type FacetHost,
 	forbidden,
+	inArray,
 	method,
 	nul,
 	obj,
@@ -22,6 +25,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { InstructionsKind } from "@earendil-works/pi-roam/v1/prompt";
+import { PersonsRemoved } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { iosPlugin } from "./plugin.ts";
 
@@ -41,6 +45,7 @@ const ChiefStore = iosPlugin.local("chief-store", {
 	members: {
 		of: method(obj({ person: PersonId }), union([SessionId, nul()])),
 		set: method(obj({ person: PersonId, session: SessionId })),
+		forgetPersons: method(obj({ persons: arr(PersonId) })),
 	},
 });
 
@@ -55,7 +60,20 @@ export function serveChiefs(host: FacetHost<PiRoamPrincipal>): void {
 					tx.put(chiefs, { person, session });
 					return null;
 				}, ctx),
+			forgetPersons: async ({ persons }, ctx) => {
+				await self.tx(async (tx) => {
+					tx.deleteWhere(chiefs, (row) => inArray(row.person, persons));
+				}, ctx);
+				return null;
+			},
 		};
+	});
+	// The rows of people removed from the Pi go with them.
+	contribute(host, iosPlugin.id("chiefs-removed"), (self) => {
+		const store = self.get(ChiefStore, {});
+		self.contribute(PersonsRemoved, async (persons, ctx) => {
+			await store.forgetPersons({ persons: [...persons] }, ctx);
+		});
 	});
 }
 

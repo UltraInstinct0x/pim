@@ -2,12 +2,13 @@
 // session's uploads folder on the machine it works on) and goes along as Pi's file mention, which shows the agent the
 // picture itself. The bytes travel over the files plugin's routes, both ways; this plugin only says where.
 
-import { type Ctx, idOf, type PiRoamPrincipal, ThingsList, until, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type Ctx, forbidden, idOf, type PiRoamPrincipal, ThingsList, until, type WorkspaceId, withTicks } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { Files } from "@earendil-works/pi-roam/v1/files";
 import type { SentMention } from "@earendil-works/pi-roam/v1/harness";
 import type { MentionPart } from "@earendil-works/pi-roam/v1/mentions";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
+import { feedOf } from "./feed.ts";
 
 /** The files plugin's mention type (`FileMention` there, not in its contract). */
 const FILE = "pi.files.file";
@@ -17,6 +18,9 @@ export type Attached = { readonly machine: string; readonly path: string; readon
 
 /** Where the app sends (`PUT`) a file `name` for session `session`, within a minute, and where it will be. */
 export async function attach(session: string, name: string, ctx: Ctx<PiRoamPrincipal>) {
+	// Adding a file writes it to the session's machine: only someone who may send to the conversation.
+	const send = withTicks(await feedOf(session, undefined, ctx), "send");
+	if (send === undefined) throw forbidden("ios: you may not add files to this session");
 	const workspace = session as WorkspaceId;
 	const things = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });
 	const [row] = (await until(things.list, (list) => list.rows.length > 0, ctx)).rows;

@@ -205,6 +205,6 @@ it("keeps a widget's items as the transcript's own", () => {
 			data: { harness: "drawn", author: { kind: "person", person: "p1", name: "Goku" }, drawn: { widget: "w", name: "N", version: 3, json: "{}" } },
 			model: [{ role: "user", content: [{ type: "text", text: "who:" }, { type: "text", text: "<widget-send>{}</widget-send>" }], timestamp: 1 }],
 		},
-	] as never);
+	] as never, "p1");
 	assert.deepEqual(items, [{ kind: "widget", id: "7", author: "Goku", mine: true, widget: "w", name: "N", version: 3, json: "{}" }]);
 });
