@@ -47,33 +47,31 @@ struct PinButton: View {
 /// The session screen's menu.
 struct SessionToolbarMenu: View {
     let session: SessionRow
+    @Environment(\.open) private var open
     @State private var renames = false
     @State private var picksModel = false
-    @State private var showsPage = false
     @State private var moves = false
 
     var body: some View {
         Menu("Session", systemImage: "ellipsis") {
-            SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { showsPage = true }, onPlace: { moves = true })
+            SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { open(.page(path: PiPage.sessionPath(session.id))) }, onPlace: { moves = true })
         }
         .sessionSheets(session, renames: $renames, picksModel: $picksModel)
-            .fullScreenCover(isPresented: $showsPage) { PiPage.session(session.id) }
             .sheet(isPresented: $moves) { LocationSheet(session: session) }
     }
 }
 
 private struct SessionMenu: ViewModifier {
     let session: SessionRow
+    @Environment(\.open) private var open
     @State private var renames = false
     @State private var picksModel = false
-    @State private var showsPage = false
     @State private var moves = false
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { showsPage = true }, onPlace: { moves = true }) }
+            .contextMenu { SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { open(.page(path: PiPage.sessionPath(session.id))) }, onPlace: { moves = true }) }
             .sessionSheets(session, renames: $renames, picksModel: $picksModel)
-            .fullScreenCover(isPresented: $showsPage) { PiPage.session(session.id) }
             .sheet(isPresented: $moves) { LocationSheet(session: session) }
     }
 }

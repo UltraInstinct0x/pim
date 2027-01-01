@@ -164,7 +164,7 @@ final class RoamUITests: XCTestCase {
             app.buttons["Open in Pi Roam"].tap()
             XCTAssertTrue(app.webViews.staticTexts["Order of work"].firstMatch.waitForExistence(timeout: 40))
             shot("14-page")
-            app.buttons["Done"].tap()
+            back(app)
         }
         back(app)
 
