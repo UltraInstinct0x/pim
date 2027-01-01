@@ -1,7 +1,10 @@
 // A conversation as the iOS app draws it: what was said, by whom, and between that the steps an agent took, one short
-// line each (`steps.ts`). Tool outputs, thinking and system entries stay on the server until they are asked for.
+// line each (`steps.ts`). Tool outputs, thinking and system entries stay on the server until they are asked for. A
+// widget's send (`pi.html-widgets.send`, the person's frame sent a value to the agent) is its own item: the app draws
+// the widget in a card instead of the words the agent was sent.
 
-import { inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
+import { drawnInput, inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
+import { WidgetSend, type WidgetSendData } from "@earendil-works/pi-roam/v1/html-widgets";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
 import { type ShownFile, shownFiles } from "./attachments.ts";
 import { type Step, settle, stepsOf, tailOf } from "./steps.ts";
@@ -19,7 +22,18 @@ export type Item =
 			readonly files: ShownFile[];
 		}
 	| { readonly kind: "answer"; readonly id: string; readonly text: string; readonly at: number }
-	| { readonly kind: "steps"; readonly id: string; readonly steps: Step[] };
+	| { readonly kind: "steps"; readonly id: string; readonly steps: Step[] }
+	| {
+			readonly kind: "widget";
+			readonly id: string;
+			readonly author: string;
+			readonly mine: boolean;
+			/** The widget it was sent from, its name then, the version its frame showed, and the value as the widget sent it. */
+			readonly widget: string;
+			readonly name: string;
+			readonly version: number;
+			readonly json: string;
+		};
 
 /** The parts of a message's content this file reads. */
 type Part = { readonly type: string; readonly text?: string };
@@ -29,6 +43,13 @@ export function itemsOf(entries: readonly EntryRecord[]): Item[] {
 	const items: Item[] = [];
 	const calls = new Map<string, Step>();
 	for (const entry of entries) {
+		if (entry.kind === WidgetSend.kind) {
+			const sent = widgetOf(entry);
+			if (sent !== undefined) {
+				items.push(sent);
+				continue;
+			}
+		}
 		const message = entry.model?.[0];
 		if (message?.role === "user") {
 			const input = inputOf(entry, partsOf(message.content));
@@ -59,6 +80,32 @@ export function liveOf(view: ConversationView): { working: boolean; writing: str
 		tail: tailOf(live),
 		failure:
 			failure === undefined || failure.reason === "aborted" ? "" : (failure.detail ?? failure.reason.replaceAll("_", " ")),
+	};
+}
+
+/** A widget's send as an item, `undefined` for one whose record lacks a field the app draws (it stays its words). */
+function widgetOf(entry: EntryRecord): Item | undefined {
+	const drawn = drawnInput(entry);
+	if (drawn === undefined) return undefined;
+	// The record is the plugin's (a trust boundary as any stored text is): each field is checked before the app gets it.
+	const data = drawn.data as Partial<WidgetSendData> | undefined;
+	if (
+		data === undefined ||
+		typeof data.widget !== "string" ||
+		typeof data.name !== "string" ||
+		typeof data.version !== "number" ||
+		typeof data.json !== "string"
+	)
+		return undefined;
+	return {
+		kind: "widget",
+		id: `${entry.id}`,
+		author: drawn.author.kind === "person" ? drawn.author.name : "",
+		mine: drawn.author.kind === "person",
+		widget: data.widget,
+		name: data.name,
+		version: data.version,
+		json: data.json,
 	};
 }
 

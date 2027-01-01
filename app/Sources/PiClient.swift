@@ -200,7 +200,7 @@ nonisolated struct Location: Codable, Sendable {
 
 /// One thing on a session's screen, as the plugin's `Item`.
 nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable { case input, answer, steps }
+    enum Kind: String, Codable, Sendable { case input, answer, steps, widget }
     let kind: Kind
     let id: String
     var author: String?
@@ -211,9 +211,28 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     var at: Double?
     var steps: [Step]?
     var files: [SentFile]?
+    /// A widget's send (`.widget`): the widget it came from, its name then, the version its frame showed, and the value.
+    var widget: String?
+    var name: String?
+    var version: Int?
+    var json: String?
 
     /// Said by a plugin's thing, a bot. The app leaves it out of the chat.
     var isPluginThing: Bool { kind == .input && plugin == true }
+}
+
+/// A widget in a session, as the plugin lists it: its name, its newest version and the errors that version reported.
+nonisolated struct WidgetRow: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let version: Int
+    let errors: Int
+}
+
+/// A version of a widget and the one-time address of its sandboxed frame, relative to the Pi's origin.
+nonisolated struct WidgetFrame: Codable, Equatable, Sendable {
+    let version: Int
+    let url: String
 }
 
 /// A file on a machine of Pi's, attached to a message.
@@ -341,6 +360,21 @@ nonisolated struct PiClient: Sendable {
         ?? []
         if let agent { query.append(URLQueryItem(name: "agent", value: agent)) }
         return try await ask("GET", "sessions/\(id)", query: query)
+    }
+
+    /// The widgets living in session `id`, with the newest version and the errors it reported.
+    func widgets(in id: String) async throws -> [WidgetRow] {
+        struct Widgets: Decodable { let widgets: [WidgetRow] }
+        let found: Widgets = try await ask("GET", "sessions/\(id)/widgets")
+        return found.widgets
+    }
+
+    /// A version of widget `widget`'s one-time address (the newest when `version` is `nil`): the widget route that
+    /// serves it into its sandboxed frame, good once and for a minute.
+    func widgetFrame(_ widget: String, in id: String, version: Int? = nil) async throws -> WidgetFrame {
+        var query: [URLQueryItem] = []
+        if let version { query.append(URLQueryItem(name: "version", value: String(version))) }
+        return try await ask("GET", "sessions/\(id)/widgets/\(widget)/frame", query: query)
     }
 
     func step(_ call: String, entry: Int, in id: String, agent: String?) async throws -> StepDetail {
