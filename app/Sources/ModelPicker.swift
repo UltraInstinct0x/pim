@@ -13,7 +13,7 @@ struct ModelButton: View {
         let name = list?.chosen?.name ?? (list == nil ? "Model" : "Choose a model")
         Button { picks = true } label: {
             HStack(spacing: 5) {
-                ProviderMark(provider: list?.provider)
+                ProviderMark(provider: list?.provider, model: list?.chosen)
                 if !compact {
                     Text(name).lineLimit(1)
                     if let hint = list?.thinkingHint {
@@ -39,25 +39,41 @@ struct ModelButton: View {
     }
 }
 
-/// A model maker's mark, small enough for the composer's resting button: its initials, or a generic chip when the
-/// maker is not known yet.
+/// A model maker's mark, small enough for the composer's resting button and the picker's rows: the model's own maker
+/// logo when the model is known (so a Claude model on OpenRouter shows Claude's mark), else the provider's, and the
+/// maker's initials (or a generic chip) when Pim has no logo for either.
 struct ProviderMark: View {
     let provider: SessionModelList.Provider?
+    var model: SessionModelList.Model?
+    var side: CGFloat = 24
 
     var body: some View {
         Group {
-            if let initials {
+            if let brand {
+                Image(brand.asset)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(side * 0.17)
+            } else if let initials {
                 Text(initials)
-                    .font(.pi(.caption).weight(.bold))
+                    .font(side < 24 ? .pi(.caption2).weight(.bold) : .pi(.caption).weight(.bold))
             } else {
                 Image(systemName: "cpu")
                     .font(.pi(.caption))
             }
         }
         .foregroundStyle(.secondary)
-        .frame(width: 24, height: 24)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 7))
+        .frame(width: side, height: side)
+        .background(.fill.tertiary, in: .rect(cornerRadius: side * 0.29))
         .accessibilityHidden(true)
+    }
+
+    /// Whose mark it is: the model's maker first, then the provider's.
+    private var brand: ProviderBrand? {
+        if let model, let made = ProviderBrand.forModel(model) { return made }
+        guard let provider else { return nil }
+        return ProviderBrand.forProvider(id: provider.id, name: provider.name)
     }
 
     /// Up to two letters of the maker's name: "A" for Anthropic, "OC" for OpenAI Codex.
@@ -100,7 +116,14 @@ struct ModelPicker: View {
                     ForEach(list.providers) { provider in
                         let models = provider.models.filter { search.isEmpty || $0.name.localizedStandardContains(search) }
                         if !models.isEmpty {
-                            Section(provider.name) { ForEach(models) { line($0, provider, list) } }
+                            Section {
+                                ForEach(models) { line($0, provider, list) }
+                            } header: {
+                                HStack(spacing: 6) {
+                                    ProviderMark(provider: provider, side: 18)
+                                    Text(provider.name)
+                                }
+                            }
                         }
                     }
                 } else if error == nil {
@@ -128,7 +151,8 @@ struct ModelPicker: View {
         return Button {
             choose(ModelChoice(provider: provider.id, model: option.id, thinking: list.current?.thinking ?? "medium"))
         } label: {
-            HStack {
+            HStack(spacing: 10) {
+                ProviderMark(provider: provider, model: option, side: 22)
                 Text(option.name)
                 Spacer()
                 if isChosen { Image(systemName: "checkmark").foregroundStyle(Pixel.blue).fontWeight(.semibold) }
