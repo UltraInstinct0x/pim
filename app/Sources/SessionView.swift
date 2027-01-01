@@ -19,7 +19,9 @@ struct SessionView: View {
     @State private var finished = 0
     @State private var agents: [Agent] = []
     @State private var showsAgents = false
-    @State private var draft = ComposerDraft()
+
+    /// The session's composer, kept in the model: what is typed stays when the chat is left and entered again.
+    private var draft: ComposerDraft { model.draft(for: agent.map { "\(id)/\($0)" } ?? id) }
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
@@ -126,6 +128,7 @@ struct SessionView: View {
             }
         }
         .sheet(isPresented: $showsAgents) { AgentsSheet(agents: agents, session: id) }
+        .onDisappear { model.saveDrafts() }
     }
 
     private func inputs(_ items: [Item]) -> Int { items.count { $0.kind == .input && $0.mine == true } }
