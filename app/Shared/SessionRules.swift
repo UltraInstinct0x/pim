@@ -19,6 +19,15 @@ nonisolated extension SessionRow {
     }
 }
 
+/// The same wording for a Home and for the card its widget draws.
+nonisolated enum HomeSummary {
+    static func text(needed: Int, working: Int) -> String {
+        let parts = [needed > 0 ? "\(needed) \(needed == 1 ? "needs" : "need") you" : nil, working > 0 ? "\(working) working" : nil]
+        let said = parts.compactMap(\.self)
+        return said.isEmpty ? "Nothing needs you" : said.joined(separator: ", ")
+    }
+}
+
 nonisolated extension Home {
     /// What stands still until the person does something: open questions and failed runs. The app's badge and the
     /// widget's first line both count these.
@@ -28,11 +37,7 @@ nonisolated extension Home {
     var working: Int { sessions.count { $0.state == .working } }
 
     /// The whole state in a line: "2 need you, 3 working"; "Nothing needs you" when neither.
-    var summary: String {
-        let parts = [needed > 0 ? "\(needed) \(needed == 1 ? "needs" : "need") you" : nil, working > 0 ? "\(working) working" : nil]
-        let said = parts.compactMap(\.self)
-        return said.isEmpty ? "Nothing needs you" : said.joined(separator: ", ")
-    }
+    var summary: String { HomeSummary.text(needed: needed, working: working) }
 
     /// What a small screen (a widget) leads with: what waits on the person, then what works, each as Pi lists them.
     var active: [SessionRow] {

@@ -28,15 +28,17 @@ struct WidgetHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             AppMark(size: 18)
-            Text(snapshot.shortLabel)
+            Text(snapshot.label)
                 .font(.pi(.caption))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .privacySensitive()
             Spacer(minLength: 4)
             Text(snapshot.saved, style: .relative)
                 .font(.pi(.caption2))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+                .privacySensitive()
         }
     }
 }
@@ -46,20 +48,20 @@ struct SmallHomeView: View {
     let snapshot: HostSnapshot
 
     var body: some View {
-        let home = snapshot.home
         VStack(alignment: .leading, spacing: 5) {
             WidgetHeader(snapshot: snapshot)
             Spacer(minLength: 0)
-            if home.needed > 0 {
-                CountLine(kind: .waiting, text: "\(home.needed) \(home.needed == 1 ? "needs" : "need") you")
+            if snapshot.needed > 0 {
+                CountLine(kind: .waiting, text: "\(snapshot.needed) \(snapshot.needed == 1 ? "needs" : "need") you")
             }
-            if home.working > 0 {
-                CountLine(kind: .working, text: "\(home.working) working")
+            if snapshot.working > 0 {
+                CountLine(kind: .working, text: "\(snapshot.working) working")
             }
-            if home.needed == 0 && home.working == 0 {
+            if snapshot.needed == 0 && snapshot.working == 0 {
                 Text("Nothing needs you")
                     .font(.pi(.title3).weight(.medium))
                     .foregroundStyle(.secondary)
+                    .privacySensitive()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -86,6 +88,7 @@ struct CountLine: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
+        .privacySensitive()
     }
 }
 
@@ -96,10 +99,11 @@ struct MediumHomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             WidgetHeader(snapshot: snapshot)
-            Text(snapshot.home.summary)
+            Text(snapshot.summary)
                 .font(.pi(.subheadline).weight(.medium))
                 .lineLimit(1)
-            ForEach(snapshot.home.widgetRows) { session in
+                .privacySensitive()
+            ForEach(snapshot.rows) { session in
                 Link(destination: PimLink.session(host: snapshot.id, id: session.id, name: session.name)) {
                     SessionRowLine(session: session)
                 }
@@ -112,19 +116,22 @@ struct MediumHomeView: View {
 
 /// A session's line: the app's own state mark, its name, and how long ago it was touched.
 struct SessionRowLine: View {
-    let session: SessionRow
+    let session: HostSnapshot.Row
 
     var body: some View {
         HStack(spacing: 7) {
-            StateMark(session: session, pins: false)
-            Text(session.place.map { "\($0.name) · \(session.name)" } ?? session.name)
+            StateMark(state: session.state, unread: session.unread)
+                .privacySensitive()
+            Text(session.place.map { "\($0) · \(session.name)" } ?? session.name)
                 .font(.pi(.subheadline))
                 .lineLimit(1)
+                .privacySensitive()
             Spacer(minLength: 4)
             Text(session.touched, style: .relative)
                 .font(.pi(.caption2))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+                .privacySensitive()
         }
     }
 }

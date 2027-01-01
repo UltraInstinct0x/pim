@@ -32,22 +32,27 @@ struct WidgetTests {
             var count = 0
         }
 
+        final class Seen: @unchecked Sendable {
+            var snapshots: [HostSnapshot?] = []
+        }
+
         struct Fixture {
             let store: WidgetStore
-            let defaults: UserDefaults
-            let suite: String
+            let directory: URL
             let clock: Clock
             let reloads: Reloads
         }
 
         func makeStore() -> Fixture {
-            let suite = "pim.tests." + UUID().uuidString
-            let defaults = UserDefaults(suiteName: suite)!
-            defaults.removePersistentDomain(forName: suite)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pim.tests." + UUID().uuidString, isDirectory: true)
             let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
             let reloads = Reloads()
-            let store = WidgetStore(defaults: defaults, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
-            return Fixture(store: store, defaults: defaults, suite: suite, clock: clock, reloads: reloads)
+            let store = WidgetStore(container: directory, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
+            return Fixture(store: store, directory: directory, clock: clock, reloads: reloads)
+        }
+
+        func cleanup(_ f: Fixture) {
+            try? FileManager.default.removeItem(at: f.directory)
         }
 
         let uuid = "01a2d1d7-e313-7499-9f0a-a9fb66c772ec"
@@ -172,7 +177,7 @@ struct WidgetTests {
         do {
             let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
             let reloads = Reloads()
-            let store = WidgetStore(defaults: nil, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
+            let store = WidgetStore(container: nil, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
             let a = account("https://a.example")
             let home = Home(sessions: [session("s1", state: .working)], questions: [question("q1")])
             expectEqual(store.save([a]), false, "no App Group: save hosts is a no-op")
@@ -184,15 +189,25 @@ struct WidgetTests {
             expectEqual(reloads.count, 0, "no App Group: no reload")
         }
 
+        // MARK: HostSnapshot: label and reduction
+
+        expectEqual(HostSnapshot.shortLabel("https://pi.example:8443"), "pi.example:8443", "short label keeps the port")
+        expectEqual(HostSnapshot.shortLabel("https://a.example/"), "a.example", "short label drops the path")
+        expectEqual(HostSnapshot.shortLabel("pim.local"), "pim.local", "short label passes a bare name through")
+        expectEqual(HostSnapshot.shortLabel(""), "", "short label passes empty through")
+
         // MARK: WidgetStore: hosts list dedupe and order
 
         do {
             let f = makeStore()
-            defer { f.defaults.removePersistentDomain(forName: f.suite) }
+            defer { cleanup(f) }
             let a = account("https://a.example")
             let b = account("https://b.example")
             expectEqual(f.store.save([a, b]), true, "hosts: first save writes")
             expectEqual(f.reloads.count, 1, "hosts: first save reloads once")
+            let hostsRaw = (try? String(contentsOf: f.directory.appendingPathComponent("hosts.json"), encoding: .utf8)) ?? ""
+            expect(hostsRaw.contains("a.example") && hostsRaw.contains("b.example"), "hosts: short host names stored")
+            expect(!hostsRaw.contains("https://"), "hosts: full origin URL is not shared")
             expectEqual(f.store.save([a, b]), false, "hosts: same list does not write")
             expectEqual(f.reloads.count, 1, "hosts: same list does not reload")
             expectEqual(f.store.save([b, a]), true, "hosts: order change writes")
@@ -211,8 +226,29 @@ struct WidgetTests {
             expectEqual(f.store.save(h1, account: a), true, "home: first save writes")
             expectEqual(f.reloads.count, 3, "home: first save reloads")
             let savedFirst = f.store.snapshot(for: a.id)
-            expectEqual(savedFirst?.home, h1, "home: stored")
+            expectEqual(savedFirst?.id, a.id, "home: stored under the account id")
+            expectEqual(savedFirst?.label, "a.example", "home: stored label is the short host")
             expectEqual(savedFirst?.savedAt, 1_000_000_000, "home: savedAt is the read time")
+            expectEqual(savedFirst?.needed, 1, "home: needed stored")
+            expectEqual(savedFirst?.working, 1, "home: working stored")
+            expectEqual(savedFirst?.summary, "1 needs you, 1 working", "home: summary from the stored counts")
+            expectEqual(savedFirst?.rows.map(\.id), ["s1"], "home: rows stored")
+            expectEqual(savedFirst?.rows.first?.name, "Plan", "home: row name stored")
+            expectEqual(savedFirst?.rows.first?.place, "Garden", "home: row place name stored")
+            expectEqual(savedFirst?.rows.first?.state, .working, "home: row state stored")
+            expectEqual(savedFirst?.rows.first?.unread, false, "home: row unread stored")
+            expectEqual(savedFirst?.rows.first?.touchedAt, 900, "home: row touchedAt stored")
+
+            // The file itself holds only the card: no question words, why, choices, tools, chief, places, pins.
+            let cardURL = f.directory.appendingPathComponent("home-\(a.id).json")
+            let raw = (try? String(contentsOf: cardURL, encoding: .utf8)) ?? ""
+            expect(!raw.isEmpty, "home: card file written at the host's path")
+            for hidden in ["Which bed", "why", "question", "choices", "sessions", "chief", "places", "pinned", "agents", "bash"] {
+                expect(!raw.contains(hidden), "home: card file does not hold \(hidden.debugDescription)")
+            }
+            for shown in ["savedAt", "needed", "working", "rows", "s1", "Garden"] {
+                expect(raw.contains(shown), "home: card file holds \(shown.debugDescription)")
+            }
 
             // 3 seconds later: only fields the widget does not draw change (tool in use, question's words, chief).
             f.clock.date = f.clock.date.addingTimeInterval(3)
@@ -230,7 +266,11 @@ struct WidgetTests {
             expectEqual(f.store.save(h3, account: a), true, "drawn change: writes")
             expectEqual(f.reloads.count, 4, "drawn change: reloads at once")
             expectEqual(f.store.snapshot(for: a.id)?.savedAt, 1_000_003_000, "drawn change: savedAt is now")
-            expectEqual(f.store.snapshot(for: a.id)?.home, h3, "drawn change: stored")
+            expectEqual(f.store.snapshot(for: a.id)?.needed, 2, "drawn change: failed run and open question both stored as needed")
+            expectEqual(f.store.snapshot(for: a.id)?.working, 0, "drawn change: working count stored")
+            expectEqual(f.store.snapshot(for: a.id)?.rows.map(\.state), [.failed], "drawn change: row state stored")
+            let rawAfter = (try? String(contentsOf: f.directory.appendingPathComponent("home-\(a.id).json"), encoding: .utf8)) ?? ""
+            expect(!rawAfter.contains("bash") && !rawAfter.contains("A different question"), "drawn change: no hidden field leaked into the card")
 
             // Unchanged read inside the interval: still nothing.
             f.clock.date = f.clock.date.addingTimeInterval(3)
@@ -267,7 +307,7 @@ struct WidgetTests {
 
         do {
             let f = makeStore()
-            defer { f.defaults.removePersistentDomain(forName: f.suite) }
+            defer { cleanup(f) }
             let a = account("https://a.example")
             let b = account("https://b.example")
             let homeA = Home(sessions: [session("a1", state: .working)])
@@ -279,20 +319,21 @@ struct WidgetTests {
             f.store.save(homeA, account: a)
             expectEqual(f.store.snapshots().map(\.id), [a.id, b.id], "snapshots: app host order")
             expectEqual(f.store.primary?.id, a.id, "primary: first host's Home")
-            expectEqual(f.store.primary?.home, homeA, "primary: first host's content")
+            expectEqual(f.store.primary?.rows.map(\.id), ["a1"], "primary: first host's content")
+            expectEqual(f.store.primary?.working, 1, "primary: first host's counts")
 
             // F1: a cold start's cache seed must not overwrite a newer background snapshot.
             let reloadsBeforeSeed = f.reloads.count
             f.clock.date = f.clock.date.addingTimeInterval(10)
             expectEqual(f.store.seed(Home(sessions: [session("stale")]), account: a), false, "seed: does not overwrite existing snapshot")
             expectEqual(f.reloads.count, reloadsBeforeSeed, "seed: no reload when snapshot exists")
-            expectEqual(f.store.snapshot(for: a.id)?.home, homeA, "seed: existing snapshot stays")
+            expectEqual(f.store.snapshot(for: a.id)?.rows.map(\.id), ["a1"], "seed: existing snapshot stays")
 
             // Seed on an empty host writes once.
             let c = account("https://c.example")
             f.store.save([a, b, c])
             expectEqual(f.store.seed(homeA, account: c), true, "seed: writes when no snapshot")
-            expectEqual(f.store.snapshot(for: c.id)?.home, homeA, "seed: snapshot stored")
+            expectEqual(f.store.snapshot(for: c.id)?.rows.map(\.id), ["a1"], "seed: snapshot stored")
 
             // Forget removes one host's Home and reloads once.
             let reloadsBeforeForget = f.reloads.count
@@ -303,6 +344,98 @@ struct WidgetTests {
             expectEqual(f.reloads.count, reloadsBeforeForget + 1, "forget: absent host does not reload")
             expectEqual(f.store.snapshots().map(\.id), [b.id, c.id], "forget: remaining hosts stay in order")
             expect(f.store.primary == nil, "forget: primary nil when first host is forgotten")
+        }
+
+        // MARK: WidgetStore: write lands before the reload wakes a reader
+
+        do {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pim.tests." + UUID().uuidString, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
+            let seen = Seen()
+            let store = WidgetStore(container: directory, now: { clock.date }, reloadWidgets: {
+                // A fresh store stands for the widget process reading the container the moment the reload fires.
+                let reader = WidgetStore(container: directory, now: { Date() }, reloadWidgets: {})
+                seen.snapshots.append(reader.primary)
+            })
+            let a = account("https://a.example")
+            expectEqual(store.save([a]), true, "ordered: hosts written")
+            expectEqual(store.save(Home(sessions: [session("s1", name: "Plan", state: .working)]), account: a), true, "ordered: home written")
+            expectEqual(seen.snapshots.count, 2, "ordered: one reload per write")
+            expect(seen.snapshots.first.flatMap { $0 } == nil, "ordered: no card before the first home write")
+            let atReload = seen.snapshots.last ?? nil
+            expectEqual(atReload?.id, a.id, "ordered: card of the host is there at reload")
+            expectEqual(atReload?.label, "a.example", "ordered: label is there at reload")
+            expectEqual(atReload?.rows.map(\.id), ["s1"], "ordered: rows are there at reload")
+            expectEqual(atReload?.savedAt, 1_000_000_000, "ordered: savedAt is there at reload")
+        }
+
+        // MARK: WidgetStore: first build's defaults purged
+
+        do {
+            let suite = "pim.tests." + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(Data("{}".utf8), forKey: "pim.hosts")
+            defaults.set(Data("{}".utf8), forKey: "pim.home.legacy")
+            defaults.set(1.0, forKey: "pim.reloaded")
+            defaults.set("keep", forKey: "other")
+            WidgetStore.purgeLegacyDefaults(defaults)
+            expect(defaults.object(forKey: "pim.hosts") == nil, "purge: hosts removed")
+            expect(defaults.object(forKey: "pim.home.legacy") == nil, "purge: home card removed")
+            expect(defaults.object(forKey: "pim.reloaded") == nil, "purge: reloaded time removed")
+            expectEqual(defaults.string(forKey: "other"), "keep", "purge: other keys kept")
+            WidgetStore.purgeLegacyDefaults(nil)
+        }
+
+        // MARK: WidgetStore: hostile ids, stale card shapes, missing files
+
+        do {
+            let f = makeStore()
+            defer { cleanup(f) }
+            let a = account("https://a.example")
+            expectEqual(WidgetStore.hostFile("legacy"), "home-legacy.json", "file name: plain id kept")
+            expectEqual(WidgetStore.hostFile(uuid), "home-\(uuid).json", "file name: UUID kept")
+            let plainIds = ["x", "x2e2e2f78", "legacy", uuid, "e-abc"]
+            for bad in ["", "..", "../x", "a/b", "a\\b", "a.json", String(repeating: "a", count: 65), "é", "home-~00"] {
+                let name = WidgetStore.hostFile(bad)
+                expect(name.hasPrefix("home-~") && name.hasSuffix(".json"), "file name: \(bad.debugDescription) is encoded with the reserved prefix")
+                expect(!name.contains("..") && !name.contains("/") && !name.contains("\\"), "file name: \(bad.debugDescription) stays inside the container")
+                expect(name.count <= 255, "file name: \(bad.debugDescription) fits a file name")
+                expectEqual(WidgetStore.hostFile(bad), name, "file name: \(bad.debugDescription) is deterministic")
+                for plain in plainIds {
+                    expect(name != WidgetStore.hostFile(plain), "file name: \(bad.debugDescription) does not collide with plain id \(plain.debugDescription)")
+                }
+            }
+            for plain in plainIds {
+                let name = WidgetStore.hostFile(plain)
+                expect(name.hasPrefix("home-") && !name.hasPrefix("home-~"), "file name: reserved prefix only for encoded ids, \(plain.debugDescription)")
+            }
+            expect(WidgetStore.hostFile("../x") != WidgetStore.hostFile("x2e2e2f78"), "file name: ../x does not collide with plain x2e2e2f78")
+            expect(WidgetStore.hostFile("") != WidgetStore.hostFile("x"), "file name: empty id does not collide with plain x")
+
+            // Very long ids are named by a digest: bounded length, still apart from each other.
+            let longA = String(repeating: "a", count: 500)
+            let longB = String(repeating: "a", count: 499) + "b"
+            let longName = WidgetStore.hostFile(longA)
+            expect(longName.hasPrefix("home-~h") && longName.count <= 76, "file name: long id is hashed to a bounded name")
+            expect(longName != WidgetStore.hostFile(longB), "file name: different long ids get different files")
+            expectEqual(WidgetStore.hostFile(longA), longName, "file name: long id name is deterministic")
+            let maxHex = String(repeating: "a", count: 116) // 116 bytes -> 232 hex characters, still encoded in full.
+            expect(WidgetStore.hostFile(maxHex).count <= 255, "file name: longest hex-encoded id fits")
+
+            // A card in the first build's shape (the whole Home under `home`) is not read as a card.
+            let legacy = "{\"id\":\"\(a.id)\",\"label\":\"https://a.example\",\"savedAt\":1,\"home\":{\"sessions\":[]}}"
+            try? Data(legacy.utf8).write(to: f.directory.appendingPathComponent(WidgetStore.hostFile(a.id)))
+            expect(f.store.snapshot(for: a.id) == nil, "legacy full-Home file is not read as a card")
+
+            // A truncated or garbage card is not read either, and does not stop a fresh save.
+            try? Data("not json".utf8).write(to: f.directory.appendingPathComponent("hosts.json"))
+            expect(f.store.snapshots().isEmpty, "corrupt hosts file reads as no hosts")
+            expect(f.store.primary == nil, "corrupt hosts file reads as no primary")
+            expectEqual(f.store.save([a]), true, "corrupt hosts file is replaced by a save")
+            expectEqual(f.store.save(Home(sessions: [session("s1", state: .working)]), account: a), true, "corrupt card is replaced by a save")
+            expectEqual(f.store.primary?.rows.map(\.id), ["s1"], "primary reads the fresh card")
         }
 
         // MARK: Home rules (needed, working, summary, active, widgetRows)
