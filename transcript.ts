@@ -138,6 +138,11 @@ const NOTICE_TITLE_MAX = 256;
 const NOTICE_LINE_MAX = 1_000;
 const NOTICE_DETAIL_MAX = 8_000;
 const ROUTINE_TEXT_MAX = 100_000;
+/** How much of another agent's report `reportLine` reads, and how many of its lines: only a card's one line shows. */
+const REPORT_TEXT_MAX = 4_000;
+const REPORT_LINES_MAX = 64;
+/** How many loaded command names an `ask` notice names. */
+const COMMANDS_MAX = 20;
 
 /** The author kinds the app knows; anything else stored is left out of `authorKind`. */
 const AUTHOR_KINDS: ReadonlySet<string> = new Set<AuthorKind>(["person", "agent", "subagent", "conversation", "plugin"]);
@@ -269,15 +274,20 @@ function authorName(entry: EntryRecord): string | undefined {
 	return typeof author?.name === "string" ? author.name : undefined;
 }
 
-/** The line the coordinator's report card leads with, from the report's text (`words.ts` `lineOf` on the page). */
+/**
+ * The line the coordinator's report card leads with, from the report's text (`words.ts` `lineOf` on the page). The
+ * report is another agent's stored text: only its head is read and each pattern is bounded, so a long adversarial
+ * report cannot stall the event loop on a quadratic match.
+ */
 function reportLine(text: string): string {
 	let line = "";
-	for (const raw of text.split("\n")) {
+	const head = text.length > REPORT_TEXT_MAX ? text.slice(0, REPORT_TEXT_MAX) : text;
+	for (const raw of head.split("\n").slice(0, REPORT_LINES_MAX)) {
 		const words = raw
 			.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*|```.*$)/, "")
-			.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-			.replace(/[*`]{1,3}(\S(?:.*?\S)?)[*`]{1,3}/g, "$1")
-			.replace(/(?<![\p{L}\p{N}_])_{1,2}(\S(?:.*?\S)?)_{1,2}(?![\p{L}\p{N}_])/gu, "$1")
+			.replace(/!?\[([^\]]{0,500})\]\([^)]{0,2000}\)/g, "$1")
+			.replace(/[*`]{1,3}(\S(?:.{0,500}?\S)?)[*`]{1,3}/g, "$1")
+			.replace(/(?<![\p{L}\p{N}_])_{1,2}(\S(?:.{0,500}?\S)?)_{1,2}(?![\p{L}\p{N}_])/gu, "$1")
 			.trim();
 		if (!/[\p{L}\p{N}]/u.test(words)) continue;
 		line = line === "" ? words : `${line} ${words}`;
@@ -427,13 +437,16 @@ function noticeOf(entry: EntryRecord): Item | undefined {
 			if (data === undefined) return undefined;
 			if (typeof data.shown === "string" && data.shown.trim() !== "") return notice(id, "reaction", data.shown);
 			if (typeof data.content !== "string") return undefined;
-			const shown = data.content.slice(data.content.lastIndexOf(": ") + 2).trim();
+			const at = data.content.lastIndexOf(": ");
+			const shown = (at < 0 ? data.content : data.content.slice(at + 2)).trim();
 			return shown === "" ? undefined : notice(id, "reaction", shown);
 		}
 		// howaboua.ask: which commands' instructions were loaded.
 		case "howaboua.ask.command-instructions": {
 			const commands = Array.isArray(data?.commands)
-				? data.commands.flatMap((name) => (typeof name === "string" && name !== "" ? [`/${name}`] : []))
+				? data.commands
+						.slice(0, COMMANDS_MAX)
+						.flatMap((name) => (typeof name === "string" && name !== "" ? [`/${name}`] : []))
 				: [];
 			return commands.length === 0 ? undefined : notice(id, "ask", `Loaded instructions for ${commands.join(", ")}`);
 		}
@@ -446,10 +459,12 @@ function routinePostOf(entry: EntryRecord): Item | undefined {
 	if (entry.kind !== ROUTINE_POST) return undefined;
 	const data = recordOf(entry.data);
 	if (data === undefined || typeof data.text !== "string" || data.text.trim() === "") return undefined;
+	// Without a name of its own, the post is named as the schedule it came from.
+	const name = typeof data.name === "string" && data.name !== "" ? data.name : "Schedule";
 	return {
 		kind: "input",
 		id: `${entry.id}`,
-		author: clip(typeof data.name === "string" ? data.name : "", NAME_MAX),
+		author: clip(name, NAME_MAX),
 		mine: false,
 		text: clip(data.text, ROUTINE_TEXT_MAX),
 		files: [],

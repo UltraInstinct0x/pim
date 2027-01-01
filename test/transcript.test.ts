@@ -121,9 +121,14 @@ it("draws a routine's post from its own data, not the note the agent was sent", 
 		),
 		// A post without words is not drawn.
 		entry("2", "howaboua.routines.post", { name: "Empty", text: 5 }),
+		// A post without a name of its own still says who it is from.
+		entry("3", "howaboua.routines.post", { text: "Scheduled run" }),
+		entry("4", "howaboua.routines.post", { name: "", text: "Scheduled again" }),
 	]);
 	assert.deepEqual(items, [
 		{ kind: "input", id: "1", author: "Morning brief", mine: false, text: "Here is **today**", files: [] },
+		{ kind: "input", id: "3", author: "Schedule", mine: false, text: "Scheduled run", files: [] },
+		{ kind: "input", id: "4", author: "Schedule", mine: false, text: "Scheduled again", files: [] },
 	]);
 });
 
@@ -247,11 +252,14 @@ it("draws a reaction's short line and the commands whose instructions were loade
 		entry("4", "howaboua.ask.command-instructions", { commands: ["grill", "fold"] }, [
 			{ role: "system", content: "instructions", timestamp: 1 },
 		]),
+		// No ": " at all: the whole content is the line, not everything after its first character.
+		entry("5", "howaboua.reactions.immediate", { content: "OK" }),
 	]);
 	assert.deepEqual(items, [
 		{ kind: "notice", id: "1", icon: "reaction", text: "👍 OK" },
 		{ kind: "notice", id: "2", icon: "reaction", text: "Push" },
 		{ kind: "notice", id: "4", icon: "ask", text: "Loaded instructions for /grill, /fold" },
+		{ kind: "notice", id: "5", icon: "reaction", text: "OK" },
 	]);
 });
 
@@ -300,6 +308,53 @@ it("treats a plugin's stored notice data as a trust boundary: bounded, never a t
 	assert.deepEqual(notices.find((notice) => notice.id === "11")?.text, "Loaded instructions for /fold");
 	const cut = notices.find((notice) => notice.id === "13");
 	assert.ok(cut !== undefined && cut.text.endsWith("…") && cut.detail?.endsWith("…"));
+});
+
+it("reads an adversarial coordinator report in linear time, bounded, and names only its first commands", () => {
+	const report = (id: string, text: string): EntryRecord =>
+		drawn(id, "badlogic.coordinator.report", { kind: "agent", session: "s1", name: "Fix login" }, { thread: "s1", outcome: "answered", text });
+	const manyCommands = Array.from({ length: 10_000 }, (_, i) => `c${i + 1}`);
+	const started = performance.now();
+	const items = itemsOf([
+		report("1", "[".repeat(100_000)),
+		report("2", "_a ".repeat(30_000)),
+		report("3", "[a".repeat(50_000)),
+		report("4", "*x ".repeat(25_000)),
+		report("5", "Fixed **login** [here](https://example.com/a) _now_"),
+		entry("6", "howaboua.ask.command-instructions", { commands: manyCommands }),
+		entry("7", "howaboua.ask.command-instructions", { commands: Array.from({ length: 20 }, () => "x".repeat(10_000)) }),
+	]);
+	const elapsed = performance.now() - started;
+	assert.ok(elapsed < 500, `itemsOf took ${elapsed.toFixed(0)} ms on adversarial input`);
+	const notices = items.filter((item) => item.kind === "notice");
+	assert.equal(notices.length, 7);
+	const [brackets, underscored, links, stars, markdown, commands, longNames] = notices;
+	// No letters at all: the card falls back, and the detail is cut to what a notice keeps.
+	assert.deepEqual(brackets, {
+		kind: "notice",
+		id: "1",
+		icon: "report",
+		title: "Fix login",
+		text: "Done, without a word.",
+		detail: `${"[".repeat(7_999)}…`,
+	});
+	assert.ok(underscored?.kind === "notice" && underscored.text.startsWith("_a _a ") && underscored.text.length === 200 && underscored.text.endsWith("…"));
+	assert.ok(links?.kind === "notice" && links.text.startsWith("[a[a") && links.text.length === 200 && links.text.endsWith("…"));
+	assert.ok(stars?.kind === "notice" && stars.text.startsWith("*x *x ") && stars.text.length === 200 && stars.text.endsWith("…"));
+	// Ordinary markdown still reads as words.
+	assert.deepEqual(markdown, {
+		kind: "notice",
+		id: "5",
+		icon: "report",
+		title: "Fix login",
+		text: "Fixed login here now",
+		detail: "Fixed **login** [here](https://example.com/a) _now_",
+	});
+	// A huge command list names only its first 20.
+	assert.ok(commands?.kind === "notice");
+	assert.equal(commands.text, `Loaded instructions for ${manyCommands.slice(0, 20).map((name) => `/${name}`).join(", ")}`);
+	// Even 20 very long names stay one bounded line.
+	assert.ok(longNames?.kind === "notice" && longNames.text.length <= 1_000 && longNames.text.endsWith("…"));
 });
 
 /** A widget's send as the harness stores a drawn input: the person's sender block first, then the value the agent reads. */
