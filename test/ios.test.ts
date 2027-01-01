@@ -40,6 +40,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { Alerts } from "../alerts.ts";
 import { type Goal, Pim } from "../contract.ts";
 import { makeKeys, seal, vapid } from "../push-crypto.ts";
+import { markRead } from "../sessions.ts";
 import { linesOf } from "../steps-of.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -594,7 +595,8 @@ it("alerts a phone when a session answered or needs the person, never one whose 
 
 		const token = t.token(owner);
 		const { id } = (await ask(token, "POST", "sessions", { text: "Plan", requestId: "a" })).json;
-		await as(owner, async (ctx) => (await held(ctx)).seen({ session: id }, ctx));
+		// Read before the answer: seen() stamps now, which a slow run may set past the answer and hide it.
+		await as(owner, async (ctx) => markRead(id, Date.now() - 60_000, ctx));
 		await until("the answer's alert", () => got.some(({ title, body }) => title === "Plan" && body === "New answer"));
 		assert.ok(got.some(({ open }) => open === `/-/session/${id}?app=khosla.ios.app`));
 
