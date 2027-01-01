@@ -123,6 +123,8 @@ struct ModelPicker: View {
                                     ProviderMark(provider: provider, side: 18)
                                     Text(provider.name)
                                 }
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                             }
                         }
                     }
