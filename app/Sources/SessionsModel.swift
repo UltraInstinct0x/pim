@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// The sessions, spaces and documents every list shows, read again while the app is on screen.
@@ -14,6 +15,11 @@ final class SessionsModel {
     private(set) var error: String?
     private(set) var signedOut = false
 
+    /// Each session's composer, kept while the app runs so a draft is still there after leaving the chat and coming
+    /// back; the words typed are also kept on disk for the next start.
+    @ObservationIgnored private var drafts: [String: ComposerDraft] = [:]
+    @ObservationIgnored private var savedDrafts: [String: String]
+
     init(client: PiClient) {
         self.client = client
         let cache = Cache(account: client.account)
@@ -21,8 +27,28 @@ final class SessionsModel {
         let kept = cache.read(Home.self, "home")
         home = kept ?? Home()
         documents = cache.read([DocumentRow].self, "documents") ?? []
+        savedDrafts = cache.read([String: String].self, "drafts") ?? [:]
         loaded = kept != nil
         if let saved = cache.read(HomeLayout.self, "layout"), saved.valid { layout = saved }
+    }
+
+    /// The composer of a session (a subagent's its own); the draft stays while the app runs.
+    func draft(for session: String) -> ComposerDraft {
+        if let draft = drafts[session] { return draft }
+        let draft = ComposerDraft()
+        draft.text = savedDrafts[session] ?? ""
+        drafts[session] = draft
+        return draft
+    }
+
+    /// Keeps what is written in the session composers for the next start.
+    func saveDrafts() {
+        let texts = drafts.reduce(into: [String: String]()) { into, each in
+            if !each.value.text.isEmpty { into[each.key] = each.value.text }
+        }
+        guard texts != savedDrafts else { return }
+        savedDrafts = texts
+        cache.write(texts, "drafts")
     }
 
     var questions: [Question] { home.questions ?? [] }
@@ -97,6 +123,8 @@ final class SessionsModel {
 
     func disconnect() {
         signedOut = true
+        drafts = [:]
+        savedDrafts = [:]
         cache.clear()
     }
 

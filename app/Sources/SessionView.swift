@@ -20,6 +20,9 @@ struct SessionView: View {
     @State private var agents: [Agent] = []
     @State private var showsAgents = false
 
+    /// The session's composer, kept in the model: what is typed stays when the chat is left and entered again.
+    private var draft: ComposerDraft { model.draft(for: agent.map { "\(id)/\($0)" } ?? id) }
+
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
     private var items: [Item] { transcript?.items ?? [] }
     /// What the chat draws: a plugin's thing (a bot) stays out, the plugin has a screen of its own for it.
@@ -84,7 +87,8 @@ struct SessionView: View {
                     prompt: agent == nil ? "Message Pi" : "Message \(name)",
                     working: transcript?.working == true,
                     onStop: { try await model.client.stop(id, agent: agent) },
-                    modelTarget: agent == nil ? .session(id) : nil
+                    modelTarget: agent == nil ? .session(id) : nil,
+                    draft: draft
                 ) { text, files, requestId, after in
                     let before = pending
                     pending = (text, files, inputs(items))
@@ -124,6 +128,7 @@ struct SessionView: View {
             }
         }
         .sheet(isPresented: $showsAgents) { AgentsSheet(agents: agents, session: id) }
+        .onDisappear { model.saveDrafts() }
     }
 
     private func inputs(_ items: [Item]) -> Int { items.count { $0.kind == .input && $0.mine == true } }
