@@ -154,7 +154,7 @@ struct ArchivedView: View {
 
     private func load() async {
         do {
-            sessions = try await model.client.archived()
+            sessions = try await model.archivedSessions()
             error = nil
         } catch {
             self.error = error.localizedDescription

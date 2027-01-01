@@ -19,6 +19,12 @@ final class SessionsModel {
     /// back; the words typed are also kept on disk for the next start.
     @ObservationIgnored private var drafts: [String: ComposerDraft] = [:]
     @ObservationIgnored private var savedDrafts: [String: String]
+    /// What one kept draft holds, and how many are kept: a message's worth, never a pile.
+    private static let draftLength = 10_000
+    private static let draftCount = 40
+    /// Sessions that are archived (not gone): their drafts stay, a deleted session's don't.
+    @ObservationIgnored private var archivedIds: Set<String> = []
+    @ObservationIgnored private var lookedArchived = false
 
     init(client: PiClient) {
         self.client = client
@@ -39,19 +45,46 @@ final class SessionsModel {
     func draft(for session: String) -> ComposerDraft {
         if let draft = drafts[session] { return draft }
         let draft = ComposerDraft()
-        draft.text = savedDrafts[session] ?? ""
+        draft.text = String((savedDrafts[session] ?? "").prefix(Self.draftLength))
         drafts[session] = draft
         return draft
     }
 
-    /// Keeps what is written in the session composers for the next start.
+    /// Keeps what is written in the session composers for the next start: the words only, capped, and only for
+    /// sessions that still exist (in Home or Archived). Written for reading only while the device is unlocked.
     func saveDrafts() {
-        let texts = drafts.reduce(into: [String: String]()) { into, each in
-            if !each.value.text.isEmpty { into[each.key] = each.value.text }
+        var all = savedDrafts
+        for (key, draft) in drafts { all[key] = draft.text }
+        all = all.compactMapValues { text -> String? in
+            let kept = String(text.prefix(Self.draftLength))
+            return kept.isEmpty ? nil : kept
         }
-        guard texts != savedDrafts else { return }
-        savedDrafts = texts
-        cache.write(texts, "drafts")
+        if lookedArchived {
+            let live = Set(home.sessions.map(\.id)).union(archivedIds)
+            all = all.filter { live.contains($0.key.sessionPart) }
+        }
+        if all.count > Self.draftCount {
+            // What Home lists first stays; the rest goes in order.
+            let rank = Dictionary(home.sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            let ordered = all.keys.sorted { a, b in
+                let ra = rank[a.sessionPart] ?? Int.max
+                let rb = rank[b.sessionPart] ?? Int.max
+                return ra == rb ? a < b : ra < rb
+            }
+            all = Dictionary(uniqueKeysWithValues: ordered.prefix(Self.draftCount).map { ($0, all[$0]!) })
+        }
+        guard all != savedDrafts else { return }
+        savedDrafts = all
+        cache.write(all, "drafts", guarded: true)
+    }
+
+    /// The archived sessions, remembered so a draft for one is kept and a draft of a deleted session is dropped.
+    func archivedSessions() async throws -> [ArchivedSession] {
+        let found = try await client.archived()
+        archivedIds = Set(found.map(\.id))
+        lookedArchived = true
+        saveDrafts()
+        return found
     }
 
     var questions: [Question] { home.questions ?? [] }
@@ -128,6 +161,8 @@ final class SessionsModel {
         signedOut = true
         drafts = [:]
         savedDrafts = [:]
+        archivedIds = []
+        lookedArchived = false
         cache.clear()
         WidgetStore.shared.forget(client.account)
     }
@@ -163,6 +198,7 @@ final class SessionsModel {
             async let nextDocuments = client.documents()
             let (home, documents) = try await (nextHome, nextDocuments)
             guard !signedOut, !Task.isCancelled else { return }
+            let sessionsChanged = Set(home.sessions.map(\.id)) != Set(self.home.sessions.map(\.id))
             if home != self.home {
                 self.home = home
                 cache.write(home, "home")
@@ -173,6 +209,11 @@ final class SessionsModel {
                 self.documents = documents
                 cache.write(documents, "documents")
             }
+            if !lookedArchived || sessionsChanged, let archived = try? await client.archived() {
+                lookedArchived = true
+                archivedIds = Set(archived.map(\.id))
+            }
+            saveDrafts()
             error = nil
             loaded = true
             Notifier.saw(home, account: client.account)
@@ -191,5 +232,12 @@ final class SessionsModel {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+nonisolated extension String {
+    /// A draft's key without its subagent: `session` or `session/agent` names the session either way.
+    var sessionPart: String {
+        String(split(separator: "/").first ?? "")
     }
 }
