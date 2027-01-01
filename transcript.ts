@@ -3,6 +3,7 @@
 // widget's send (`pi.html-widgets.send`, the person's frame sent a value to the agent) is its own item: the app draws
 // the widget in a card instead of the words the agent was sent.
 
+import type { PersonId } from "@earendil-works/pi-roam/v1";
 import { drawnInput, inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { SEND_MAX, WidgetSend } from "@earendil-works/pi-roam/v1/html-widgets";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
@@ -38,13 +39,13 @@ export type Item =
 /** The parts of a message's content this file reads. */
 type Part = { readonly type: string; readonly text?: string };
 
-/** `entries` (oldest first) as items: the steps between two texts are one item. */
-export function itemsOf(entries: readonly EntryRecord[]): Item[] {
+/** `entries` (oldest first) as items, read by person `me`: only `me`'s own messages are `mine`; the steps between two texts are one item. */
+export function itemsOf(entries: readonly EntryRecord[], me?: PersonId): Item[] {
 	const items: Item[] = [];
 	const calls = new Map<string, Step>();
 	for (const entry of entries) {
 		if (entry.kind === WidgetSend.kind) {
-			const sent = widgetOf(entry);
+			const sent = widgetOf(entry, me);
 			if (sent !== undefined) {
 				items.push(sent);
 				continue;
@@ -52,7 +53,7 @@ export function itemsOf(entries: readonly EntryRecord[]): Item[] {
 		}
 		const message = entry.model?.[0];
 		if (message?.role === "user") {
-			const input = inputOf(entry, partsOf(message.content));
+			const input = inputOf(entry, partsOf(message.content), me);
 			if (input !== undefined) items.push(input);
 		} else if (message?.role === "assistant") {
 			const parts = partsOf(message.content);
@@ -97,7 +98,7 @@ function textOfField(value: unknown, max: number): string | undefined {
 }
 
 /** A widget's send as an item, `undefined` for one whose record lacks a field the app draws (it stays its words). */
-function widgetOf(entry: EntryRecord): Item | undefined {
+function widgetOf(entry: EntryRecord, me?: PersonId): Item | undefined {
 	const drawn = drawnInput(entry);
 	if (drawn === undefined) return undefined;
 	// The record is the plugin's (a trust boundary as any stored text is): each field is checked before the app gets it,
@@ -112,12 +113,13 @@ function widgetOf(entry: EntryRecord): Item | undefined {
 	if (widget === undefined || name === undefined || json === undefined || version === undefined) return undefined;
 	const person = author.kind === "person";
 	const authorName = person ? textOfField(author.name, NAME_MAX) : "";
-	if (authorName === undefined) return undefined;
+	const personId = person ? textOfField(author.person, NAME_MAX) : undefined;
+	if (authorName === undefined || (person && personId === undefined)) return undefined;
 	return {
 		kind: "widget",
 		id: `${entry.id}`,
 		author: authorName,
-		mine: person,
+		mine: person && personId !== undefined && personId === me,
 		widget,
 		name,
 		version,
@@ -126,7 +128,7 @@ function widgetOf(entry: EntryRecord): Item | undefined {
 }
 
 /** A user entry as an item: `undefined` for a context's own notes (a compaction's summary, a handoff). */
-function inputOf(entry: EntryRecord, parts: readonly Part[]): Item | undefined {
+function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Item | undefined {
 	// A sender block a plugin wrote is stored data too: a malformed one leaves the words with no sender, never a throw.
 	const author = recordOf(inputAuthor(entry));
 	const drawn = drawnInput(entry);
@@ -139,11 +141,12 @@ function inputOf(entry: EntryRecord, parts: readonly Part[]): Item | undefined {
 	if (text === "" && files.length === 0) return undefined;
 	const name = textOfField(author?.name, NAME_MAX) ?? "";
 	const plugin = author?.kind === "plugin";
+	const mine = author?.kind === "person" && typeof author.person === "string" && author.person === me;
 	return {
 		kind: "input",
 		id: `${entry.id}`,
 		author: name,
-		mine: author === undefined || author.kind === "person",
+		mine,
 		...(plugin ? { plugin: true as const } : {}),
 		text,
 		files,

@@ -15,7 +15,6 @@
 		"pi.prompt",
 		"pi.environments",
 		"pi.ssh",
-		"pi.agent-to-agent",
 		"pi.markdown-documents",
 		"pi.html-widgets",
 		"pi.chrome",

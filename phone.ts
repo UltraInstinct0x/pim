@@ -52,7 +52,13 @@ export function servePhone(host: FacetHost<PiRoamPrincipal>): void {
 					// Cast: Chord types a route's principal as any app's; the server authenticated a Pi Roam one.
 					const ctx = context as Ctx<PiRoamPrincipal>;
 					if (ctx.principal?.kind !== "person") return { kind: "error", status: 403 };
-					const { origin } = (await request.json()) as { origin?: unknown };
+					let body: unknown;
+					try {
+						body = await request.json();
+					} catch {
+						return { kind: "error", status: 400 };
+					}
+					const { origin } = (body ?? {}) as { origin?: unknown };
 					if (typeof origin !== "string") return { kind: "error", status: 400 };
 					const { url } = await (await ctx.get(MySignIns, {})).linkDevice({ origin }, ctx);
 					return { kind: "json", value: { url }, headers: { "Cache-Control": "no-store" } };
@@ -101,14 +107,19 @@ self.addEventListener("fetch", (event) => {
 		return (await it.match("${PAGE}")) ?? fresh;
 	}));
 });
+const safeOpen = (value) => typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\\\") && !/[\\x00-\\x1f\\x7f]/.test(value) && new URL(value, self.location.origin).origin === self.location.origin ? value : "${PIM}";
 self.addEventListener("push", (event) => {
-	const { title, body, tag, open, count } = event.data.json();
-	const shown = self.registration.showNotification(title, { body, tag, icon: "${PAGE}/icon.png", data: { open } });
-	event.waitUntil(Promise.all([shown, count > 0 ? self.navigator.setAppBadge?.(count) : undefined]));
+	let data;
+	try { data = event.data ? event.data.json() : null; } catch { return; }
+	if (data === null || typeof data !== "object") return;
+	const { title = "Pim", body = "", tag, count = 0 } = data;
+	const open = safeOpen(data.open);
+	const shown = self.registration.showNotification(typeof title === "string" ? title : "Pim", { body: typeof body === "string" ? body : "", tag: typeof tag === "string" ? tag : undefined, icon: "${PAGE}/icon.png", data: { open } });
+	event.waitUntil(Promise.all([shown, typeof count === "number" && count > 0 ? self.navigator.setAppBadge?.(count) : undefined]));
 });
 self.addEventListener("notificationclick", (event) => {
 	event.notification.close();
-	const { open } = event.notification.data;
+	const open = safeOpen(event.notification.data && event.notification.data.open);
 	event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async ([page]) => {
 		if (page === undefined) return self.clients.openWindow(open);
 		await page.focus();

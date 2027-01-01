@@ -20,11 +20,9 @@ import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { nearestDefaults } from "@earendil-works/pi-roam/v1/server/sessions";
 import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { PINNED_MARK } from "./pin-mark.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
-
-/** The coding app's own pin (`Pinned` in its `pins.ts`): a pin here is one in Pi's sidebar. */
-export const PINNED = "pi.coding.pinned";
 
 /** Names session or space `workspace` `name`. */
 export async function rename(workspace: string, name: string, ctx: Caller): Promise<void> {
@@ -36,7 +34,7 @@ export async function rename(workspace: string, name: string, ctx: Caller): Prom
 /** Pins session `session` for the person, or takes the pin off. */
 export async function pin(session: string, pinned: boolean, ctx: Caller): Promise<void> {
 	const workspace = session as WorkspaceId;
-	await (await ctx.get(MyMarks, {})).set({ workspace, row: workspace, mark: PINNED, value: pinned }, ctx);
+	await (await ctx.get(MyMarks, {})).set({ workspace, row: workspace, mark: PINNED_MARK, value: pinned }, ctx);
 }
 
 /** Moves session `session` to space `to` (`""`: right below Pi). */

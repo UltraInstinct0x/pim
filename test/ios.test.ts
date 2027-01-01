@@ -4,12 +4,15 @@ import assert from "node:assert/strict";
 import { createDecipheriv, createECDH, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { cp, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import {
+	AllPeople,
 	BACKGROUND_CONTEXT as context,
 	type Ctx,
 	type PiRoamPrincipal,
@@ -37,10 +40,10 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
-import { Alerts } from "../alerts.ts";
+import { Alerts, isPushService, standingAtPi } from "../alerts.ts";
 import { type Goal, Pim } from "../contract.ts";
 import { makeKeys, seal, vapid } from "../push-crypto.ts";
-import { markRead } from "../sessions.ts";
+import { makeSpace, markRead } from "../sessions.ts";
 import { linesOf } from "../steps-of.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -108,6 +111,17 @@ async function answered(token: string, id: string, count: number) {
 	throw new Error(`no ${count} answers`);
 }
 
+/** The rows the plugin's own store holds in `table` (`store:table`), read as SQLite keeps them. */
+function stored(store: string, table: string): Record<string, unknown>[] {
+	const db = new DatabaseSync(join(t.dataDir, "server", "store.sqlite"), { readOnly: true });
+	try {
+		db.exec("PRAGMA busy_timeout = 1000");
+		return db.prepare(`SELECT * FROM "${store}:${table}"`).all() as Record<string, unknown>[];
+	} finally {
+		db.close();
+	}
+}
+
 it("signs in with a device link, starts a session, reads its answer and writes on", async () => {
 	const { url } = await as(owner, async (ctx) => (await ctx.get(MySignIns, {})).linkDevice({ origin: base() }, ctx));
 	const link = new URL(url);
@@ -146,6 +160,12 @@ it("signs in with a device link, starts a session, reads its answer and writes o
 	assert.equal((await row()).unread, false);
 	// An older mark after a newer one is no error.
 	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/read`, { at: 1 })).status, 200);
+	// A mark in the future is kept to now: the next answer still counts as new.
+	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/read`, { at: Date.now() + 86_400_000 })).status, 200);
+	await script(["After the future mark."]);
+	await ask(token, "POST", `sessions/${made.json.id}/messages`, { text: "One more", requestId: "c" });
+	await answered(token, made.json.id, 3);
+	assert.equal((await row()).unread, true);
 });
 
 it("lets nobody in without a sign-in, and shows a person without a role nothing", async () => {
@@ -202,17 +222,46 @@ it("waits for a change of what the app has seen, and sends only what changed", a
 	assert.equal(same.json.items, null);
 });
 
-it("makes a space with a folder, and archives a session", async () => {
+it("makes a space with a folder of its own, and archives a session", async () => {
 	const token = t.token(owner);
+	const spaces = join(t.home, "Pi Spaces");
 	const space = await ask(token, "POST", "spaces", { name: "../Play" });
 	assert.equal(space.status, 200, JSON.stringify([space.json, t.errors]));
-	assert.ok((await stat(join(t.home, "Pi Spaces", "-Play"))).isDirectory());
+	const first = await readdir(spaces);
+	assert.equal(first.length, 1, JSON.stringify(first));
+	assert.match(first[0]!, /^space-[0-9a-f-]{36}$/);
+	assert.ok((await stat(join(spaces, first[0]!))).isDirectory());
+	// Names that would collide (and the same name again) get folders of their own.
+	for (const name of ["../Play", "a/b", "a-b"]) {
+		assert.equal((await ask(token, "POST", "spaces", { name })).status, 200, JSON.stringify(t.errors));
+	}
+	const all = await readdir(spaces);
+	assert.equal(all.length, 4, JSON.stringify(all));
+	for (const name of all) assert.ok((await stat(join(spaces, name))).isDirectory());
 	const made = await ask(token, "POST", "sessions", { place: space.json.id, text: "Game night", requestId: "a" });
 	await answered(token, made.json.id, 1);
 	assert.equal((await ask(token, "POST", `sessions/${made.json.id}/archive`)).status, 200);
 	assert.deepEqual((await ask(token, "GET", "home")).json.sessions, []);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "POST", "spaces", { name: "Mine" })).status, 403);
+	assert.equal((await readdir(spaces)).length, 4, "a refused make leaves no folder behind");
+	// The spaces folder itself must be a real folder: a file or a link is refused, nothing written through it.
+	await rm(spaces, { recursive: true, force: true });
+	await writeFile(spaces, "not a folder");
+	assert.equal((await ask(token, "POST", "spaces", { name: "File" })).status, 400);
+	await rm(spaces, { force: true });
+	const outside = join(t.home, "Outside");
+	await mkdir(outside, { recursive: true });
+	await symlink(outside, spaces);
+	assert.equal((await ask(token, "POST", "spaces", { name: "Link" })).status, 400);
+	assert.deepEqual(await readdir(outside), [], "a link is not written through");
+});
+
+it("leaves no made folder behind when a space is refused", async () => {
+	const spaces = join(t.home, "Pi Spaces");
+	// A name the project kind refuses: the folder the app made for it is removed again.
+	await assert.rejects(as(owner, (ctx) => makeSpace("x".repeat(201), t.home, ctx)));
+	assert.deepEqual(await readdir(spaces), [], "a refused make leaves no folder behind");
 });
 
 it("lists goals from documents with checkboxes, and checks a step off", async () => {
@@ -341,6 +390,29 @@ it("sends a picture with a message: the agent gets it, and the app can show it",
 	assert.deepEqual([items.at(-2).text, items.at(-2).files.length], ["", 1]);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 403);
+});
+
+it("refuses a Viewer's upload, and marks only the reader's own messages", async () => {
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { name: "Shared notes", requestId: "a" })).json;
+	const editor = await person(t, { name: "Ann", in: [id as WorkspaceId], role: "editor" }, context);
+	const viewer = await person(t, { name: "Viewer", in: [id as WorkspaceId], role: "viewer" }, context);
+	const editorToken = t.token(editor);
+	assert.equal((await ask(editorToken, "POST", `sessions/${id}/messages`, { text: "From Ann", requestId: "b" })).status, 200);
+	await answered(editorToken, id, 1);
+	// The owner reads another person's message as theirs, not as mine.
+	const mine = async (who: string) => {
+		const { status, json } = await ask(who, "GET", `sessions/${id}`);
+		assert.equal(status, 200, JSON.stringify(json));
+		return json.items.find((item: { text?: string }) => item.text === "From Ann");
+	};
+	assert.deepEqual([(await mine(token)).author, (await mine(token)).mine], ["Ann", false]);
+	assert.deepEqual([(await mine(editorToken)).author, (await mine(editorToken)).mine], ["Ann", true]);
+	// A Viewer may read the session, not write a file into it.
+	const viewerToken = t.token(viewer);
+	assert.equal((await ask(viewerToken, "GET", `sessions/${id}`)).status, 200);
+	assert.equal((await ask(viewerToken, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 403);
+	assert.equal((await ask(token, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 200);
 });
 
 it("shows a question, takes its answer, and lists what works", async () => {
@@ -492,6 +564,12 @@ it("refuses a malformed body", async () => {
 	const token = t.token(owner);
 	assert.equal((await ask(token, "POST", "sessions", { text: "  ", requestId: "a" })).status, 400);
 	assert.equal((await ask(token, "POST", "sessions", [])).status, 400);
+	const broken = await fetch(`${base()}/x/khosla.ios/sessions`, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+		body: "{not json",
+	});
+	assert.equal(broken.status, 400);
 });
 
 it("answers Pim's page as the person: goals, spaces, the chief, and what is done with a session", async () => {
@@ -549,6 +627,49 @@ it("serves the home screen page and its worker to anyone, and a sign-in link onl
 	assert.equal((await ask(undefined, "POST", "phone/link", { origin: base() })).status, 401);
 	const { json } = await ask(t.token(owner), "POST", "phone/link", { origin: base() });
 	assert.match(json.url, /sign-in\/link\/#/);
+});
+
+it("opens only a path on this Pi from an alert tap, never another host", async () => {
+	const worker = await (await fetch(`${base()}/x/khosla.ios/phone-worker.js`)).text();
+	const listeners = new Map<string, (event: unknown) => void>();
+	const shown: { data?: { open?: string } }[] = [];
+	const opened: string[] = [];
+	const self = {
+		location: new URL(base()),
+		addEventListener: (name: string, listener: (event: unknown) => void) => void listeners.set(name, listener),
+		registration: {
+			showNotification: async (_title: string, options: { data?: { open?: string } }) => void shown.push(options),
+		},
+		clients: {
+			claim: async () => undefined,
+			matchAll: async () => [],
+			openWindow: async (url: string) => void opened.push(url),
+		},
+		navigator: {},
+		skipWaiting: async () => undefined,
+	};
+	runInNewContext(worker, { self, URL });
+	const home = "/?app=khosla.ios.app";
+	const pushed = async (open: unknown) => {
+		const waits: Promise<unknown>[] = [];
+		listeners.get("push")!({
+			data: { json: () => ({ title: "Pim", body: "Hi", open }) },
+			waitUntil: (wait: Promise<unknown>) => void waits.push(wait),
+		});
+		await Promise.all(waits);
+		return shown.at(-1)?.data?.open;
+	};
+	for (const bad of ["/\t/evil.com", "/\n/evil.com", "/\\evil.com", "//evil.com", "https://evil.com", undefined])
+		assert.equal(await pushed(bad), home, `bad open: ${JSON.stringify(bad)}`);
+	assert.equal(await pushed("/abc"), "/abc");
+	// A tapped alert with no Pim window open opens the same path, never another host.
+	const waits: Promise<unknown>[] = [];
+	listeners.get("notificationclick")!({
+		notification: { close: () => undefined, data: { open: "/\t/evil.com" } },
+		waitUntil: (wait: Promise<unknown>) => void waits.push(wait),
+	});
+	await Promise.all(waits);
+	assert.deepEqual(opened, [home]);
 });
 
 it("alerts a phone when a session answered or needs the person, never one whose sign-in ended", async () => {
@@ -620,7 +741,156 @@ it("alerts a phone when a session answered or needs the person, never one whose 
 	}
 });
 
+it("alerts a phone of someone invited to one session", async () => {
+	const phone = newPhone();
+	const got: { title: string; body: string; open: string }[] = [];
+	const service = createServer((request, response) => {
+		const chunks: Buffer[] = [];
+		request.on("data", (chunk) => chunks.push(chunk));
+		request.on("end", () => {
+			got.push(JSON.parse(phone.open(Buffer.concat(chunks))));
+			response.writeHead(201).end();
+		});
+	});
+	await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
+	const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+	process.env.PIM_ALERT_SERVICE = origin;
+	process.env.PIM_ALERT_DELAY_MS = "50";
+	const until = async (what: string, test: () => boolean) => {
+		for (let tries = 0; tries < 300 && !test(); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(test(), `${what}: ${JSON.stringify(got)} ${JSON.stringify(t.errors)}`);
+	};
+	try {
+		const token = t.token(owner);
+		const { id } = (await ask(token, "POST", "sessions", { name: "Shared plan", requestId: "a" })).json;
+		const pi = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
+		const invitee = await person(t, { name: "Invitee", in: [id as WorkspaceId, pi], role: "editor" }, context);
+		const chief = await ask(t.token(invitee), "POST", "chief", { spaces: [] });
+		assert.equal(chief.status, 200, JSON.stringify([chief.json, t.errors]));
+		// Marked read now: the answer written after this counts as new.
+		await as(invitee, async (ctx) => markRead(id, Date.now(), ctx));
+		const { json } = await ask(t.token(invitee), "POST", "phone/link", { origin: base() });
+		const link = new URL(json.url);
+		await fetch(`${base()}${link.pathname}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ token: link.hash.slice(1) }),
+		});
+		const signIns = await t.host.get(SignIns, {}, context);
+		const { items } = await signIns.rows.ofPersonByLastUse.page({ person: invitee.person }, 10, context);
+		const { signIn } = items.find((it) => it.provider === "link")!;
+		const endpoint = `${origin}/send/invitee`;
+		const alerts = await t.host.get(Alerts, {}, context);
+		await alerts.put({ ...phone.keys, endpoint, person: invitee.person, signIn }, context);
+		await alerts.hello({ endpoint, person: invitee.person }, context);
+		await until("the hello alert", () => got.some(({ tag }) => tag === "hello"));
+		// Let the follower seed its first look at the session before an answer arrives.
+		await new Promise((resolve) => setTimeout(resolve, 1_000));
+		await ask(token, "POST", `sessions/${id}/messages`, { text: "Kickoff", requestId: "b" });
+		await until("the invitee's answer alert", () => got.some(({ title, body }) => title === "Shared plan" && body === "New answer"));
+		// Their phone and chief rows are there before the person goes.
+		const rows = (store: string, table: string) =>
+			stored(store, table).filter((row) => row.person === invitee.person).length;
+		assert.equal(rows("khosla.ios.alerts", "khosla.ios.phones"), 1);
+		assert.equal(rows("khosla.ios.chief-store", "khosla.ios.chiefs"), 1);
+		// Removing the person cleans up their phones and chief row, and the follower lets go quietly.
+		await as(owner, async (ctx) => (await ctx.get(AllPeople, {})).removePerson({ person: invitee.person }, ctx));
+		await until(
+			"the removed person's phone and chief rows are gone",
+			() =>
+				rows("khosla.ios.alerts", "khosla.ios.phones") === 0 && rows("khosla.ios.chief-store", "khosla.ios.chiefs") === 0,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		assert.deepEqual(t.errors, []);
+	} finally {
+		delete process.env.PIM_ALERT_SERVICE;
+		delete process.env.PIM_ALERT_DELAY_MS;
+		service.close();
+	}
+});
+
+it("prunes a phone when the person loses their role, though the person stays", async () => {
+	const phone = newPhone();
+	const got: { title: string; body: string; open: string; tag?: string }[] = [];
+	const service = createServer((request, response) => {
+		const chunks: Buffer[] = [];
+		request.on("data", (chunk) => chunks.push(chunk));
+		request.on("end", () => {
+			got.push(JSON.parse(phone.open(Buffer.concat(chunks))));
+			response.writeHead(201).end();
+		});
+	});
+	await new Promise<void>((done) => service.listen(0, "127.0.0.1", done));
+	const origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+	process.env.PIM_ALERT_SERVICE = origin;
+	process.env.PIM_ALERT_DELAY_MS = "50";
+	const until = async (what: string, test: () => boolean) => {
+		for (let tries = 0; tries < 300 && !test(); tries++) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(test(), `${what}: ${JSON.stringify(got)} ${JSON.stringify(t.errors)}`);
+	};
+	try {
+		const token = t.token(owner);
+		const { id } = (await ask(token, "POST", "sessions", { name: "Shared plan", requestId: "a" })).json;
+		const helper = await person(t, { name: "Helper", in: [id as WorkspaceId], role: "editor" }, context);
+		const { json } = await ask(t.token(helper), "POST", "phone/link", { origin: base() });
+		const link = new URL(json.url);
+		await fetch(`${base()}${link.pathname}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ token: link.hash.slice(1) }),
+		});
+		const signIns = await t.host.get(SignIns, {}, context);
+		const { items } = await signIns.rows.ofPersonByLastUse.page({ person: helper.person }, 10, context);
+		const { signIn } = items.find((it) => it.provider === "link")!;
+		const endpoint = `${origin}/send/helper`;
+		const alerts = await t.host.get(Alerts, {}, context);
+		await alerts.put({ ...phone.keys, endpoint, person: helper.person, signIn }, context);
+		await alerts.hello({ endpoint, person: helper.person }, context);
+		await until("the hello alert", () => got.some(({ tag }) => tag === "hello"));
+		const phones = () =>
+			stored("khosla.ios.alerts", "khosla.ios.phones").filter((row) => row.person === helper.person);
+		assert.equal(phones().length, 1);
+		// The role goes, the person stays; the next wake of the alerts loop (a phone writing) prunes their phone.
+		await as(owner, async (ctx) => {
+			const share = withTicks(await ctx.get(Workspace, { workspace: id as WorkspaceId }), "share")!;
+			await share.unsetRole({ party: { kind: "person", person: helper.person } }, ctx);
+		});
+		await alerts.put({ ...phone.keys, endpoint, person: helper.person, signIn }, context);
+		await until("the phone of the person without a role is gone", () => phones().length === 0);
+		assert.equal((await ask(token, "GET", "home")).status, 200);
+		assert.deepEqual(t.errors, []);
+	} finally {
+		delete process.env.PIM_ALERT_SERVICE;
+		delete process.env.PIM_ALERT_DELAY_MS;
+		service.close();
+	}
+});
+
+it("treats an abort while checking a person's standing as no refusal, so nothing is pruned", async () => {
+	const stopped = new AbortController();
+	stopped.abort();
+	assert.equal(await standingAtPi(t.host, owner.person, stopped.signal), true);
+	const running = new AbortController();
+	assert.equal(await standingAtPi(t.host, owner.person, running.signal), true);
+	const stranger = await person(t, { name: "Passerby" }, context);
+	assert.equal(await standingAtPi(t.host, stranger.person, running.signal), false);
+});
+
 it("seals a push for one phone, and proves who sends it", () => {
+	// Only the browsers' push services are called, over https, with no userinfo and no other port.
+	for (const endpoint of [
+		"https://fcm.googleapis.com/fcm/send/abc",
+		"https://web.push.apple.com/abc",
+		"https://updates.push.services.mozilla.com/wpush/v2/x",
+		"https://wns2-abc.notify.windows.com/w/?token=x",
+	]) assert.equal(isPushService(endpoint), true, endpoint);
+	for (const endpoint of [
+		"https://storage.googleapis.com/x",
+		"https://evilpush.apple.com/x",
+		"https://u:p@fcm.googleapis.com/fcm/send/abc",
+		"https://fcm.googleapis.com:8443/fcm/send/abc",
+		"http://fcm.googleapis.com/fcm/send/abc",
+	]) assert.equal(isPushService(endpoint), false, endpoint);
 	const phone = newPhone();
 	assert.equal(phone.open(seal("Grüße", { ...phone.keys, endpoint: "" })), "Grüße");
 	const keys = makeKeys();

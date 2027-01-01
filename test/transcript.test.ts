@@ -18,15 +18,20 @@ function said(id: string, author: unknown, text: string): EntryRecord {
 }
 
 it("marks a plugin's input, and only a plugin's", () => {
-	const items = itemsOf([
-		said("1", { kind: "person", person: "p1", name: "Goku" }, "Plan the garden"),
-		said("2", { kind: "plugin", plugin: "howaboua.bots", name: "Bots" }, "A bot posted"),
-		said("3", { kind: "agent", session: "s1", name: "Chief" }, "From another session"),
-	]);
+	const items = itemsOf(
+		[
+			said("1", { kind: "person", person: "p1", name: "Goku" }, "Plan the garden"),
+			said("2", { kind: "plugin", plugin: "howaboua.bots", name: "Bots" }, "A bot posted"),
+			said("3", { kind: "agent", session: "s1", name: "Chief" }, "From another session"),
+			said("4", { kind: "person", person: "p2", name: "Ann" }, "Another person's message"),
+		],
+		"p1",
+	);
 	assert.deepEqual(items, [
 		{ kind: "input", id: "1", author: "Goku", mine: true, text: "Plan the garden", files: [] },
 		{ kind: "input", id: "2", author: "Bots", mine: false, plugin: true, text: "A bot posted", files: [] },
 		{ kind: "input", id: "3", author: "Chief", mine: false, text: "From another session", files: [] },
+		{ kind: "input", id: "4", author: "Ann", mine: false, text: "Another person's message", files: [] },
 	]);
 });
 
@@ -43,14 +48,19 @@ function sent(id: string, author: unknown, drawn: unknown): EntryRecord {
 
 it("draws a widget's send as the widget, not as the words the agent was sent", () => {
 	const goku = { kind: "person", person: "p1", name: "Goku" };
-	const items = itemsOf([
-		sent("1", goku, { widget: "w1", name: "Counter", version: 2, json: '{"clicks":3}' }),
-		// A record that lacks what the card needs stays what the person's words were.
-		sent("2", goku, { widget: "w1", name: "Counter" }),
-	]);
+	const items = itemsOf(
+		[
+			sent("1", goku, { widget: "w1", name: "Counter", version: 2, json: '{"clicks":3}' }),
+			// A record that lacks what the card needs stays what the person's words were.
+			sent("2", goku, { widget: "w1", name: "Counter" }),
+			sent("3", { kind: "person", person: "p2", name: "Ann" }, { widget: "w1", name: "Counter", version: 1, json: "{}" }),
+		],
+		"p1",
+	);
 	assert.deepEqual(items, [
 		{ kind: "widget", id: "1", author: "Goku", mine: true, widget: "w1", name: "Counter", version: 2, json: '{"clicks":3}' },
 		{ kind: "input", id: "2", author: "Goku", mine: true, text: "<widget-send>{}</widget-send>", files: [] },
+		{ kind: "widget", id: "3", author: "Ann", mine: false, widget: "w1", name: "Counter", version: 1, json: "{}" },
 	]);
 });
 
@@ -76,7 +86,7 @@ it("keeps a malformed widget's send as words, never a throw", () => {
 	];
 	let items: ReturnType<typeof itemsOf> = [];
 	assert.doesNotThrow(() => {
-		items = itemsOf(records);
+		items = itemsOf(records, "p1");
 	});
 	// The data-less record has no sender either, so it is no item; the other broken ones stay their words.
 	assert.equal(items.filter((item) => item.kind === "input").length, 10);
