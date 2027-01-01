@@ -1,4 +1,5 @@
 import Foundation
+import GenuiKit
 
 /// A code block's text, the language of its fence (lower case; none for indented code or a fence without one), and
 /// whether its fence is still being written.
