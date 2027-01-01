@@ -2,5 +2,6 @@ node_modules/
 .DS_Store
 app/Roam.xcodeproj/
 app/Info.plist
+app/Widgets/Info.plist
 app/Local.xcconfig
 app/build/

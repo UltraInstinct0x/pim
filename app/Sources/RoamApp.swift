@@ -59,6 +59,7 @@ final class AppModel {
     func load() {
         do {
             hosts = try AccountStore.load().map { SessionsModel(client: PiClient(account: $0)) }
+            WidgetStore.save(hosts.map { $0.client.account })
             loadError = nil
         } catch {
             loadError = error.localizedDescription
@@ -80,6 +81,7 @@ final class AppModel {
             throw error
         }
         hosts.append(SessionsModel(client: PiClient(account: account)))
+        WidgetStore.save(hosts.map { $0.client.account })
     }
 
     func remove(_ host: SessionsModel) {
@@ -93,6 +95,7 @@ final class AppModel {
             return
         }
         hosts = remaining
+        WidgetStore.save(accounts)
         Notifier.forget(host.client.account, remaining: accounts)
         if !host.signedOut { Task { await host.client.signOut() } }
         host.disconnect()
@@ -152,6 +155,16 @@ struct MainView: View {
             }
         }
         .onDisappear { NotificationTaps.shared.open = nil }
+        .onOpenURL { url in
+            guard let target = PimLink.parse(url) else { return }
+            switch target {
+            case .home:
+                if let id = model.hosts.first?.id { show(id, nil) }
+            case .session(let host, let id, let name):
+                guard model.hosts.contains(where: { $0.id == host }) else { return }
+                show(host, .session(id: id, name: name))
+            }
+        }
         .onChange(of: model.hosts.map(\.id)) { before, now in
             if let active = selected ?? before.first, !now.contains(active) {
                 asked = nil

@@ -1,0 +1,274 @@
+import Foundation
+
+/// A sign-in on one Pi: its address and the token the device link gave.
+nonisolated struct Account: Codable, Hashable, Sendable, Identifiable {
+    let origin: URL
+    let token: String
+    private let signIn: UUID?
+
+    init(origin: URL, token: String) {
+        self.origin = origin
+        self.token = token
+        signIn = UUID()
+    }
+
+    // The original single account has no UUID. Keep its identity across launches.
+    var id: String { signIn?.uuidString ?? "legacy" }
+    var label: String { origin.absoluteString }
+
+    static func decode(_ data: Data) throws -> [Account] {
+        let decoder = JSONDecoder()
+        if let old = try? decoder.decode(Account.self, from: data) { return [old] }
+        return try decoder.decode([Account].self, from: data)
+    }
+}
+
+nonisolated struct Place: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+}
+
+/// What a run does: the tools it uses now (none: it thinks), since when, and how many subagents work beside it.
+nonisolated struct Work: Codable, Hashable, Sendable {
+    let tools: [String]
+    let since: Double
+    var agents: Int?
+
+    var words: String {
+        guard let tool = tools.first else { return "Thinking" }
+        let what = switch tool {
+        case "bash": "Running a command"
+        case "read": "Reading"
+        case "edit", "write": "Editing files"
+        default: "Using its tools"
+        }
+        return tools.count > 1 ? "\(what) and \(tools.count - 1) more" : what
+    }
+
+    var started: Date? { since > 0 ? Date(timeIntervalSince1970: since / 1000) : nil }
+}
+
+/// A question or another request waiting for the person.
+nonisolated struct Question: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let session: String?
+    let place: String
+    let question: String
+    let why: String
+    let choices: [String]?
+    let answerable: Bool
+    let at: Double
+}
+
+/// A session's subagent; its id is its conversation's.
+nonisolated struct Agent: Codable, Hashable, Identifiable, Sendable {
+    enum State: String, Codable, Sendable { case working, failed, stopped, idle }
+    let id: String
+    let name: String
+    let state: State
+    let doing: Work?
+    let touchedAt: Double
+}
+
+nonisolated struct SessionRow: Codable, Hashable, Identifiable, Sendable {
+    enum State: String, Codable, Sendable { case idle, working, needsYou = "needs-you", failed }
+    let id: String
+    let name: String
+    let place: Place?
+    let touchedAt: Double
+    let state: State
+    let unread: Bool
+    /// Missing in what an older version of the app or the plugin kept.
+    var pinned: Bool?
+
+    /// What it does now, while it works.
+    var work: Work?
+
+    var isPinned: Bool { pinned == true }
+    var touched: Date { Date(timeIntervalSince1970: touchedAt / 1000) }
+}
+
+nonisolated struct ArchivedSession: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let parent: String
+    let archivedAt: Double
+}
+
+/// The model a session's agent runs on, as Pi's own choice of one.
+nonisolated struct ModelChoice: Codable, Hashable, Sendable {
+    var provider: String
+    var model: String
+    var thinking: String
+}
+
+nonisolated struct SessionModelList: Codable, Sendable {
+    struct Model: Codable, Hashable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let reasoning: Bool
+    }
+    struct Provider: Codable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let models: [Model]
+    }
+    var current: ModelChoice?
+    let providers: [Provider]
+
+    /// The model in use, as people name it.
+    var chosen: Model? {
+        guard let current else { return nil }
+        return providers.first { $0.id == current.provider }?.models.first { $0.id == current.model }
+    }
+
+    /// The maker of the model in use, where the list has it.
+    var provider: Provider? {
+        guard let current else { return nil }
+        return providers.first { $0.id == current.provider }
+    }
+
+    /// A short word for how hard the model in use thinks; `nil` when it does not think.
+    var thinkingHint: String? {
+        guard let current, chosen?.reasoning == true, !current.thinking.isEmpty, current.thinking != "off" else { return nil }
+        return switch current.thinking {
+        case "minimal": "min"
+        case "medium": "med"
+        case "xhigh": "x-high"
+        default: current.thinking
+        }
+    }
+}
+
+nonisolated struct Home: Codable, Equatable, Sendable {
+    var places: [Place] = []
+    var sessions: [SessionRow] = []
+    var questions: [Question]?
+    /// The session that hands work to the others, if the person made one.
+    var chief: String?
+}
+
+/// One tool call, in words. What only newer plugins say is optional.
+nonisolated struct Step: Codable, Hashable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable { case command, search, read, edit, write, script, web, other }
+    enum State: String, Codable, Sendable { case running, done, failed }
+    let tool: String
+    let detail: String
+    var id: String?
+    var entry: Int?
+    var kind: Kind?
+    var verb: String?
+    var object: String?
+    var state: State?
+    var added: Int?
+    var removed: Int?
+
+    var sort: Kind { kind ?? .other }
+}
+
+nonisolated struct StepDetail: Decodable, Sendable {
+    let input: String
+    let output: String
+    let diff: String
+    let failed: Bool
+    let cut: Bool
+}
+
+/// A machine agents may work on.
+nonisolated struct Machine: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let usable: Bool
+    let ready: Bool
+}
+
+nonisolated struct ServerAddress: Encodable, Sendable {
+    let host: String
+    let user: String
+    let port: Int?
+}
+
+nonisolated struct HostKeys: Decodable, Sendable {
+    let keys: [String]
+    let fingerprints: [String]
+}
+
+nonisolated struct Location: Codable, Sendable {
+    let machine: String
+    let folder: String
+}
+
+/// One thing on a session's screen, as the plugin's `Item`.
+nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable { case input, answer, steps }
+    let kind: Kind
+    let id: String
+    var author: String?
+    var mine: Bool?
+    /// Said by a plugin's thing, a bot: kept out of the chat; the plugin has a screen of its own for it.
+    var plugin: Bool?
+    var text: String?
+    var at: Double?
+    var steps: [Step]?
+    var files: [SentFile]?
+
+    /// Said by a plugin's thing, a bot. The app leaves it out of the chat.
+    var isPluginThing: Bool { kind == .input && plugin == true }
+}
+
+/// A file on a machine of Pi's, attached to a message.
+nonisolated struct SentFile: Codable, Hashable, Sendable {
+    let machine: String
+    let path: String
+    let name: String
+    /// Whether the agent was given what is in it; not known while it is sent.
+    var opened: Bool?
+
+    var isImage: Bool { ["png", "jpg", "jpeg", "gif", "webp"].contains((name as NSString).pathExtension.lowercased()) }
+}
+
+nonisolated struct Transcript: Codable, Equatable, Sendable {
+    /// What this is a read of: the next read waits until one of them changes.
+    struct Versions: Codable, Equatable, Sendable {
+        let items: String
+        let live: String
+    }
+    let id: String
+    let name: String
+    let versions: Versions
+    var more: Bool
+    /// `nil` on the wire: the ones the last read had.
+    var items: [Item]?
+    let working: Bool
+    let writing: String
+    /// What the tool under way last printed.
+    var tail: String?
+    let failure: String
+}
+
+/// An open step: its line in its document, and its words.
+nonisolated struct OpenStep: Codable, Hashable, Sendable {
+    let line: Int
+    let text: String
+}
+
+/// A Markdown document in Pi; one with checkboxes is a goal.
+nonisolated struct DocumentRow: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let workspace: String
+    let session: String?
+    let name: String
+    let place: Place?
+    let done: Int
+    let total: Int
+    let next: OpenStep?
+
+    var isGoal: Bool { total > 0 }
+}
+
+nonisolated struct DocumentText: Codable, Equatable, Sendable {
+    let markdown: String
+    let writable: Bool
+    let done: Int
+    let total: Int
+}
