@@ -36,6 +36,24 @@ final class SessionsModel {
     func session(_ id: String?) -> SessionRow? { home.sessions.first { $0.id == id } }
     func questions(in session: String) -> [Question] { questions.filter { $0.session == session } }
 
+    /// What is written in each session's composer but not sent: kept while the app runs, and where an answer's Quote
+    /// writes its blockquote.
+    private(set) var drafts: [String: String] = [:]
+    /// Bumped when a Quote writes into a session's draft, so its composer takes the field and the keyboard.
+    private(set) var quoteRequests: [String: Int] = [:]
+
+    func draft(for session: String) -> String { drafts[session] ?? "" }
+
+    func setDraft(_ words: String, for session: String) {
+        if words.isEmpty { drafts.removeValue(forKey: session) } else { drafts[session] = words }
+    }
+
+    /// Quotes an answer into the session's composer: a blockquote of it after what is written, ready for a reply.
+    func quote(_ markdown: String, for session: String) {
+        setDraft(QuoteText.inserted(markdown, into: drafts[session] ?? ""), for: session)
+        quoteRequests[session, default: 0] += 1
+    }
+
     /// Goals with steps left first, each group as Pi lists them: the newest worked on first.
     var goals: [DocumentRow] {
         let goals = documents.filter(\.isGoal)

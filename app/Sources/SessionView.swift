@@ -21,6 +21,8 @@ struct SessionView: View {
     @State private var showsAgents = false
 
     private var cached: String { "session-\(id)\(agent.map { "-\($0)" } ?? "")" }
+    /// The composer's draft for this session (or subagent): where a Quote writes.
+    private var draftKey: String { agent.map { "\(id)-\($0)" } ?? id }
     private var items: [Item] { transcript?.items ?? [] }
     /// What the chat draws: a plugin's thing (a bot) stays out, the plugin has a screen of its own for it.
     private var shown: [Item] { items.filter { !$0.isPluginThing } }
@@ -39,7 +41,7 @@ struct SessionView: View {
                             .font(.pi(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
                     ForEach(shown) { item in
-                        ItemView(item: item, session: id, agent: agent, live: item.id == liveSteps, tail: transcript.tail ?? "")
+                        ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript.tail ?? "")
                     }
                     if let pending {
                         VStack(alignment: .trailing, spacing: 8) {
@@ -84,7 +86,8 @@ struct SessionView: View {
                     prompt: agent == nil ? "Message Pi" : "Message \(name)",
                     working: transcript?.working == true,
                     onStop: { try await model.client.stop(id, agent: agent) },
-                    modelTarget: agent == nil ? .session(id) : nil
+                    modelTarget: agent == nil ? .session(id) : nil,
+                    draftKey: draftKey
                 ) { text, files, requestId, after in
                     let before = pending
                     pending = (text, files, inputs(items))
@@ -184,6 +187,8 @@ struct ItemView: View {
     /// The session it was said in, where its files are.
     var session = ""
     var agent: String?
+    /// The composer draft a Quote from its answer writes into.
+    var draftKey = ""
     /// Its steps are under way, and what they last printed.
     var live = false
     var tail = ""
@@ -191,7 +196,13 @@ struct ItemView: View {
     var body: some View {
         switch item.kind {
         case .input: input
-        case .answer: MarkdownText(item.text ?? "")
+        case .answer:
+            VStack(alignment: .leading, spacing: 6) {
+                MarkdownText(item.text ?? "")
+                if !draftKey.isEmpty {
+                    AnswerFoot(text: item.text ?? "", at: item.at, draftKey: draftKey)
+                }
+            }
         case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
         case .widget: WidgetCard(item: item, session: session)
         }
@@ -205,8 +216,7 @@ struct ItemView: View {
             }
             ForEach(item.files ?? [], id: \.path) { SentFileView(file: $0, session: session) }
             if let text = item.text, !text.isEmpty {
-                Text(text)
-                    .textSelection(.enabled)
+                UserBubbleText(text: text)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 11)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 20))

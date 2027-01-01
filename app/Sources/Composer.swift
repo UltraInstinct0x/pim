@@ -7,11 +7,14 @@ struct Composer<Destination: View>: View {
     var working = false
     var onStop: (() async throws -> Void)?
     var modelTarget: SessionsModel.ModelTarget? = nil
+    /// The session whose kept draft this composer writes to; none: the field keeps its words to itself.
+    var draftKey: String? = nil
     /// Sends the text; the id is the same when the same text is tried again, so Pi takes it once.
     /// `after`: once the run under way ended, not into it.
     let onSend: (_ text: String, _ files: [Attachment], _ requestId: String, _ after: Bool) async throws -> Void
     @ViewBuilder var destination: Destination
 
+    @Environment(SessionsModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
@@ -24,8 +27,15 @@ struct Composer<Destination: View>: View {
     @FocusState private var focused: Bool
 
     private var isEmpty: Bool { said.isEmpty && files.isEmpty }
-    private var said: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var expanded: Bool { focused || !text.isEmpty || !files.isEmpty || dictation.isOn || typeSize.isAccessibilitySize }
+    private var said: String { field.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var expanded: Bool { focused || !field.wrappedValue.isEmpty || !files.isEmpty || dictation.isOn || typeSize.isAccessibilitySize }
+    /// What is typed here: a session's kept draft (where Quote writes too), or the field's own.
+    private var field: Binding<String> {
+        guard let draftKey else { return $text }
+        let model = model
+        return Binding(get: { model.draft(for: draftKey) }, set: { model.setDraft($0, for: draftKey) })
+    }
+    private var quoteRequests: Int { draftKey.map { model.quoteRequests[$0] ?? 0 } ?? 0 }
     private var radius: CGFloat { expanded ? 26 : 30 }
 
     var body: some View {
@@ -35,7 +45,7 @@ struct Composer<Destination: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !files.isEmpty { AttachmentStrip(files: $files).padding(.top, 4) }
                 ComposerLayout(expanded: expanded) {
-                    TextField(prompt, text: $text, axis: .vertical)
+                    TextField(prompt, text: field, axis: .vertical)
                         .textFieldStyle(.plain)
                         .lineLimit(1...(expanded ? 6 : 1))
                         .focused($focused)
@@ -79,6 +89,14 @@ struct Composer<Destination: View>: View {
         .animation(reduceMotion ? nil : .snappy, value: expanded)
         .animation(reduceMotion ? nil : .snappy, value: dictation.isOn)
         .sensoryFeedback(.impact(weight: .light), trigger: dictation.isOn)
+        .onChange(of: quoteRequests) { _, _ in
+            guard draftKey != nil else { return }
+            Task {
+                // The quoted words land first, then the field takes the keyboard to reply.
+                try? await Task.sleep(for: .milliseconds(60))
+                focused = true
+            }
+        }
         .onDisappear { dictation.stop() }
     }
 
@@ -124,11 +142,12 @@ struct Composer<Destination: View>: View {
     /// Adds what is said to what is written, as it is said.
     private func listen() {
         let before = said.isEmpty ? "" : said + " "
-        beforeDictation = text
+        beforeDictation = field.wrappedValue
+        let field = field
         Task {
             do {
                 error = nil
-                try await dictation.start { text = before + $0 }
+                try await dictation.start { field.wrappedValue = before + $0 }
             } catch {
                 self.error = error.localizedDescription
             }
@@ -137,7 +156,7 @@ struct Composer<Destination: View>: View {
 
     private func cancelDictation() {
         dictation.stop(discarding: true)
-        text = beforeDictation
+        field.wrappedValue = beforeDictation
     }
 
     private func action(_ title: String, _ icon: String, enabled: Bool = true, run: @escaping () async throws -> Void) -> some View {
@@ -176,14 +195,15 @@ struct Composer<Destination: View>: View {
         let sent = files
         let id = attempt?.text == sending ? attempt!.id : UUID().uuidString
         attempt = (sending, id)
-        text = ""
+        field.wrappedValue = ""
         files = []
         do {
             try await onSend(sending, sent, id, after)
         } catch {
             // Not sent: the words come back, before any typed meanwhile.
             files = sent + files
-            text = said.isEmpty ? sending : sending + "\n" + text
+            let typed = field.wrappedValue
+            field.wrappedValue = typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? sending : sending + "\n" + typed
             throw error
         }
         attempt = nil
