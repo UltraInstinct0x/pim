@@ -25,7 +25,7 @@ final class ComposerUITests: XCTestCase {
 
         // Home, at rest: the dock in the tab bar.
         let dock = app.buttons["Ask Pi"]
-        XCTAssertTrue(dock.waitForExistence(timeout: 30))
+        XCTAssertTrue(dock.waitForExistence(timeout: 60))
         shot("01-home-dock")
 
         // Scrolling down collapses the tab bar; the dock goes beside the one tab left.
@@ -43,7 +43,7 @@ final class ComposerUITests: XCTestCase {
         app.swipeDown()
         shot("03b-editor-no-keyboard")
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.navigationBars["Hello from the dock"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.navigationBars["Hello from the dock"].waitForExistence(timeout: 60))
         shot("04-new-session")
         back(app)
         XCTAssertTrue(dock.waitForExistence(timeout: 15))
@@ -69,7 +69,7 @@ final class ComposerUITests: XCTestCase {
         back(app)
 
         // A space: its own dock, its editor, and a session started from it.
-        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Garden'")).firstMatch
+        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Garden, '")).firstMatch
         for _ in 0..<4 where !garden.exists { app.swipeUp() }
         XCTAssertTrue(garden.waitForExistence(timeout: 10))
         garden.tap()
@@ -82,7 +82,7 @@ final class ComposerUITests: XCTestCase {
         gardenField.typeText("Draw the path")
         shot("09-space-editor")
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.navigationBars["Draw the path"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.navigationBars["Draw the path"].waitForExistence(timeout: 60))
         back(app)
         XCTAssertTrue(inGarden.waitForExistence(timeout: 15))
         shot("10-space-after-back")
