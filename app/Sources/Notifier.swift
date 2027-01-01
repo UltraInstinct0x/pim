@@ -41,8 +41,10 @@ enum Notifier {
               let accounts = try? AccountStore.load(), accounts.contains(account) else { return nil }
         let before = UserDefaults.standard.dictionary(forKey: key(account.id)) as? [String: Double] ?? [:]
         UserDefaults.standard.set(told(home), forKey: key(account.id))
-        // Off screen the app still reads Home for a while: widgets follow along, reloaded only when it changed.
-        WidgetStore.save(home, account: account)
+        // Off screen the app still reads Home for a while: widgets follow along, reloaded only when it changed, and the
+        // app's own cache does too, so a cold start does not open on an older Home.
+        WidgetStore.shared.save(home, account: account)
+        Cache(account: account).write(home, "home")
         for session in home.sessions where session.waits && before[session.id] != session.touchedAt {
             let content = UNMutableNotificationContent()
             content.title = session.place.map { "\($0.name): \(session.name)" } ?? session.name

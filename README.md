@@ -132,8 +132,9 @@ Paste this into a Pi Roam session on your Mac:
 - **Your Mac has to be awake.** Asleep, it can't be reached.
 - **Alerts may come late.** Without a push server, iOS decides when the app may look for answers.
 - **Widgets show what the app last read.** The app leaves its latest Home where its widgets can read it, through an App
-  Group, and refreshes them when that changes. An App Group needs a paid Apple Developer account: with a free account
-  `install.sh` builds without one and the widget only says to open Pim.
+  Group, and refreshes them when what they draw changes (and the "last read" time every 15 minutes at most). An App
+  Group needs a paid Apple Developer account: with a free account `install.sh` builds without one and the widget only
+  says to open Pim. After upgrading to a paid account, run `./app/install.sh` again: it retries the App Group each time.
 - **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
 
 ## Other machines
@@ -170,7 +171,7 @@ To undo it all: `./connect.sh off`, remove the address and the plugin in Pi, and
 | Pi answers with 403 in Safari | Add the address under Public address (step 2) |
 | The build stops at signing | Open Xcode, Settings, Accounts, and sign in again |
 | Wrong iPhone or account | Delete `app/Local.xcconfig` and run `./app/install.sh` again |
-| The widget says to open Pim | Open Pim and let it read your Pi; with a free Apple account widgets can't share its data |
+| The widget says to open Pim | Open Pim and let it read your Pi; with a free Apple account widgets can't share its data. On a paid account, run `./app/install.sh` again to retry the App Group |
 
 ## How it works
 
@@ -221,13 +222,17 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
-`pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented projects.
+The shared widget and link code has unit tests that need no simulator: `./app/Tests/run.sh` (macOS, Xcode's
+`swiftc`). `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented
+projects.
 
 `app/Shared` is the code the app and its widgets both compile: the models Pi answers with, the look, and
 `WidgetStore`, which leaves each host's last Home in the App Group (`ROAM_APP_GROUP`) for `app/Widgets` to draw.
-The app writes there when it reads a changed Home (on screen in `SessionsModel.refresh`, in the background in
-`Notifier.look`), and reloads the widget timelines then. Widgets make no requests of their own: Pi's token stays in the
-app. The `PimWidgets` scheme in Xcode runs the widget preview; `pim://` (`PimLink`) is how a widget opens a session.
+The app writes there when it reads a Home that draws differently (on screen in `SessionsModel.refresh`, in the
+background in `Notifier.look`), and reloads the widget timelines then. Fields the widget does not draw cost no reload;
+the header's "last read" time refreshes at most every 15 minutes while it stays the same. Widgets make no requests of
+their own: Pi's token stays in the app. The `PimWidgets` scheme in Xcode runs the widget preview; `pim://`
+(`PimLink`, whose host and id are checked) is how a widget opens a session.
 
 Not there yet: push notifications, a share sheet, Live Activities, and scrolling back past the newest messages. Issues
 and pull requests are welcome.

@@ -2,7 +2,9 @@
 ROAM_BUNDLE_ID = dev.pim-for-pi-roam.app
 
 // Widgets read the Home the app leaves, through an App Group both targets carry. A free Apple account has no App
-// Groups; install.sh clears these three when signing refuses them, and the widget then only says to open Pim.
+// Groups; install.sh clears these three when signing refuses them, and the widget then only says to open Pim. The next
+// install.sh run starts from the values below again, so a paid account gets widgets back; Xcode keeps the cleared
+// ones in Local.xcconfig until then.
 ROAM_APP_GROUP = group.$(ROAM_BUNDLE_ID)
 ROAM_WIDGETS_ID = $(ROAM_BUNDLE_ID).widgets
 ROAM_ENTITLEMENTS = Roam.entitlements

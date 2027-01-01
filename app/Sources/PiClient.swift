@@ -222,8 +222,9 @@ nonisolated struct PiClient: Sendable {
 
     /// A sent file's bytes, over Pi's own download route.
     func download(_ file: SentFile, from id: String) async throws -> Data {
-        var url = account.origin.appending(path: "x/pi.files/download/\(id)/\(file.machine)")
-        for part in file.path.split(separator: "/") { url.append(path: String(part)) }
+        guard let url = Self.fileURL(origin: account.origin, id: id, machine: file.machine, path: file.path) else {
+            throw PiError.refused("The file’s address isn’t valid.")
+        }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await Self.http.data(for: request)
@@ -254,8 +255,38 @@ nonisolated struct PiClient: Sendable {
         try await ask(method, path, Optional<String>.none, query: query)
     }
 
+    /// A path component a route may carry: no empty part, no `.` or `..`, no separator or control character.
+    private static func isRouteComponent(_ part: String) -> Bool {
+        !part.isEmpty && part != "." && part != ".." && !part.contains("/") && !part.contains("\\")
+            && !part.unicodeScalars.contains { $0.value < 0x20 }
+    }
+
+    /// The URL of a plugin route under `/x/khosla.ios/`, each part one component: `..` and other path steps are
+    /// refused here, never resolved against the origin, and a percent sign is encoded as text.
+    static func route(origin: URL, path: String) -> URL? {
+        let parts = ["x", "khosla.ios"] + path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return url(origin: origin, parts: parts)
+    }
+
+    /// The URL of a sent file's download, each part one component.
+    static func fileURL(origin: URL, id: String, machine: String, path: String) -> URL? {
+        let parts = ["x", "pi.files", "download", id, machine]
+            + path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        return url(origin: origin, parts: parts)
+    }
+
+    private static func url(origin: URL, parts: [String]) -> URL? {
+        guard parts.allSatisfy(isRouteComponent) else { return nil }
+        var url = origin
+        for part in parts { url.append(component: part) }
+        return url
+    }
+
     private func ask<Answer: Decodable>(_ method: String, _ path: String, _ body: (some Encodable)?, query: [URLQueryItem] = []) async throws -> Answer {
-        var url = account.origin.appending(path: "x/khosla.ios/\(path)")
+        guard let base = Self.route(origin: account.origin, path: path) else {
+            throw PiError.refused("The address isn’t valid.")
+        }
+        var url = base
         if !query.isEmpty { url.append(queryItems: query) }
         var request = URLRequest(url: url)
         request.httpMethod = method

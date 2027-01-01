@@ -38,4 +38,12 @@ nonisolated extension Home {
     var active: [SessionRow] {
         sessions.filter { $0.group == .needsYou } + sessions.filter { $0.group == .working }
     }
+
+    /// The rows the medium widget draws: what waits on the person, then what works; when neither, the ones touched
+    /// last, newest first. At most three.
+    var widgetRows: [SessionRow] {
+        let active = self.active
+        let sessions = sessions.sorted { $0.touchedAt > $1.touchedAt }
+        return Array((active.isEmpty ? sessions : active).prefix(3))
+    }
 }

@@ -93,20 +93,13 @@ struct CountLine: View {
 struct MediumHomeView: View {
     let snapshot: HostSnapshot
 
-    /// What waits on the person first, then what works; when neither, the ones touched last, newest first.
-    private var rows: [SessionRow] {
-        let active = snapshot.home.active
-        let sessions = snapshot.home.sessions.sorted { $0.touchedAt > $1.touchedAt }
-        return Array((active.isEmpty ? sessions : active).prefix(3))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             WidgetHeader(snapshot: snapshot)
             Text(snapshot.home.summary)
                 .font(.pi(.subheadline).weight(.medium))
                 .lineLimit(1)
-            ForEach(rows) { session in
+            ForEach(snapshot.home.widgetRows) { session in
                 Link(destination: PimLink.session(host: snapshot.id, id: session.id, name: session.name)) {
                     SessionRowLine(session: session)
                 }

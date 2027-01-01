@@ -35,13 +35,14 @@ nonisolated struct HomeTimeline: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (HomeEntry) -> Void) {
-        let snapshot = WidgetStore.primary
-        completion(HomeEntry(date: snapshot?.saved ?? .now, snapshot: snapshot))
+        // The gallery previews with invented sessions; a real widget with nothing read yet says to open Pim.
+        let snapshot = WidgetStore.shared.primary ?? (context.isPreview ? .sample : nil)
+        completion(HomeEntry(date: .now, snapshot: snapshot))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<HomeEntry>) -> Void) {
-        let snapshot = WidgetStore.primary
-        completion(Timeline(entries: [HomeEntry(date: snapshot?.saved ?? .now, snapshot: snapshot)], policy: .never))
+        let snapshot = WidgetStore.shared.primary
+        completion(Timeline(entries: [HomeEntry(date: .now, snapshot: snapshot)], policy: .never))
     }
 }
 
