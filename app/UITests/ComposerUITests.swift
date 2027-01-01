@@ -11,13 +11,16 @@ final class ComposerUITests: XCTestCase {
         app.launchEnvironment["ROAM_LINK"] = link
         app.launch()
 
-        // Other hosts may be signed in on this simulator: pick ours on the Hosts tab.
+        // Other hosts may be signed in on this simulator: pick ours on the Hosts tab, scrolling to it.
         let port = URL(string: link)?.port.map(String.init) ?? ""
-        let hostsTab = app.tabBars.buttons["Hosts"]
-        if hostsTab.waitForExistence(timeout: 20) {
-            hostsTab.tap()
-            let hostRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", port)).firstMatch
-            if hostRow.waitForExistence(timeout: 10) { hostRow.tap() }
+        if !app.buttons["Ask Pi"].waitForExistence(timeout: 10) {
+            let hostsTab = app.tabBars.buttons["Hosts"]
+            if hostsTab.waitForExistence(timeout: 15) {
+                hostsTab.tap()
+                let hostRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", port)).firstMatch
+                for _ in 0..<5 where !hostRow.exists { app.swipeUp() }
+                if hostRow.exists { hostRow.tap() }
+            }
         }
 
         // Home, at rest: the dock in the tab bar.
@@ -40,7 +43,7 @@ final class ComposerUITests: XCTestCase {
         app.swipeDown()
         shot("03b-editor-no-keyboard")
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Hello from the dock"].waitForExistence(timeout: 30))
         shot("04-new-session")
         back(app)
         XCTAssertTrue(dock.waitForExistence(timeout: 15))
@@ -52,20 +55,22 @@ final class ComposerUITests: XCTestCase {
         session.tap()
         let message = field(app, "Message Pi")
         XCTAssertTrue(message.waitForExistence(timeout: 15))
+        shot("05b-session-rest")
         message.tap()
         message.typeText("A draft for later")
         shot("06-session-typed")
         back(app)
         XCTAssertTrue(session.waitForExistence(timeout: 15))
         session.tap()
-        let again = field(app, "Message Pi")
+        // With words kept the field shows them instead of its prompt.
+        let again = app.textFields.matching(NSPredicate(format: "value == %@", "A draft for later")).firstMatch
         XCTAssertTrue(again.waitForExistence(timeout: 15))
-        XCTAssertEqual(again.value as? String, "A draft for later")
         shot("07-session-reentered")
         back(app)
 
         // A space: its own dock, its editor, and a session started from it.
         let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Garden'")).firstMatch
+        for _ in 0..<4 where !garden.exists { app.swipeUp() }
         XCTAssertTrue(garden.waitForExistence(timeout: 10))
         garden.tap()
         let inGarden = app.buttons["Ask Pi in Garden"]
@@ -77,7 +82,7 @@ final class ComposerUITests: XCTestCase {
         gardenField.typeText("Draw the path")
         shot("09-space-editor")
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Draw the path"].waitForExistence(timeout: 30))
         back(app)
         XCTAssertTrue(inGarden.waitForExistence(timeout: 15))
         shot("10-space-after-back")

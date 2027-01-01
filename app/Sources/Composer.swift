@@ -44,10 +44,19 @@ struct Composer<Destination: View>: View {
     @FocusState private var focused: Bool
 
     /// The dock/editor split (Home, a space, Goals): the dock rests in the tab bar, the editor opens above the
-    /// keyboard. A session's own composer and a sheet's are always whole.
+    /// keyboard.
     private var splits: Bool { style != .inline }
-    /// The editor is drawn: always in the editor's own place, never in the dock.
-    private var expanded: Bool { style != .dock }
+    /// The controls are drawn: always in the editor; a session's own composer (and a sheet's) opens up while it is
+    /// written in, and rests compact with the small model mark otherwise.
+    private var expanded: Bool {
+        switch style {
+        case .dock: false
+        case .editor: true
+        case .inline: focused || !draft.text.isEmpty || !draft.files.isEmpty || draft.dictation.isOn || typeSize.isAccessibilitySize
+        }
+    }
+    /// The prompt is a field to write in straight away; only the dock rests as a button that opens the editor.
+    private var hasField: Bool { style != .dock }
     private var radius: CGFloat { expanded ? 26 : 30 }
 
     var body: some View {
@@ -57,10 +66,10 @@ struct Composer<Destination: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !draft.files.isEmpty { AttachmentStrip(files: $draft.files).padding(.top, 4) }
                 ComposerLayout(expanded: expanded) {
-                    if expanded {
+                    if hasField {
                         TextField(prompt, text: $draft.text, axis: .vertical)
                             .textFieldStyle(.plain)
-                            .lineLimit(1...6)
+                            .lineLimit(1...(expanded ? 6 : 1))
                             .focused($focused)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .accessibilitySortPriority(1)
