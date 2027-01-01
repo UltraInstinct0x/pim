@@ -53,6 +53,9 @@ struct WidgetCard: View {
             }
         }
         .background(.fill.quaternary, in: .rect(cornerRadius: 16))
+        // The web view, an opaque white rectangle, is the card's last child when there is no JSON line: without
+        // the clip its square bottom corners would sit outside the rounded card and its border.
+        .clipShape(.rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator, lineWidth: 0.5) }
         .task(id: loads) { await load() }
     }
@@ -143,6 +146,7 @@ private struct WidgetWebView: UIViewRepresentable {
         // The page's own height comes to the card as a message from the script below: a widget grows and shrinks as it
         // draws, and the web view's scroll view does not report its page's height here (it scales it with its layout).
         configuration.userContentController.add(context.coordinator, name: Coordinator.heightMessage)
+        configuration.userContentController.addUserScript(Coordinator.viewport)
         configuration.userContentController.addUserScript(Coordinator.measure)
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
@@ -170,9 +174,39 @@ private struct WidgetWebView: UIViewRepresentable {
         /// The script message the page posts its height in.
         static let heightMessage = "pimWidgetHeight"
 
-        /// Measures the page's body (its box with its margins) as it lays out and posts each change: the card is as
-        /// tall as what the widget draws, and no taller. `document.documentElement.scrollHeight` would not do: it
-        /// never goes below the viewport, so a page that shrank could not tell the card.
+        /// Gives a page that names no viewport the card's own width: without a viewport meta iOS lays the page out in
+        /// a 980 CSS pixel wide layout viewport and scales it down to the card (`visualViewport.scale` ≈ 0.37 in a
+        /// 362 pt card), so a widget written as the plugin's README shows it (no viewport meta) drew at about a third
+        /// of its size, and its height in CSS pixels was nearly three times what it takes on screen. A page that has
+        /// a viewport meta of its own keeps it.
+        static let viewport = WKUserScript(
+            source: """
+                (() => {
+                  const add = () => {
+                    if (!document.documentElement) return false;
+                    if (document.querySelector('meta[name="viewport" i]')) return true;
+                    const meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    meta.content = 'width=device-width, initial-scale=1';
+                    (document.head || document.documentElement).appendChild(meta);
+                    return true;
+                  };
+                  if (!add()) addEventListener("readystatechange", add);
+                })();
+                """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+
+        /// Measures the page's content as it lays out and posts each change: the card is as tall as what the widget
+        /// draws, and no taller. The measure is the body's margin box widened to the margin boxes of its in-flow
+        /// children, whose edge margins collapse through the body and stick out of its box; multiplied by the page's
+        /// visual scale, so the card gets the points the content takes on screen (scale 1 with a viewport meta; a
+        /// page that asks for a wider layout keeps the height it really shows). `document.documentElement.scrollHeight`
+        /// would not do: it never goes below the viewport, so a page that shrank could not tell the card. A page that
+        /// sizes itself to the viewport (`height: 100vh`, `min-height: 100vh`) keeps the height the card had when it
+        /// loaded, its body being as tall as the view itself; its content is not clipped, and a body whose content
+        /// needs more than 100vh grows past it and the card follows.
         static let measure = WKUserScript(
             source: """
                 (() => {
@@ -180,8 +214,18 @@ private struct WidgetWebView: UIViewRepresentable {
                     const body = document.body;
                     if (!body) return;
                     const style = getComputedStyle(body);
-                    const margins = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
-                    const height = Math.ceil(body.getBoundingClientRect().height + margins);
+                    const rect = body.getBoundingClientRect();
+                    let top = rect.top - (parseFloat(style.marginTop) || 0);
+                    let bottom = rect.bottom + (parseFloat(style.marginBottom) || 0);
+                    for (const child of body.children) {
+                      const childStyle = getComputedStyle(child);
+                      if (childStyle.display === "none" || childStyle.position === "absolute" || childStyle.position === "fixed") continue;
+                      const childRect = child.getBoundingClientRect();
+                      top = Math.min(top, childRect.top - (parseFloat(childStyle.marginTop) || 0));
+                      bottom = Math.max(bottom, childRect.bottom + (parseFloat(childStyle.marginBottom) || 0));
+                    }
+                    const scale = (window.visualViewport && window.visualViewport.scale) || 1;
+                    const height = Math.max(0, Math.ceil((bottom - top) * scale));
                     try { window.webkit.messageHandlers.\(heightMessage).postMessage(height); } catch {}
                   };
                   const observer = new ResizeObserver(tell);
@@ -214,7 +258,7 @@ private struct WidgetWebView: UIViewRepresentable {
             view.load(URLRequest(url: address))
         }
 
-        /// A height the page posted: its body's, in its own CSS pixels (the page's viewport scale is 1).
+        /// A height the page posted: its content's, already in points (the script applies the page's visual scale).
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == Self.heightMessage, message.frameInfo.isMainFrame,
                   let number = message.body as? NSNumber else { return }
