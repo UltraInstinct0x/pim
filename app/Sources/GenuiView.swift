@@ -13,9 +13,11 @@ enum GenuiPalette {
 /// anything else the app draws itself, component by component.
 struct GenuiFenceView: View {
     let raw: String
+    /// A settled answer may use the plugin's tier-2 fence repair; a body still being written stays quiet code.
+    var settled = false
 
     var body: some View {
-        switch GenuiFence.parse(raw) {
+        switch GenuiFence.parse(raw, settled: settled) {
         case .spec(let spec):
             GenuiBlockView(spec: spec)
         case .empty:
@@ -212,7 +214,7 @@ nonisolated struct GenuiRowLayout: Layout {
         let gaps = CGFloat(count - 1) * spacing
 
         // Intrinsic widths first: what each child asks for on its own.
-        var intrinsic: [CGFloat] = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let intrinsic: [CGFloat] = subviews.map { $0.sizeThatFits(.unspecified).width }
         var widths = intrinsic
 
         if width.isFinite {
@@ -418,20 +420,10 @@ struct GenuiCardView: View {
 }
 
 private extension GenuiCard {
-    /// A hex accent the block may tint with; anything else is no colour.
+    /// The accent through the same parser the decoder validated with, so rgb()/hsl()/#rgba draw too.
     static func accentColor(_ raw: String?) -> Color? {
-        guard let raw else { return nil }
-        var text = raw.trimmingCharacters(in: .whitespaces)
-        guard text.hasPrefix("#") else { return nil }
-        text.removeFirst()
-        guard text.allSatisfy(\.isHexDigit), text.count == 3 || text.count == 6 || text.count == 8 else { return nil }
-        if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
-        var value: UInt64 = 0
-        Scanner(string: text).scanHexInt64(&value)
-        let red = Double((value >> (text.count == 8 ? 24 : 16)) & 0xff) / 255
-        let green = Double((value >> (text.count == 8 ? 16 : 8)) & 0xff) / 255
-        let blue = Double((value >> (text.count == 8 ? 8 : 0)) & 0xff) / 255
-        return Color(red: red, green: green, blue: blue)
+        guard let raw, let color = GenuiColor.parse(raw) else { return nil }
+        return Color(red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
     }
 }
 
@@ -479,16 +471,23 @@ struct GenuiSparkline: View {
     let values: [Double]
     var line: Color = GenuiPalette.accent
 
+    /// The line's points in the view's box: the web's max - min || 1, so a flat series is finite (never NaN).
+    static func points(values: [Double], size: CGSize, pad: CGFloat = 3) -> [CGPoint] {
+        guard values.count >= 2 else { return [] }
+        let low = values.min() ?? 0
+        let span = (values.max() ?? 0) - low
+        let scale = span == 0 ? 1 : span
+        let step = (size.width - pad * 2) / CGFloat(values.count - 1)
+        return values.enumerated().map { index, value in
+            CGPoint(x: pad + CGFloat(index) * step, y: size.height - pad - CGFloat((value - low) / scale) * (size.height - pad * 2))
+        }
+    }
+
     var body: some View {
         Canvas { context, size in
             guard values.count >= 2 else { return }
             let pad: CGFloat = 3
-            let low = values.min() ?? 0
-            let span = max(values.max() ?? 1, low + 1) - low == 0 ? 1 : (values.max() ?? 1) - low
-            let step = (size.width - pad * 2) / CGFloat(values.count - 1)
-            let points = values.enumerated().map { index, value in
-                CGPoint(x: pad + CGFloat(index) * step, y: size.height - pad - CGFloat((value - low) / span) * (size.height - pad * 2))
-            }
+            let points = Self.points(values: values, size: size, pad: pad)
             guard let first = points.first, let last = points.last else { return }
             var area = Path()
             area.move(to: CGPoint(x: first.x, y: size.height - pad))
@@ -665,11 +664,11 @@ struct GenuiTableView: View {
                 Divider().gridCellUnsizedAxes(.horizontal)
                 ForEach(Array(rows.enumerated()), id: \.offset) { position, row in
                     rowView(row, index: position)
-                    if position < rows.count - 1 || table.total {
+                    if position < rows.count - 1 || table.hasTotals {
                         Divider().gridCellUnsizedAxes(.horizontal)
                     }
                 }
-                if table.total {
+                if table.hasTotals {
                     GridRow(alignment: .firstTextBaseline) { totalRow }
                 }
             }
@@ -841,16 +840,19 @@ struct GenuiTableView: View {
 
     @ViewBuilder private var totalRow: some View {
         ForEach(table.columns.indices, id: \.self) { column in
-            let total = table.totals.indices.contains(column) ? table.totals[column] : nil
-            if let total {
-                Text(GenuiTable.format(total))
+            if column == 0 {
+                // The web always labels the first footer cell Total, even when that column is numeric.
+                Text("Total")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if table.totals.indices.contains(column), let total = table.totals[column] {
+                Text(GenuiTable.formatTotal(total))
                     .fontWeight(.semibold)
                     .monospacedDigit()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
-                Text(column == 0 ? "Total" : "")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.secondary)
+                Text("")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

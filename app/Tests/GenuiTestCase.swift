@@ -11,9 +11,9 @@ class GenuiTestCase: XCTestCase {
     }
 
     /// A block read as a spec, failing the test when the app would not draw it.
-    func decode(_ raw: String, file: StaticString = #filePath, line: UInt = #line) throws -> GenuiSpec {
-        guard case .spec(let spec) = GenuiFence.parse(raw) else {
-            XCTFail("Not a spec: \(GenuiFence.parse(raw))", file: file, line: line)
+    func decode(_ raw: String, settled: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws -> GenuiSpec {
+        guard case .spec(let spec) = GenuiFence.parse(raw, settled: settled) else {
+            XCTFail("Not a spec: \(GenuiFence.parse(raw, settled: settled))", file: file, line: line)
             throw GenuiFailure(message: "not a spec")
         }
         return spec
