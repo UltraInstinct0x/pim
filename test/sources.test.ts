@@ -177,6 +177,113 @@ it("resolves a widget's state manifest into a source, and lists it without HTML 
 	assert.ok(JSON.stringify(later.json.source.spec).includes('"value":"500"'));
 });
 
+it("resolves a v2 manifest: gradient background, per-family views, ring/bar numbers and a spark series", async () => {
+	const session = await makeSession("sources-v2");
+	const widget = await makeWidget(session, "Seri widget");
+	await setState(session, widget, {
+		pim: {
+			manifest: {
+				schema: 1,
+				title: "Seri",
+				families: ["small", "medium"],
+				state: "summary",
+				// The v2 widget spec nested in the manifest's view: container background, gradient, fallback items and
+				// per-family views.
+				view: {
+					containerBackground: true,
+					background: {
+						type: "gradient",
+						angle: 90,
+						stops: [
+							{ color: { $: "from" }, location: 0 },
+							{ color: "#0f172a", location: 1 },
+						],
+					},
+					items: [{ type: "text", content: { $: "note" } }],
+					views: {
+						small: {
+							items: [
+								{ type: "ring", value: { $: "count" }, total: { $: "goal" }, label: { $: "name" }, tone: "accent" },
+							],
+						},
+						medium: {
+							items: [
+								{ type: "bar", value: { $: "count" }, total: { $: "goal" }, label: "Used" },
+								// Per-index bindings: strings and numbers both become numbers.
+								{ type: "spark", values: [{ $: "d0" }, { $: "d1" }, { $: "d2" }], label: "Week" },
+								// A whole numeric series bound at once.
+								{ type: "spark", values: { $: "series" }, label: "All", tone: "success" },
+							],
+						},
+					},
+				},
+			},
+		},
+		summary: {
+			from: "#1d4ed8",
+			note: "Seri",
+			count: "3",
+			goal: 7,
+			name: "Seri",
+			d0: "1",
+			d1: 4,
+			d2: "2",
+			series: [1, 2, 3, 4, 5, 6, 7],
+		},
+	});
+	const one = await ask(token, "GET", `sessions/${session}/widgets/${widget}/source`);
+	assert.equal(one.status, 200, JSON.stringify([one.json, t.errors]));
+	assert.deepEqual(one.json.source.spec, {
+		containerBackground: true,
+		background: {
+			type: "gradient",
+			angle: 90,
+			stops: [
+				{ color: "#1d4ed8", location: 0 },
+				{ color: "#0f172a", location: 1 },
+			],
+		},
+		items: [{ type: "text", content: "Seri" }],
+		views: {
+			small: { items: [{ type: "ring", value: 3, total: 7, label: "Seri", tone: "accent" }] },
+			medium: {
+				items: [
+					{ type: "bar", value: 3, total: 7, label: "Used" },
+					{ type: "spark", values: [1, 4, 2], label: "Week" },
+					{ type: "spark", values: [1, 2, 3, 4, 5, 6, 7], label: "All", tone: "success" },
+				],
+			},
+		},
+	});
+
+	// The compatibility form: v2 fields at the manifest's top level merge into the resolved spec, and what the view
+	// itself sets wins.
+	const top = await makeWidget(session, "Top-level v2");
+	await setState(session, top, {
+		pim: {
+			manifest: {
+				schema: 1,
+				title: "Top",
+				families: ["large"],
+				background: "#123456",
+				containerBackground: true,
+				views: { large: { items: [{ type: "ring", percent: { $: "pct" }, label: "Done" }] } },
+				view: { items: [{ type: "bar", value: { $: "used" }, total: 10, label: "Used" }] },
+			},
+		},
+		used: 4,
+		pct: 40,
+	});
+	const topSource = await ask(token, "GET", `sessions/${session}/widgets/${top}/source`);
+	assert.equal(topSource.status, 200, JSON.stringify([topSource.json, t.errors]));
+	assert.deepEqual(topSource.json.source.spec, {
+		background: "#123456",
+		containerBackground: true,
+		views: { large: { items: [{ type: "ring", percent: 40, label: "Done" }] } },
+		items: [{ type: "bar", value: 4, total: 10, label: "Used" }],
+	});
+});
+
 it("keeps invalid, oversized and empty manifests out of the catalog", async () => {
 	const session = await makeSession("sources-invalid");
 	const cases: [string, Record<string, unknown>][] = [
@@ -190,6 +297,9 @@ it("keeps invalid, oversized and empty manifests out of the catalog", async () =
 		["Deep view", { pim: { manifest: { ...budgetManifest(), view: deepView(14) } } }],
 		["Zero nodes", { pim: { manifest: { ...budgetManifest(), view: { items: [{ $: "rows" }] } } }, rows: [{ a: 1 }] }],
 		["Huge output", { pim: { manifest: { ...budgetManifest(), view: { items: [{ type: "text", content: { $: "big" } }] } } }, summary: { big: "y".repeat(70_000) } }],
+		["Bad background", { pim: { manifest: { ...budgetManifest(), background: 5 } } }],
+		["Bad views", { pim: { manifest: { ...budgetManifest(), views: [] } } }],
+		["Bad containerBackground", { pim: { manifest: { ...budgetManifest(), containerBackground: "yes" } } }],
 	];
 	const widgets: string[] = [];
 	for (const [label, state] of cases) {

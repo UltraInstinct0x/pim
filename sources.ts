@@ -6,9 +6,14 @@
 // places are `{"$":"path"}` bindings. The plugin resolves the bindings here, on the server, so the phone receives only
 // the resolved Genui JSON: never the widget's HTML, never the rest of its state, never a token.
 //
-// Security bounds: the manifest view is at most 32 KiB and 12 levels deep; the resolved JSON is at most 64 KiB, 200
-// nodes; every scalar binding is copied alone (a missing path or a null/object/array value drops the field); and a
-// source's catalog is bounded (40 sessions scanned, 30 sources returned, `?ids=` at most 30).
+// The resolved spec is a GenuiWidget v2 widget spec (genui-swift 0.4.0): `view` may hold `background` (colour,
+// gradient or image), `containerBackground` and per-family `views` as well as `items`, and a manifest may put the same
+// three keys at its top level (they are merged into the resolved spec when `view` does not set them).
+//
+// Security bounds: the manifest's view with its v2 fields is at most 32 KiB and 12 levels deep; the resolved JSON is
+// at most 64 KiB, 200 nodes; every scalar binding is copied alone (a missing path or a null/object/array value drops
+// the field, except a spark's numeric series: a bounded array of 2–30 numbers); and a source's catalog is bounded
+// (40 sessions scanned, 30 sources returned, `?ids=` at most 30).
 
 import {
 	type Ctx,
@@ -46,6 +51,11 @@ export type Manifest = {
 	readonly families: string[];
 	readonly state?: string;
 	readonly view: JsonValue;
+	// v2 (GenuiWidget 0.4.0): the widget schema's background, per-family views and container-background flag. A
+	// manifest may carry them at its top level or inside its `view` (both pass through to the resolved spec).
+	readonly background?: JsonValue;
+	readonly views?: JsonValue;
+	readonly containerBackground?: boolean;
 };
 
 /** One session widget as a Home Screen source: resolved Genui JSON and what the picker and widget need. */
@@ -157,7 +167,35 @@ export function parseManifest(raw: unknown): Manifest | undefined {
 
 	if (raw.view === undefined || raw.view === null || typeof raw.view !== "object") return undefined;
 	if (valueDepth(raw.view) > VIEW_DEPTH_MAX) return undefined;
-	if (bytesOf(raw.view) > MANIFEST_MAX) return undefined;
+
+	// v2 extras: a solid colour or a background object (gradient/image), per-family views, and the container flag.
+	let background: JsonValue | undefined;
+	if (raw.background !== undefined) {
+		if (typeof raw.background === "string") {
+			background = raw.background;
+		} else if (isRecord(raw.background)) {
+			if (valueDepth(raw.background) > VIEW_DEPTH_MAX) return undefined;
+			background = raw.background as JsonValue;
+		} else {
+			return undefined;
+		}
+	}
+	let views: JsonValue | undefined;
+	if (raw.views !== undefined) {
+		if (!isRecord(raw.views) || valueDepth(raw.views) > VIEW_DEPTH_MAX) return undefined;
+		views = raw.views as JsonValue;
+	}
+	const containerBackground = raw.containerBackground ?? raw.container_background;
+	if (containerBackground !== undefined && typeof containerBackground !== "boolean") return undefined;
+	if (
+		bytesOf({
+			view: raw.view,
+			...(background === undefined ? {} : { background }),
+			...(views === undefined ? {} : { views }),
+		}) > MANIFEST_MAX
+	) {
+		return undefined;
+	}
 
 	return {
 		schema: 1,
@@ -165,6 +203,9 @@ export function parseManifest(raw: unknown): Manifest | undefined {
 		families,
 		...(statePath === undefined ? {} : { state: statePath }),
 		view: raw.view as JsonValue,
+		...(background === undefined ? {} : { background }),
+		...(views === undefined ? {} : { views }),
+		...(containerBackground === undefined ? {} : { containerBackground: containerBackground as boolean }),
 	};
 }
 
@@ -191,26 +232,114 @@ function shortNumber(value: number): string {
 }
 
 // Keys whose Genui fields are numbers or booleans (the rest are read as strings by GenuiKit's strict reader).
-const NUMERIC_KEYS = new Set(["gap", "width", "cols", "columns", "span", "current", "length", "size"]);
-const BOOLEAN_KEYS = new Set(["wrap", "spacer", "mono", "center", "flat", "hero", "total", "panel"]);
+const NUMERIC_KEYS = new Set([
+	"gap",
+	"width",
+	"height",
+	"cols",
+	"columns",
+	"span",
+	"current",
+	"length",
+	"size",
+	"angle",
+	"opacity",
+	"location",
+	"thickness",
+	"lineWidth",
+	"stroke",
+	"diameter",
+	"cornerRadius",
+	"radius",
+	"percent",
+	"progress",
+]);
+const BOOLEAN_KEYS = new Set(["wrap", "spacer", "mono", "center", "flat", "hero", "panel", "circle", "showValue", "showPercent", "disabled", "enabled"]);
+
+// Fields whose meaning depends on the node drawing them: a ring's `value`/`total` are numbers where a stat's
+// `value` is text, and a toggle's `value` is a boolean. GenuiWidget's reader (genui-swift 0.4.0) is strict about
+// both, so a binding there is coerced by the node's type.
+const NUMERIC_NODE_KEYS: Record<string, readonly string[]> = {
+	ring: ["value", "total", "max", "percent", "progress", "size", "diameter", "thickness", "lineWidth", "stroke"],
+	gauge: ["value", "total", "max", "percent", "progress", "size", "diameter", "thickness", "lineWidth", "stroke"],
+	bar: ["value", "total", "max", "percent", "progress", "height"],
+	progress: ["value", "total", "max", "percent", "progress", "height", "size", "diameter", "thickness", "lineWidth", "stroke"],
+	spark: ["values", "data", "points", "spark", "height"],
+	sparkline: ["values", "data", "points", "spark", "height"],
+	stat: ["spark"],
+	image: ["width", "height", "cornerRadius", "radius"],
+	img: ["width", "height", "cornerRadius", "radius"],
+	photo: ["width", "height", "cornerRadius", "radius"],
+	avatar: ["size", "width", "height"],
+};
+const BOOLEAN_NODE_KEYS: Record<string, readonly string[]> = {
+	image: ["circle"],
+	img: ["circle"],
+	photo: ["circle"],
+	avatar: ["circle"],
+	bar: ["showValue", "showPercent"],
+	progress: ["showValue", "showPercent"],
+	button: ["disabled", "enabled"],
+	toggle: ["value", "on", "checked", "isOn", "disabled", "enabled"],
+	switch: ["value", "on", "checked", "isOn", "disabled", "enabled"],
+};
+const SERIES_NODE_TYPES = new Set(["spark", "sparkline", "stat"]);
+const SERIES_KEYS = new Set(["values", "data", "points", "spark"]);
+/** The most points a spark series may bind to (GenuiWidget's own limit). */
+export const SERIES_MAX = 30;
+
+/** The node type's own numeric keys (own-key lookup: a manifest type like "constructor" never reads a prototype). */
+function nodeKeys(table: Record<string, readonly string[]>, type: string | undefined): readonly string[] | undefined {
+	return type !== undefined && Object.hasOwn(table, type) ? table[type] : undefined;
+}
+
+function numericKey(key: string | undefined, type: string | undefined): boolean {
+	if (key === undefined) return false;
+	if (NUMERIC_KEYS.has(key)) return true;
+	return nodeKeys(NUMERIC_NODE_KEYS, type)?.includes(key) ?? false;
+}
+
+function booleanKey(key: string | undefined, type: string | undefined): boolean {
+	if (key === undefined) return false;
+	const typed = nodeKeys(BOOLEAN_NODE_KEYS, type);
+	if (typed !== undefined) return typed.includes(key);
+	if (type !== undefined && Object.hasOwn(NUMERIC_NODE_KEYS, type)) return false;
+	return BOOLEAN_KEYS.has(key);
+}
+
+/** A spark's numeric series bound from state: 2–30 finite numbers (or numeric strings), else undefined. */
+function numericSeries(value: unknown): JsonValue[] | undefined {
+	if (!Array.isArray(value) || value.length < 2) return undefined;
+	const numbers: number[] = [];
+	for (const item of value.slice(0, SERIES_MAX)) {
+		if (typeof item === "number" && Number.isFinite(item)) numbers.push(item);
+		else if (typeof item === "string" && item.trim() !== "" && Number.isFinite(Number(item))) numbers.push(Number(item));
+		else if (typeof item === "boolean") numbers.push(item ? 1 : 0);
+		else if (item === null) numbers.push(0);
+		else return undefined;
+	}
+	return numbers;
+}
 
 /** One resolved scalar binding for `key`, or undefined when the field drops (missing, null, object or array). */
-function coerceBinding(value: unknown, key: string | undefined): JsonValue | undefined {
+function coerceBinding(value: unknown, key: string | undefined, type: string | undefined): JsonValue | undefined {
 	if (!isJsonScalar(value)) return undefined;
+	const numeric = numericKey(key, type);
+	const boolean = booleanKey(key, type);
 	if (typeof value === "number") {
-		if (key !== undefined && NUMERIC_KEYS.has(key)) return value;
+		if (numeric) return value;
 		return shortNumber(value);
 	}
 	if (typeof value === "boolean") {
-		if (key !== undefined && BOOLEAN_KEYS.has(key)) return value;
+		if (boolean) return value;
 		return value ? "true" : "false";
 	}
 	// A string: keep it, except numeric/boolean target fields accept a well-formed scalar spelled in text.
-	if (key !== undefined && NUMERIC_KEYS.has(key)) {
+	if (numeric) {
 		const trimmed = value.trim();
 		if (trimmed !== "" && Number.isFinite(Number(trimmed))) return Number(trimmed);
 	}
-	if (key !== undefined && BOOLEAN_KEYS.has(key)) {
+	if (boolean) {
 		if (value === "true") return true;
 		if (value === "false") return false;
 	}
@@ -225,30 +354,43 @@ function isBinding(value: unknown): value is { $: string } {
 
 class ViewLimitError extends Error {}
 
-/** Resolves `value` (a manifest view subtree) against `data`, counting output nodes. */
-function resolveValue(value: unknown, key: string | undefined, data: unknown, count: { nodes: number }): JsonValue | undefined {
+/** Resolves `value` (a manifest view subtree) against `data`, counting output nodes. `type` is the node type the
+ * value sits under (a ring's `value` is a number, a stat's is text). */
+function resolveValue(
+	value: unknown,
+	key: string | undefined,
+	data: unknown,
+	count: { nodes: number },
+	type?: string,
+): JsonValue | undefined {
 	if (isBinding(value)) {
 		const parts = pathParts(value.$);
 		if (parts === undefined) return undefined;
-		return coerceBinding(lookupPath(data, parts), key);
+		const found = lookupPath(data, parts);
+		if (key !== undefined && SERIES_KEYS.has(key) && type !== undefined && SERIES_NODE_TYPES.has(type)) {
+			const series = numericSeries(found);
+			if (series !== undefined) return series;
+		}
+		return coerceBinding(found, key, type);
 	}
 	if (Array.isArray(value)) {
 		const out: JsonValue[] = [];
 		for (const item of value) {
-			const resolved = resolveValue(item, key, data, count);
+			const resolved = resolveValue(item, key, data, count, type);
 			if (resolved !== undefined) out.push(resolved);
 		}
 		return out;
 	}
 	if (isRecord(value)) {
-		if (typeof value.type === "string") {
+		const nodeType = typeof value.type === "string" ? value.type.trim().toLowerCase() : undefined;
+		if (nodeType !== undefined) {
 			count.nodes += 1;
 			if (count.nodes > VIEW_NODES_MAX) throw new ViewLimitError("too many nodes");
 		}
 		const out: Record<string, JsonValue> = {};
 		for (const [name, child] of Object.entries(value)) {
 			if (UNSAFE_KEYS.has(name)) continue;
-			const resolved = resolveValue(child, name, data, count);
+			const resolved = resolveValue(child, name, data, count, nodeType ?? type);
 			if (resolved !== undefined) out[name] = resolved;
 		}
 		return out;
@@ -279,6 +421,25 @@ export function resolveManifest(manifest: Manifest, state: unknown): JsonValue |
 	let resolved: JsonValue | undefined;
 	try {
 		resolved = resolveValue(manifest.view, undefined, data, count);
+		// v2 extras at the manifest's top level: resolved against the same data and node budget, then merged under
+		// whatever the view itself already set (a spec nested in `view` wins).
+		const extras: Record<string, JsonValue> = {};
+		if (manifest.background !== undefined) {
+			const background = resolveValue(manifest.background, "background", data, count);
+			if (background !== undefined && background !== null) extras.background = background;
+		}
+		if (manifest.views !== undefined) {
+			const views = resolveValue(manifest.views, "views", data, count);
+			if (isRecord(views) && Object.keys(views).length > 0) extras.views = views;
+		}
+		if (manifest.containerBackground !== undefined) extras.containerBackground = manifest.containerBackground;
+		if (Object.keys(extras).length > 0 && resolved !== undefined && resolved !== null && typeof resolved === "object") {
+			if (Array.isArray(resolved)) {
+				resolved = { items: resolved, ...extras };
+			} else {
+				resolved = { ...extras, ...(resolved as Record<string, JsonValue>) };
+			}
+		}
 	} catch (error) {
 		if (error instanceof ViewLimitError) return undefined;
 		throw error;

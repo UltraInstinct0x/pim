@@ -164,7 +164,35 @@ Paste this into a Pi Roam session on your Mac:
   }
   ```
 
-  `schema` must be 1, `title` is 1–80 characters, `families` is any of `small`, `medium`, `large` (default `small`, `medium`), `state` optionally names a path inside the widget's state (dot-separated keys and array indexes), and `view` is a Genui tree (at most 32 KiB, 12 levels deep). A value written `{"$":"path"}` is a binding, resolved by the plugin from the selected state as a scalar: numbers in text become short text, booleans become `"true"/"false"`, and missing/null values drop the field. The plugin checks it, resolves it on the server (the phone never receives the widget's HTML or the rest of its state), and lists it in `GET /x/khosla.ios/widgets/sources`. In the app, the source catalog is refreshed from that route and left in the App Group; add a **Session widget** on the Home Screen, long-press it → **Edit Widget** → **Source** to pick one. Tapping it opens the widget's sheet in Pim (`pim://widget?host=…&session=…&id=…`). The Home Screen widget draws only the WidgetKit-safe Genui subset — `text`, `row`, `col`, `grid`, `card`, `stat` (with `delta` and static `spark`), `badge`, `callout`, `keyvalue`, `list`, `divider`, `spacer` — with widget limits (40 nodes, depth 4, 200-character strings, 8 list/key-value entries, 30 spark points); `table`, charts, interactions and unknown types are dropped there (use the Pim card or HTML frame for those). A widget without a valid manifest, or whose resolved view has no nodes or is over 64 KiB, is not a source; the source picker simply omits it.
+  `schema` must be 1, `title` is 1–80 characters, `families` is any of `small`, `medium`, `large` (default `small`, `medium`), `state` optionally names a path inside the widget's state (dot-separated keys and array indexes), and `view` is a Genui tree (at most 32 KiB, 12 levels deep). A value written `{"$":"path"}` is a binding, resolved by the plugin from the selected state: numbers in text become short text, booleans become `"true"/"false"`, and missing/null values drop the field. Figure fields that GenuiWidget reads strictly keep their JSON type instead — a `ring`/`bar`'s `value`, `total`, `percent`, `progress` and sizes are numbers (a numeric string is read as a number), an image's `width`/`height`/`cornerRadius` too, a `toggle`'s `value`/`on`/`checked` is a boolean — and a `spark`'s `values` may bind a whole series of 2–30 numbers as well as bind each point.
+
+  The resolved spec is a GenuiWidget v2 spec (genui-swift 0.4.1): besides `items`, `view` may carry `background` (a colour, `{"type":"gradient",…}` or `{"type":"image",…}`), `containerBackground` (`true` paints the background behind the whole widget with WidgetKit's `.containerBackground(for: .widget)`) and per-family `views` (`small`/`medium`/`large`, each with its own `items`, `gap`, `background`). The same three keys are accepted at the manifest's top level too, merged under whatever `view` itself sets. A v2 example:
+
+  ```json
+  {
+    "schema": 1,
+    "title": "Seri",
+    "families": ["small", "medium"],
+    "state": "summary",
+    "view": {
+      "containerBackground": true,
+      "background": {
+        "type": "gradient", "angle": 90,
+        "stops": [{ "color": { "$": "from" }, "location": 0 }, { "color": "#0f172a", "location": 1 }]
+      },
+      "items": [{ "type": "text", "content": { "$": "note" } }],
+      "views": {
+        "small": { "items": [{ "type": "ring", "value": { "$": "count" }, "total": { "$": "goal" }, "label": "Seri" }] },
+        "medium": { "items": [
+          { "type": "bar", "value": { "$": "count" }, "total": { "$": "goal" }, "label": "Used" },
+          { "type": "spark", "values": { "$": "series" }, "label": "Week" }
+        ] }
+      }
+    }
+  }
+  ```
+
+  The plugin checks it, resolves it on the server (the phone never receives the widget's HTML or the rest of its state), and lists it in `GET /x/khosla.ios/widgets/sources`. In the app, the source catalog is refreshed from that route and left in the App Group; add a **Session widget** on the Home Screen, long-press it → **Edit Widget** → **Source** to pick one. Tapping it opens the widget's sheet in Pim (`pim://widget?host=…&session=…&id=…`). The Home Screen widget draws genui-swift's WidgetKit-safe `GenuiWidget` subset — `text`, `row`, `col`, `grid`, `card`, `stat` (with `delta` and `spark`), `badge`, `callout`, `keyvalue`, `list`, `divider`, `spacer`, `image`, `avatar`, `ring` (or `progress` with `"variant":"ring"`), `bar`, `spark`, and `button`/`toggle` (drawn disabled for now: button/toggle actions need an App Intent bridge, phase 2) — with widget limits (40 nodes, depth 4, 200-character strings, 8 list/key-value entries, 30 spark points, 64 KiB raw JSON). `table`, charts, other interactions and unknown types are dropped there (use the Pim card or HTML frame for those). Image and avatar sources resolve to files the app leaves in the App Group's `widget-images/<id>` folder (only the base name is used) or the bundle's assets; a missing image draws the package's widget-safe placeholder. A widget without a valid manifest, or whose resolved view has no nodes or is over 64 KiB, is not a source; the source picker simply omits it.
 - **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
 - **Diagrams in answers** (a `mermaid` code block) are drawn in the app, the way Pi Roam's page draws them. One that
   can't be drawn shows its code instead.
@@ -267,8 +295,9 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
 
 The shared widget and link code has unit tests that need no simulator: `./app/Tests/run.sh` (macOS, Xcode's
 `swiftc`), covering `PimLink.widget`, the `SessionWidgetStore` App Group catalog (round-trip, unchanged drawing no
-reload, host forget, 128 KiB trim), `WidgetSourcePayload`, and the widget-safe Genui reader (`GenuiWidgetModel`, limits
-and dropped types). The plugin's source tests live in `test/sources.test.ts` (`npm test`). `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented
+reload, host forget, 128 KiB trim), `WidgetSourcePayload`, the widget image-id rules (`WidgetImageRules`), and
+genui-swift's `GenuiWidget` v2 spec reader (compiled from a genui-swift 0.4.1 checkout — `GENUI_SWIFT` names one when
+it is not under `~/Developer` or Xcode's SourcePackages). The plugin's source tests live in `test/sources.test.ts` (`npm test`). `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented
 projects.
 
 `app/Shared` is the code the app and its widgets both compile: the models Pi answers with, the look, and
@@ -285,8 +314,9 @@ session, and `pim://widget?host=…&session=…&id=…` opens a session widget's
 second small App Group file (`session-widgets.json`, at most 128 KiB), written by the app from `GET widgets/sources`
 (refreshed when following every 30 seconds, on foreground, when a session opens, and in the background for at most 12
 already-known source ids) and read by `app/Widgets/SessionWidget.swift`'s `AppIntentConfiguration` through
-`WidgetSourceQuery`. The extension makes no network requests; it draws `GenuiWidgetView` (the WidgetKit-safe subset in
-`app/Shared/GenuiWidgetModel.swift` + `GenuiWidgetView.swift`).
+`WidgetSourceQuery`. The extension makes no network requests; it draws genui-swift's `GenuiWidgetView` (its
+WidgetKit-safe `GenuiWidget` product, pinned at 0.4.1 in `app/project.yml`), with the widget theme in
+`app/Shared/Look.swift` and images from `app/Shared/WidgetImageLoader.swift`.
 
 Not there yet: push notifications, a share sheet, Live Activities, and scrolling back past the newest messages. Issues
 and pull requests are welcome.

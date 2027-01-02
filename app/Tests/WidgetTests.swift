@@ -772,115 +772,91 @@ struct WidgetTests {
             expectEqual(entity.session, "Plan the garden", "source entity subtitle uses the session name")
         }
 
-        // MARK: Widget-safe Genui model (supported subset, limits, dropped unsupported types)
+        // MARK: Widget image ids and v2 specs (GenuiWidget 0.4.1 from genui-swift)
 
         do {
-            func parse(_ json: String) -> GenuiWidgetSpec {
-                var reader = GenuiWidgetReader()
-                guard let value = try? JSONDecoder().decode(GenuiWidgetValue.self, from: Data(json.utf8)) else {
-                    return GenuiWidgetSpec()
-                }
-                return reader.spec(value)
-            }
-            let spec = parse("""
-            {"title":"Budget","gap":4,"items":[
-              {"type":"stat","label":"Spent","value":"$420","delta":"-8%","spark":[1,2,3]},
-              {"type":"badge","label":"On track","tone":"success"},
-              {"type":"callout","title":"Note","content":"Hi","tone":"warning"},
-              {"type":"keyvalue","pairs":[["A","1"],["B","2"]]},
-              {"type":"list","items":["one",{"title":"Two","desc":"Desc"}]},
-              {"type":"card","title":"C","items":[{"type":"text","content":"Body","size":"caption","mono":true}]},
-              {"type":"grid","cols":2,"items":[{"type":"text","content":"a"},{"type":"text","content":"b"}]},
-              {"type":"table","columns":["a"],"rows":[["1"]]},
-              {"type":"unknown"},
-              {"type":"text","content":"after"}
-            ]}
-            """)
-            expectEqual(spec.title, "Budget", "widget spec title")
-            expectEqual(spec.gap, 4, "widget spec gap")
-            expectEqual(spec.items.count, 8, "widget model keeps supported types and drops table/unknown")
-            if case let .stat(label, value, delta, spark, _) = spec.items.first?.body {
-                expectEqual(label, "Spent", "stat label")
-                expectEqual(value, "$420", "stat value")
-                expectEqual(delta, "-8%", "stat delta")
-                expectEqual(spark, [1, 2, 3], "stat spark")
-            } else { expect(false, "first node is a stat") }
-            if case let .badge(label, tone, _) = spec.items[1].body {
-                expectEqual(label, "On track", "badge label")
-                expectEqual(tone, .success, "badge tone")
-            } else { expect(false, "second node is a badge") }
-            if case let .callout(title, content, tone) = spec.items[2].body {
-                expectEqual(title, "Note", "callout title")
-                expectEqual(content, "Hi", "callout content")
-                expectEqual(tone, .warning, "callout tone")
-            } else { expect(false, "third node is a callout") }
-            if case let .keyValue(pairs) = spec.items[3].body {
-                expectEqual(pairs.map(\.key), ["A", "B"], "keyvalue keys from cell arrays")
-                expectEqual(pairs.map(\.value), ["1", "2"], "keyvalue values")
-            } else { expect(false, "fourth node is keyvalue") }
-            if case let .list(items) = spec.items[4].body {
-                expectEqual(items.count, 2, "list items")
-                expectEqual(items.first, .text("one"), "list text item")
-                expectEqual(items.last, .entry(title: "Two", desc: "Desc"), "list entry item")
-            } else { expect(false, "fifth node is a list") }
-            if case let .card(title, _, _, items) = spec.items[5].body {
-                expectEqual(title, "C", "card title")
-                if case let .text(content, size, _, _, mono) = items.first?.body {
-                    expectEqual(content, "Body", "card text content")
-                    expectEqual(size, .caption, "card text size")
-                    expectEqual(mono, true, "card text mono")
-                } else { expect(false, "card child is text") }
-            } else { expect(false, "sixth node is a card") }
-            if case let .grid(cols, items) = spec.items[6].body {
-                expectEqual(cols, 2, "grid cols")
-                expectEqual(items.count, 2, "grid items")
-            } else { expect(false, "seventh node is a grid") }
-            if case let .text(content, _, _, _, _) = spec.items[7].body {
-                expectEqual(content, "after", "text after dropped nodes is kept")
-            } else { expect(false, "eighth node is text") }
+            expectEqual(WidgetImageRules.fileName("logo.png"), "logo.png", "a plain image id names a file")
+            expectEqual(WidgetImageRules.fileName("assets/hero.png"), "hero.png", "a path image id takes its base name")
+            expectEqual(WidgetImageRules.fileName("../escape.png"), "escape.png", "only the base name is ever taken")
+            expectEqual(WidgetImageRules.fileName(""), nil, "an empty id names nothing")
+            expectEqual(WidgetImageRules.fileName("   "), nil, "a blank id names nothing")
+            expectEqual(WidgetImageRules.fileName("."), nil, "a dot is not an image id")
+            expectEqual(WidgetImageRules.fileName(".hidden"), nil, "a hidden file is not an image id")
+            expectEqual(WidgetImageRules.fileName("a/.."), nil, "a parent step is refused")
+            expectEqual(WidgetImageRules.fileName("a b.png"), nil, "spaces are refused")
+            expectEqual(WidgetImageRules.fileName("logo\\evil.png"), nil, "a backslash is refused")
+            expectEqual(WidgetImageRules.fileName(String(repeating: "a", count: 200)), nil, "an over-long id is refused")
 
-            // Limits: strings are clipped, list/keyvalue/spark entries capped, node budget 40, depth 4.
+            let container = URL(fileURLWithPath: "/tmp/group")
+            expectEqual(
+                WidgetImageRules.url(container: container, source: "assets/hero.png")?.path,
+                "/tmp/group/widget-images/hero.png",
+                "an image id resolves inside the App Group's widget-images folder"
+            )
+            expectEqual(
+                WidgetImageRules.url(container: container, source: "../escape.png")?.path,
+                "/tmp/group/widget-images/escape.png",
+                "an escaping id cannot leave the widget-images folder"
+            )
+            expectEqual(WidgetImageRules.url(container: container, source: ".hidden"), nil, "an unusable id has no URL")
+            expectEqual(WidgetImageRules.url(container: nil, source: "logo.png"), nil, "no App Group container, no file")
+
+            // The package's own reader: v2 backgrounds, per-family views, figures and images.
+            let spec = GenuiWidgetSpec.parse("""
+            {"containerBackground":true,
+             "background":{"type":"gradient","angle":90,"stops":[{"color":"#0f172a","location":0},{"color":"#1d4ed8","location":1}]},
+             "views":{"small":{"items":[{"type":"ring","value":3,"total":7,"label":"Seri"}]}},
+             "items":[
+               {"type":"text","content":"fallback"},
+               {"type":"bar","value":420,"total":600,"label":"Used"},
+               {"type":"spark","values":[1,4,2,6],"label":"Week","tone":"success"},
+               {"type":"image","src":"assets/hero.png","circle":true,"width":48,"height":48},
+               {"type":"table","columns":["a"],"rows":[["1"]]},
+               {"type":"unknown"}
+             ]}
+            """)
+            expectEqual(spec.containerBackground, true, "v2 containerBackground is read")
+            if case let .gradient(gradient)? = spec.background {
+                expectEqual(gradient.stops.count, 2, "gradient stops")
+                expectEqual(gradient.angle, 90, "gradient angle")
+            } else { expect(false, "gradient background parses") }
+            expectEqual(spec.items(for: .small).count, 1, "the small view has its own items")
+            expectEqual(spec.items(for: .large).count, 4, "a family without a view falls back to the default items, unknown types dropped")
+            if case let .ring(value, total, label, _, _, _, _) = spec.items(for: .small).first?.body {
+                expectEqual(value, 3, "ring value")
+                expectEqual(total, 7, "ring total")
+                expectEqual(label, "Seri", "ring label")
+            } else { expect(false, "the small view holds a ring") }
+            if case let .bar(value, total, label, _, _, _) = spec.items(for: .large)[1].body {
+                expectEqual(value, 420, "bar value")
+                expectEqual(total, 600, "bar total")
+                expectEqual(label, "Used", "bar label")
+            } else { expect(false, "the second default item is a bar") }
+            if case let .spark(values, label, tone, _) = spec.items(for: .large)[2].body {
+                expectEqual(values, [1, 4, 2, 6], "spark values")
+                expectEqual(label, "Week", "spark label")
+                expectEqual(tone, .success, "spark tone")
+            } else { expect(false, "the third default item is a spark") }
+            if case let .image(source, _, circle, width, height, _, _) = spec.items(for: .large)[3].body {
+                expectEqual(source, "assets/hero.png", "image source")
+                expectEqual(circle, true, "image circle crop")
+                expectEqual(width, 48, "image width")
+                expectEqual(height, 48, "image height")
+            } else { expect(false, "the fourth default item is an image") }
+
+            // Limits stay the package's: 40 nodes, strings clipped to 200, list capped at 8, spark at 30.
+            let manyNodes = Array(repeating: #"{"type":"text","content":"x"}"#, count: 50).joined(separator: ",")
+            expectEqual(GenuiWidgetSpec.parse("{\"items\":[\(manyNodes)]}").items.count, 40, "node budget is 40")
             let long = String(repeating: "a", count: 250)
-            let clipped = parse(#"{"items":[{"type":"text","content":"\#(long)"}]}"#)
+            let clipped = GenuiWidgetSpec.parse(#"{"items":[{"type":"text","content":"\#(long)"}]}"#)
             if case let .text(content, _, _, _, _) = clipped.items.first?.body {
                 expectEqual(content.count, 200, "widget text is clipped to 200 characters")
             } else { expect(false, "clipped text parses") }
-
-            let many = (1...10).map { "\"item\($0)\"" }.joined(separator: ",")
-            let listed = parse("{\"items\":[{\"type\":\"list\",\"items\":[\(many)]}]}")
-            if case let .list(items) = listed.items.first?.body {
-                expectEqual(items.count, 8, "list is capped at 8 items")
-            } else { expect(false, "long list parses") }
-
-            let pairs = (1...10).map { "{\"key\":\"k\($0)\",\"value\":\"v\($0)\"}" }.joined(separator: ",")
-            let keyValues = parse("{\"items\":[{\"type\":\"keyvalue\",\"pairs\":[\(pairs)]}]}")
-            if case let .keyValue(found) = keyValues.items.first?.body {
-                expectEqual(found.count, 8, "keyvalue is capped at 8 pairs")
-            } else { expect(false, "long keyvalue parses") }
-
             let spark = Array(repeating: "1", count: 35).joined(separator: ",")
-            let stats = parse("{\"items\":[{\"type\":\"stat\",\"label\":\"S\",\"value\":\"1\",\"spark\":[\(spark)]}]}")
-            if case let .stat(_, _, _, points, _) = stats.items.first?.body {
-                expectEqual(points?.count, 30, "spark is capped at 30 points")
+            let stats = GenuiWidgetSpec.parse("{\"items\":[{\"type\":\"spark\",\"values\":[\(spark)]}]}")
+            if case let .spark(points, _, _, _) = stats.items.first?.body {
+                expectEqual(points.count, 30, "spark is capped at 30 points")
             } else { expect(false, "long spark parses") }
-
-            let manyNodes = Array(repeating: #"{"type":"text","content":"x"}"#, count: 50).joined(separator: ",")
-            let capped = parse("{\"items\":[\(manyNodes)]}")
-            expectEqual(capped.items.count, 40, "node budget is 40")
-
-            func hasText(_ nodes: [GenuiWidgetNode]) -> Bool {
-                for node in nodes {
-                    switch node.body {
-                    case .text: return true
-                    case let .row(items, _), let .col(items, _), let .card(_, _, _, items), let .grid(_, items):
-                        if hasText(items) { return true }
-                    default: break
-                    }
-                }
-                return false
-            }
-            let deep = parse(#"{"items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"text","content":"deep"}]}]}]}]}]}]}]}"#)
-            expectEqual(hasText(deep.items), false, "a node past depth 4 drops at parse time")
         }
 
         // MARK: Waiting forms: decode a plugin request's typed form and encode the app's answer

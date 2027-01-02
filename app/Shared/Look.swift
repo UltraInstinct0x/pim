@@ -1,3 +1,4 @@
+import GenuiWidget
 import SwiftUI
 
 /// Type and ground as Pi Roam’s page has them: Atkinson Hyperlegible Next, which its own face is made from, and its two
@@ -25,4 +26,20 @@ enum Look {
     static let canvasColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.106, alpha: 1) : UIColor(white: 0.988, alpha: 1) }
     static let canvas = Color(canvasColor)
     static let added = Color(red: 72 / 255, green: 163 / 255, blue: 132 / 255)
+}
+
+// The Home Screen widgets' Genui palette: the same Pixel blue and green, the system's orange and red, and Atkinson
+// Hyperlegible Next (which the widget bundle carries too).
+extension GenuiWidgetTheme {
+    static let pim = GenuiWidgetTheme(
+        accent: Pixel.blue,
+        success: Pixel.green,
+        warning: .orange,
+        danger: .red,
+        surface: Color(.secondarySystemBackground),
+        wash: Color(.tertiarySystemFill),
+        border: Color(.separator).opacity(0.6),
+        cornerRadius: 12,
+        fonts: .named("Atkinson Hyperlegible Next")
+    )
 }
