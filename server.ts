@@ -31,6 +31,7 @@ import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readImage, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
+import { SOURCE_IDS_MAX, sourceOfWidget, sourcesOf } from "./sources.ts";
 import {
 	widgetChange,
 	widgetFrame,
@@ -140,7 +141,13 @@ export default defineFacet((host) => {
 					await moveWork(request.params.session!, text(body, "machine", 200), text(body, "folder", 4096), ctx);
 					return {};
 				}),
+				[`GET ${iosPlugin.route("widgets/sources")}`]: route((request, ctx) =>
+					sourcesOf({ session: sessionQuery(request), ids: sourceIds(request) }, ctx),
+				),
 				[`GET ${iosPlugin.route("sessions/:session/widgets")}`]: route((request, ctx) => widgetsOf(request.params.session!, ctx)),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/source")}`]: route(async (request, ctx) => ({
+					source: await sourceOfWidget(request.params.session!, request.params.widget!, ctx),
+				})),
 				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/frame")}`]: route((request, ctx) =>
 					widgetFrame(request.params.session!, request.params.widget!, versionOf(request.query.get("version")), ctx),
 				),
@@ -317,6 +324,31 @@ function route(handler: Handler): (request: HttpRequest, ctx: Ctx) => Promise<Ht
 			return { kind: "json", status, value: { error: error.message } };
 		}
 	};
+}
+
+/** A widget source query's `session` (`?session=…`): only that session, checked as a bounded id. */
+function sessionQuery({ query }: HttpRequest): string | undefined {
+	const raw = query.get("session");
+	if (raw === null) return undefined;
+	if (raw.length === 0 || raw.length > 200) throw invalid("args", "ios: `session` is a session id");
+	return raw;
+}
+
+/** A widget source query's `ids` (`?ids=a,b,c`, at most 30 widget ids): only those widgets. */
+function sourceIds({ query }: HttpRequest): string[] | undefined {
+	const raw = query.get("ids");
+	if (raw === null) return undefined;
+	if (raw === "") return [];
+	const ids = raw.split(",").map((id) => id.trim());
+	if (ids.length === 0 || ids.length > SOURCE_IDS_MAX) {
+		throw invalid("args", `ios: \`ids\` takes at most ${SOURCE_IDS_MAX} widget ids`);
+	}
+	const unique = new Set<string>();
+	for (const id of ids) {
+		if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw invalid("args", "ios: `ids` takes widget ids");
+		unique.add(id);
+	}
+	return [...unique];
 }
 
 /** The versions the app has already (`?items=…&live=…`), if it names any. */

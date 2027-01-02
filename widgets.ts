@@ -28,16 +28,25 @@ import { SendArgs, StateOps, WidgetId, WidgetKind } from "@earendil-works/pi-roa
 import type { HttpRequest, HttpResponse } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { iosPlugin } from "./plugin.ts";
+import { manifestOf, resolveManifest } from "./sources.ts";
 import { STATE_SCRIPT } from "./widget-state-bridge.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
 
-/** A widget as the app lists it: what it is called, its newest version, and how many errors that version reported. */
+/**
+ * A widget as the app lists it: what it is called, its newest version, how many errors that version reported, and
+ * whether it is an iOS Home Screen source (its state carries a valid manifest with a resolved view: `eligible`,
+ * with the manifest's `title` and `families`). An ineligible widget has `eligible: false` and neither title nor
+ * families.
+ */
 export type WidgetRow = {
 	readonly id: string;
 	readonly name: string;
 	readonly version: number;
 	readonly errors: number;
+	readonly eligible: boolean;
+	readonly title?: string;
+	readonly families?: string[];
 };
 
 /** The widgets living in session `session`, as the person may read them: those there, not ones coming down from above. */
@@ -55,12 +64,17 @@ async function widgetRow(session: string, thing: string, name: string, ctx: Call
 		if (ref === undefined) return undefined;
 		const newest = ref.newest.value;
 		const reported = ref.errors.value;
+		const state = ref.widgetState.value;
+		const manifest = manifestOf(state.value);
+		const spec = manifest === undefined ? undefined : resolveManifest(manifest, state.value);
 		return {
 			id: thing,
 			name,
 			version: newest.version,
 			// The plugin keeps errors for the newest version only; one older row is never this version's.
 			errors: reported.version === newest.version ? reported.errors.length : 0,
+			eligible: spec !== undefined,
+			...(spec !== undefined && manifest !== undefined ? { title: manifest.title, families: [...manifest.families] } : {}),
 		};
 	} catch (error) {
 		// Deleted or closed to the person since the list was read: not there, and no reason to show none of the others.

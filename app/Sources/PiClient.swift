@@ -257,6 +257,24 @@ nonisolated struct PiClient: Sendable {
         return found.widgets
     }
 
+    /// The session widget sources the plugin resolves: the catalog across sessions (at most 30), or only
+    /// `session`'s, or only the widgets named by `ids` (the background refresh's bounded read).
+    func sources(session: String? = nil, ids: [String]? = nil) async throws -> [WidgetSource] {
+        struct Answer: Decodable { let sources: [WidgetSourcePayload] }
+        var query: [URLQueryItem] = []
+        if let session { query.append(URLQueryItem(name: "session", value: session)) }
+        if let ids { query.append(URLQueryItem(name: "ids", value: ids.joined(separator: ","))) }
+        let found: Answer = try await ask("GET", "widgets/sources", query: query)
+        return found.sources.map { $0.source(host: account.id) }
+    }
+
+    /// One widget's resolved source, or nil when it is not iOS-eligible (its state has no valid manifest).
+    func source(_ widget: String, in session: String) async throws -> WidgetSource? {
+        struct Answer: Decodable { let source: WidgetSourcePayload? }
+        let found: Answer = try await ask("GET", "sessions/\(session)/widgets/\(widget)/source")
+        return found.source?.source(host: account.id)
+    }
+
     /// A version of widget `widget`'s one-time address (the newest when `version` is `nil`): the widget route that
     /// serves it into its sandboxed frame, good once and for a minute.
     func widgetFrame(_ widget: String, in id: String, version: Int? = nil) async throws -> WidgetFrame {

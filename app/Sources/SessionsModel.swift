@@ -14,6 +14,10 @@ final class SessionsModel {
     private(set) var loaded: Bool
     private(set) var error: String?
     private(set) var signedOut = false
+    /// The session widget sources last read from the plugin (and written to the App Group catalog for the widgets).
+    private(set) var sources: [WidgetSource] = []
+    @ObservationIgnored private var lastSourcesAt = Date.distantPast
+    @ObservationIgnored private var sourcesSessionKey: Set<String> = []
 
     /// Each session's composer, kept while the app runs so a draft is still there after leaving the chat and coming
     /// back; the words typed are also kept on disk for the next start.
@@ -200,6 +204,10 @@ final class SessionsModel {
         lookedArchived = false
         cache.clear()
         WidgetStore.shared.forget(client.account)
+        SessionWidgetStore.shared.forget(host: client.account.id)
+        sources = []
+        lastSourcesAt = .distantPast
+        sourcesSessionKey = []
         Pictures.kept.removeAllObjects()
         Task { await ChatImageStore.shared.clear() }
     }
@@ -229,6 +237,46 @@ final class SessionsModel {
         }
     }
 
+    /// Reads the plugin's source catalog and leaves it for the widgets: at most every 30 seconds while the app
+    /// follows, or now when forced (foreground, or the home session list changed). The last snapshot stays on error.
+    func refreshSources(force: Bool = false) async {
+        guard !signedOut, !Task.isCancelled else { return }
+        let key = Set(home.sessions.map(\.id))
+        let now = Date.now
+        guard force || now.timeIntervalSince(lastSourcesAt) >= 30 || key != sourcesSessionKey else { return }
+        lastSourcesAt = now
+        sourcesSessionKey = key
+        do {
+            let next = try await client.sources()
+            guard !signedOut, !Task.isCancelled else { return }
+            sources = next
+            SessionWidgetStore.shared.replaceSources(host: client.account.id, with: next)
+        } catch PiError.signedOut {
+            signedOut = true
+        } catch {
+            // Offline, or an older plugin without the source routes: keep the catalog the widgets already have.
+        }
+    }
+
+    /// Refreshes one session's sources (a session opening) and merges them into the host catalog.
+    func refreshSources(in session: String) async {
+        guard !signedOut, !Task.isCancelled else { return }
+        do {
+            let found = try await client.sources(session: session)
+            guard !signedOut, !Task.isCancelled else { return }
+            // Keep the other sessions from the app's list, or from the catalog the widgets already have when the app
+            // has not read its full catalog yet this launch.
+            let existing = sources.isEmpty ? SessionWidgetStore.shared.sources(host: client.account.id) : sources
+            let merged = existing.filter { $0.session != session } + found
+            sources = merged
+            SessionWidgetStore.shared.replaceSources(host: client.account.id, with: merged)
+        } catch PiError.signedOut {
+            signedOut = true
+        } catch {
+            // Keep the last snapshot; the catalog read on the next following pass fills it.
+        }
+    }
+
     func refresh() async {
         do {
             async let nextHome = client.home()
@@ -254,6 +302,7 @@ final class SessionsModel {
             error = nil
             loaded = true
             Notifier.saw(home, account: client.account)
+            await refreshSources()
         } catch PiError.signedOut {
             signedOut = true
         } catch {

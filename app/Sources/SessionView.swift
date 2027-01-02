@@ -125,6 +125,7 @@ struct SessionView: View {
         .sensoryFeedback(.success, trigger: finished)
         .task(id: phase) {
             guard phase == .active else { return }
+            if agent == nil { await model.refreshSources(in: id) }
             await follow()
         }
         .task(id: phase) {
