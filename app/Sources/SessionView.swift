@@ -36,35 +36,29 @@ struct SessionView: View {
     }
 
     var body: some View {
+        let rows = self.rows
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if let transcript {
                     if transcript.more {
                         Text("Earlier messages are in Pi on your computer.")
                             .font(.pi(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     }
-                    ForEach(shown) { item in
-                        ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript.tail ?? "")
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        chatRow(row)
+                            .padding(.top, topGap(index: index, rows: rows, hasEarlier: transcript.more))
                     }
-                    if let pending {
-                        VStack(alignment: .trailing, spacing: 8) {
-                            ForEach(pending.files) { AttachmentThumb(file: $0, size: 120) }
-                            if !pending.text.isEmpty { ItemView(item: Item(kind: .input, id: "pending", mine: true, text: pending.text)) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .opacity(0.6)
-                    }
-                    if !transcript.writing.isEmpty { MarkdownText(transcript.writing, settled: false) }
-                    if transcript.working || pending != nil, transcript.writing.isEmpty, liveSteps == nil { Working() }
-                    if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
-                    if agent == nil {
-                        ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
-                        ForEach(model.questions(in: id)) { QuestionCard(question: $0, inSession: true) }
+                    if hasTail(transcript) {
+                        tail(transcript)
+                            .padding(.top, tailGap(rows: rows, hasEarlier: transcript.more))
                     }
                 } else if error == nil {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 300)
                 }
-                if let error { Notice(text: error) }
+                if let error {
+                    Notice(text: error)
+                        .padding(.top, hasChatContent ? 22 : 0)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -135,6 +129,65 @@ struct SessionView: View {
 
     private func inputs(_ items: [Item]) -> Int { items.count { $0.kind == .input && $0.mine == true } }
 
+    /// What the chat draws: consecutive subagent reports folded into one row, everything else as itself, in order.
+    private var rows: [ChatRow] { SubagentReports.rows(shown) }
+
+    @ViewBuilder private func chatRow(_ row: ChatRow) -> some View {
+        switch row {
+        case .item(let item):
+            ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "")
+        case .reports(let reports):
+            SubagentReportsRow(reports: reports, session: id, draftKey: draftKey)
+        }
+    }
+
+    /// Report rows sit closer to what is beside them than the 22 pt between ordinary messages.
+    private func topGap(index: Int, rows: [ChatRow], hasEarlier: Bool) -> CGFloat {
+        guard index > 0 else {
+            guard hasEarlier else { return 0 }
+            return rows[index].isReport ? 10 : 22
+        }
+        return rows[index - 1].isReport || rows[index].isReport ? 10 : 22
+    }
+
+    private func tailGap(rows: [ChatRow], hasEarlier: Bool) -> CGFloat {
+        guard let last = rows.last else { return hasEarlier ? 22 : 0 }
+        return last.isReport ? 10 : 22
+    }
+
+    /// The newest words, steps, notices and documents wait under the messages with the ordinary gap between them.
+    private func hasTail(_ transcript: Transcript) -> Bool {
+        if pending != nil || !transcript.writing.isEmpty || !transcript.failure.isEmpty { return true }
+        if transcript.working, transcript.writing.isEmpty, liveSteps == nil { return true }
+        if agent == nil, !model.documents.filter({ $0.session == id }).isEmpty || !model.questions(in: id).isEmpty { return true }
+        return false
+    }
+
+    @ViewBuilder private func tail(_ transcript: Transcript) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if let pending {
+                VStack(alignment: .trailing, spacing: 8) {
+                    ForEach(pending.files) { AttachmentThumb(file: $0, size: 120) }
+                    if !pending.text.isEmpty { ItemView(item: Item(kind: .input, id: "pending", mine: true, text: pending.text)) }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .opacity(0.6)
+            }
+            if !transcript.writing.isEmpty { MarkdownText(transcript.writing, settled: false) }
+            if transcript.working || pending != nil, transcript.writing.isEmpty, liveSteps == nil { Working() }
+            if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
+            if agent == nil {
+                ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
+                ForEach(model.questions(in: id)) { QuestionCard(question: $0, inSession: true) }
+            }
+        }
+    }
+
+    private var hasChatContent: Bool {
+        guard let transcript else { return false }
+        return transcript.more || !rows.isEmpty || hasTail(transcript)
+    }
+
     /// Shows what was last seen here at once, then each change as it comes.
     private func follow() async {
         if transcript == nil { transcript = model.cache.read(Transcript.self, cached) }
@@ -174,6 +227,67 @@ struct SessionView: View {
             readAt = at
             await model.refresh()
         }
+    }
+}
+
+/// One row of a session's chat: an item as it came, or a run of consecutive subagent reports folded together.
+nonisolated enum ChatRow: Identifiable, Equatable {
+    case item(Item)
+    case reports([Item])
+
+    /// A report run is keyed by its first report, so a later report does not change the run's identity; an item by
+    /// its own id.
+    var id: String {
+        switch self {
+        case .item(let item): "item:\(item.id)"
+        case .reports(let reports): "reports:\(reports.first?.id ?? "")"
+        }
+    }
+
+    var isReport: Bool {
+        if case .reports = self { return true }
+        return false
+    }
+}
+
+/// Subagent reports and how a run of them reads: grouping stays in the order they arrived; any other item breaks a
+/// run. A report with no conversation left to read still belongs here, so its own words can be opened.
+nonisolated enum SubagentReports {
+    static func isReport(_ item: Item) -> Bool {
+        item.kind == .input && item.mine == false && item.authorKind == .subagent && !item.isPluginThing
+    }
+
+    static func rows(_ items: [Item]) -> [ChatRow] {
+        var rows: [ChatRow] = []
+        var run: [Item] = []
+        func flush() {
+            guard !run.isEmpty else { return }
+            rows.append(.reports(run))
+            run.removeAll(keepingCapacity: true)
+        }
+        for item in items {
+            if isReport(item) {
+                run.append(item)
+            } else {
+                flush()
+                rows.append(.item(item))
+            }
+        }
+        flush()
+        return rows
+    }
+}
+
+nonisolated extension Collection where Element == Item {
+    /// "3 subagent reports · 1 failed": how many there are, then the outcomes that need saying. Answered reports
+    /// need no extra word; failed and stopped are always written, not only coloured.
+    var subagentReportSummary: String {
+        var parts = ["\(count) subagent report\(count == 1 ? "" : "s")"]
+        let failed = count { $0.outcome == .failed }
+        let stopped = count { $0.outcome == .stopped }
+        if failed > 0 { parts.append("\(failed) failed") }
+        if stopped > 0 { parts.append("\(stopped) stopped") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -268,8 +382,8 @@ struct ItemView: View {
 
     /// Someone else's: on the left, under who sent it. A subagent's report is its thread; the rest their words.
     @ViewBuilder private var theirs: some View {
-        if item.authorKind == .subagent, let conversation = item.conversation, !conversation.isEmpty, !nested {
-            SubagentThread(item: item, session: session, draftKey: draftKey)
+        if SubagentReports.isReport(item), !nested {
+            SubagentReportsRow(reports: [item], session: session, draftKey: draftKey)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 SenderLine(item: item, session: session)
