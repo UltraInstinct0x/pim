@@ -68,152 +68,236 @@ struct SenderLine: View {
     }
 }
 
-/// A subagent's report to the main conversation, as a thread in the chat: closed, one row naming the subagent and how
-/// its run ended with the first line of what it reported; open, its own conversation (what it was asked, what it did,
-/// what it answered) fetched when first opened, and a way into its screen.
-struct SubagentThread: View {
-    let item: Item
-    /// The session the report is in: the subagent is one of its own.
+/// Subagent reports in the chat as flat disclosure rows (no card, stroke or preview): one report is its own row;
+/// two or more consecutive reports fold into one summary row that opens to their compact rows. Tapping a report
+/// opens its conversation lazily, keeping its own words and files when that conversation is empty, missing or fails
+/// to load. State is kept per report id so a new report does not close one that is already open.
+struct SubagentReportsRow: View {
+    let reports: [Item]
+    /// The session the reports are in: each subagent is one of its own.
     let session: String
-    /// The composer draft a Quote from a message in its thread writes into.
+    /// The composer draft a Quote from a message in a conversation writes into.
     var draftKey = ""
     @Environment(SessionsModel.self) private var model
     @Environment(\.open) private var open
-    @State private var expanded = false
-    @State private var transcript: Transcript?
-    @State private var loading = false
-    @State private var failure: String?
+    @State private var groupOpen = false
+    /// Per report (by its id): open, its transcript, whether a read is under way, and why it failed.
+    @State private var openReports: Set<String> = []
+    @State private var transcripts: [String: Transcript] = [:]
+    @State private var loading: Set<String> = []
+    @State private var failures: [String: String] = [:]
 
-    private var conversation: String { item.conversation ?? "" }
-    private var name: String { item.author.flatMap { $0.isEmpty ? nil : $0 } ?? "Agent" }
-    /// What the subagent reported: the thread's preview while it is closed, and what stands in for its conversation.
-    private var report: String { item.text ?? "" }
+    private var folded: Bool { reports.count > 1 }
+    /// A last report arriving beside one that is already open keeps the open report in view.
+    private var showsChildren: Bool { groupOpen || reports.contains { openReports.contains($0.id) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-            if expanded { content }
+            if folded {
+                groupHeader
+                if showsChildren {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(reports) { report in
+                            reportRow(report)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+            } else if let report = reports.first {
+                reportRow(report)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.fill.quaternary, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator, lineWidth: 0.5) }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var header: some View {
-        Button(action: toggle) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: item.senderIcon ?? "cpu")
-                        .font(.pi(.footnote))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(name).font(.pi(.footnote).weight(.semibold)).lineLimit(1)
-                    if let outcome = item.outcome {
-                        Text(outcome.word)
-                            .font(.pi(.footnote))
-                            .foregroundStyle(outcome.tint ?? .secondary)
-                    }
-                    Spacer(minLength: 8)
-                    if loading { ProgressView().controlSize(.mini) }
-                    Image(systemName: "chevron.down")
-                        .font(.pi(.caption).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(expanded ? 180 : 0))
-                        .accessibilityHidden(true)
-                }
-                if !expanded, !preview.isEmpty {
-                    Text(preview)
-                        .font(.pi(.subheadline))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .frame(minHeight: 44)
-            .contentShape(.rect)
+    private var groupHeader: some View {
+        let summary = reports.subagentReportSummary
+        return Button(action: toggleGroup) {
+            ReportDisclosureLabel(icon: "cpu", title: summary, expanded: showsChildren, wraps: true)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(spoken)
-        .accessibilityHint(expanded ? "Hides its conversation" : "Shows its conversation")
-        .accessibilityValue(expanded ? "Open" : "Closed")
+        .accessibilityLabel(summary)
+        .accessibilityHint(showsChildren ? "Hides the reports" : "Shows the reports")
+        .accessibilityValue(showsChildren ? "Open" : "Closed")
     }
 
-    /// The first line of what it reported, collapsed into one row's worth.
-    private var preview: String {
-        report.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    @ViewBuilder private func reportRow(_ report: Item) -> some View {
+        let isOpen = openReports.contains(report.id)
+        VStack(alignment: .leading, spacing: 0) {
+            Button { toggle(report) } label: {
+                ReportDisclosureLabel(
+                    icon: report.senderIcon ?? "cpu",
+                    title: report.senderName,
+                    outcome: report.outcome,
+                    loading: loading.contains(report.id),
+                    expanded: isOpen
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(spoken(report))
+            .accessibilityHint(isOpen ? "Hides its conversation" : "Shows its conversation")
+            .accessibilityValue(isOpen ? "Open" : "Closed")
+            if isOpen { reportContent(report) }
+        }
     }
 
-    /// The thread's name for a reader: the subagent and its outcome ("scout · failed").
-    private var spoken: String {
-        item.outcome.map { "\(name) · \($0.word)" } ?? name
+    private func spoken(_ report: Item) -> String {
+        report.outcome.map { "\(report.senderName) · \($0.word)" } ?? report.senderName
     }
 
-    @ViewBuilder private var content: some View {
-        Divider().padding(.vertical, 10)
-        if let transcript {
-            let items = (transcript.items ?? []).filter { !$0.isPluginThing }
-            VStack(alignment: .leading, spacing: 14) {
-                if transcript.more {
-                    Text("Earlier messages are in Pi on your computer.")
-                        .font(.pi(.footnote)).foregroundStyle(.secondary)
+    @ViewBuilder private func reportContent(_ report: Item) -> some View {
+        let conversation = report.conversation ?? ""
+        let name = report.senderName
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            if conversation.isEmpty {
+                reportFallback(report)
+            } else if let transcript = transcripts[report.id] {
+                transcriptContent(transcript, report: report)
+            } else if let failure = failures[report.id] {
+                Notice(text: failure)
+                Button { load(report) } label: {
+                    Label("Try again", systemImage: "arrow.clockwise").font(.pi(.footnote).weight(.medium))
                 }
-                if items.isEmpty, !report.isEmpty {
-                    Text(report).textSelection(.enabled)
-                } else {
-                    ForEach(items) { item in
-                        ItemView(item: item, session: session, agent: conversation, draftKey: draftKey, tail: transcript.tail ?? "", nested: true)
-                    }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                reportFallback(report)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading \(name)’s conversation…").font(.pi(.footnote)).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44, alignment: .leading)
+            }
+            if !conversation.isEmpty {
+                Button { open(.conversation(session: session, conversation: conversation, name: name)) } label: {
+                    Label("Open \(name)", systemImage: "arrow.up.forward.app")
+                        .font(.pi(.footnote).weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder private func transcriptContent(_ transcript: Transcript, report: Item) -> some View {
+        let items = (transcript.items ?? []).filter { !$0.isPluginThing }
+        let files = report.files ?? []
+        VStack(alignment: .leading, spacing: 14) {
+            if transcript.more {
+                Text("Earlier messages are in Pi on your computer.")
+                    .font(.pi(.footnote)).foregroundStyle(.secondary)
+            }
+            if items.isEmpty {
+                reportFallback(report)
+            } else {
+                ForEach(items) { item in
+                    ItemView(item: item, session: session, agent: report.conversation ?? "", draftKey: draftKey, tail: transcript.tail ?? "", nested: true)
+                }
+                if !files.isEmpty {
+                    ForEach(files, id: \.path) { SentFileView(file: $0, session: session) }
                 }
             }
-            if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
-        } else if let failure {
-            Notice(text: failure)
-            Button { load() } label: {
-                Label("Try again", systemImage: "arrow.clockwise").font(.pi(.footnote).weight(.medium))
+        }
+        if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
+    }
+
+    /// The report as it came, kept readably inside the disclosure when its conversation cannot stand in for it.
+    @ViewBuilder private func reportFallback(_ report: Item) -> some View {
+        let text = report.text ?? ""
+        let files = report.files ?? []
+        if !text.isEmpty || !files.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if !text.isEmpty { Text(text).textSelection(.enabled) }
+                ForEach(files, id: \.path) { SentFileView(file: $0, session: session) }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            if !report.isEmpty {
-                Text(report).textSelection(.enabled).padding(.top, 8)
+        }
+    }
+
+    private func toggleGroup() {
+        if showsChildren {
+            withAnimation(.snappy) {
+                groupOpen = false
+                openReports.removeAll()
             }
         } else {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Loading \(name)’s conversation…").font(.pi(.footnote)).foregroundStyle(.secondary)
-            }
-            .frame(minHeight: 44, alignment: .leading)
-        }
-        if !conversation.isEmpty {
-            Button { open(.conversation(session: session, conversation: conversation, name: name)) } label: {
-                Label("Open \(name)", systemImage: "arrow.up.forward.app")
-                    .font(.pi(.footnote).weight(.medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.top, 12)
+            withAnimation(.snappy) { groupOpen = true }
         }
     }
 
-    private func toggle() {
-        withAnimation(.snappy) { expanded.toggle() }
-        if expanded { load() }
+    private func toggle(_ report: Item) {
+        if openReports.contains(report.id) {
+            withAnimation(.snappy) {
+                _ = openReports.remove(report.id)
+                // Closing the last transcript of a folded run keeps its compact rows open to choose from.
+                if folded, openReports.isEmpty { groupOpen = true }
+            }
+        } else {
+            withAnimation(.snappy) { _ = openReports.insert(report.id) }
+            load(report)
+        }
     }
 
-    /// Reads the subagent's conversation once, the first time the thread opens; a failure keeps the report and
-    /// offers another try.
-    private func load() {
-        guard transcript == nil, !loading, !conversation.isEmpty else { return }
-        loading = true
-        failure = nil
+    /// Reads the subagent's conversation once, the first time its report opens; a failure keeps the report and
+    /// offers another try. Never called while the reports are folded shut.
+    private func load(_ report: Item) {
+        let conversation = report.conversation ?? ""
+        let id = report.id
+        guard !conversation.isEmpty, transcripts[id] == nil, !loading.contains(id) else { return }
+        loading.insert(id)
+        failures[id] = nil
         Task {
             do {
-                transcript = try await model.client.session(session, agent: conversation)
+                transcripts[id] = try await model.client.session(session, agent: conversation)
             } catch {
-                failure = PiClient.threadFailure(error)
+                failures[id] = PiClient.threadFailure(error)
             }
-            loading = false
+            loading.remove(id)
         }
+    }
+}
+
+/// One flat report line: robot, agent name, outcome, chevron. The outcome keeps its word before the name truncates;
+/// the row grows with text size while its hit target is at least 44 pt tall and the whole width.
+private struct ReportDisclosureLabel: View {
+    let icon: String
+    let title: String
+    var outcome: Item.Outcome?
+    var loading = false
+    var expanded = false
+    /// A folded summary may wrap so its outcome counts stay in words; a report's name stays on one line.
+    var wraps = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.pi(.footnote))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.pi(.footnote).weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(wraps ? nil : 1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: wraps)
+            if let outcome {
+                Text(outcome.word)
+                    .font(.pi(.footnote))
+                    .foregroundStyle(outcome.tint ?? .secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+            }
+            Spacer(minLength: 6)
+            if loading { ProgressView().controlSize(.mini) }
+            Image(systemName: "chevron.down")
+                .font(.pi(.caption).weight(.semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(expanded ? 180 : 0))
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
     }
 }
 
