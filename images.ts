@@ -290,9 +290,10 @@ export function generatedImagesOf(
 			if (images.length >= IMAGES_MAX) return images;
 		}
 	}
-	if (images.length === 0) {
-		// No saved file can be addressed (none recorded, a malformed record, or no machine to read the file from):
-		// the result's own image blocks still show what it produced, for a script as for a direct call.
+	if (images.length === 0 && (toolName === GENERATE_TOOL || candidates.length > 0)) {
+		// No saved file can be addressed (none recorded for a direct call, a malformed record, or no machine to read
+		// the file from): the result's own image blocks still show what it produced. A script that never called
+		// generate_images keeps its image blocks ordinary, shown in the step's detail.
 		for (const image of imagesOfContent(entry.id, 0, (entry.model?.[0] as { content?: unknown } | undefined)?.content)) {
 			if (!seen.has(image.id)) {
 				seen.add(image.id);
