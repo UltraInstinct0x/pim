@@ -701,7 +701,8 @@ struct WidgetTests {
             expectEqual(mapped?.mode, "snapshot", "an older payload without mode reads as snapshot")
             expectEqual(mapped?.usesSnapshot, true, "snapshot mode draws the HTML snapshot")
             let nativeJSON = #"{"id":"w2","session":"s1","sessionName":"S","name":"N","title":"T","families":["small"],"mode":"native","version":1,"revision":1,"spec":{"items":[{"type":"text","content":"Hi"}]},"updatedAt":1700000000000}"#
-            let native = try? JSONDecoder().decode(WidgetSourcePayload.self, from: Data(nativeJSON.utf8))?.source(host: "h1")
+            let nativePayload = try? JSONDecoder().decode(WidgetSourcePayload.self, from: Data(nativeJSON.utf8))
+            let native = nativePayload?.source(host: "h1")
             expectEqual(native?.mode, "native", "a payload's mode is kept")
             expectEqual(native?.usesSnapshot, false, "native mode opts out of snapshots")
             // A catalog written before mode existed still decodes, as snapshot mode.
