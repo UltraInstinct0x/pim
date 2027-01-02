@@ -8,11 +8,6 @@ struct QuoteChip: View {
     let onEdit: () -> Void
     let onRemove: () -> Void
 
-    private var preview: String {
-        let plain = QuoteText.plain(quote.text)
-        return plain.isEmpty ? quote.text : plain
-    }
-
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
             Button(action: onEdit) {
@@ -25,7 +20,7 @@ struct QuoteChip: View {
                             .font(.pi(.caption).weight(.medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Text(preview)
+                        Text(quote.preview)
                             .font(.pi(.subheadline))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
@@ -39,24 +34,35 @@ struct QuoteChip: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Quote: \(preview)")
+            .accessibilityLabel(QuoteChipSpeech.label(quote.preview))
             .accessibilityHint("Edits the quote")
 
             Button(action: onRemove) {
                 Image(systemName: "xmark.circle.fill")
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .black.opacity(0.55))
+                    .foregroundStyle(Color(.systemBackground), Color(.systemGray))
                     .font(.pi(.title3))
-                    .frame(width: 40, height: 40, alignment: .topTrailing)
+                    .frame(width: 44, height: 44, alignment: .topTrailing)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Remove quote")
-            .padding(.top, 4)
-            .padding(.trailing, 4)
+            .padding(.top, 2)
+            .padding(.trailing, 2)
         }
         .background(.fill.quaternary, in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5) }
+    }
+}
+
+/// What VoiceOver reads for a quote chip: the beginning of the quote, not all of a long one.
+nonisolated enum QuoteChipSpeech {
+    static let limit = 120
+
+    static func label(_ preview: String) -> String {
+        let flat = preview.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let short = flat.count > limit ? String(flat.prefix(limit - 1)) + "\u{2026}" : flat
+        return "Quote: \(short)"
     }
 }
 
@@ -127,13 +133,9 @@ struct MessageToolsSheet: View {
     @State private var selection: String?
     @State private var copied = false
 
-    private var picked: String? {
-        guard let selection else { return nil }
-        let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : selection
-    }
+    private var picked: String? { MessageToolsChoice.picked(selection) }
 
-    private var chosen: String { picked ?? message }
+    private var chosen: String { MessageToolsChoice.chosen(message: message, selection: selection) }
 
     var body: some View {
         NavigationStack {
@@ -200,9 +202,23 @@ struct MessageToolsSheet: View {
         UIPasteboard.general.string = chosen
         copied = true
         Task {
-            try? await Task.sleep(for: .seconds(1))
-            dismiss()
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
         }
+    }
+}
+
+/// What the message tools take: the selected words, with a whitespace-only selection standing for none; with nothing
+/// picked, the whole message.
+nonisolated enum MessageToolsChoice {
+    static func picked(_ selection: String?) -> String? {
+        guard let selection else { return nil }
+        let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : selection
+    }
+
+    static func chosen(message: String, selection: String?) -> String {
+        picked(selection) ?? message
     }
 }
 
@@ -237,7 +253,9 @@ struct SelectableMessageText: UIViewRepresentable {
         context.coordinator.parent = self
         if view.text != text {
             view.text = text
-            selection = nil
+            // Not in the view update itself: changing the binding here would mutate state while SwiftUI draws.
+            let selection = $selection
+            DispatchQueue.main.async { selection.wrappedValue = nil }
         }
     }
 

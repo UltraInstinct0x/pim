@@ -23,8 +23,9 @@ final class SessionsModel {
     /// back; the words typed are also kept on disk for the next start.
     @ObservationIgnored private var drafts: [String: ComposerDraft] = [:]
     @ObservationIgnored private var savedDrafts: [String: SavedDraft]
-    /// What one kept draft holds, and how many are kept: a message's worth, never a pile.
-    private static let draftLength = 10_000
+    /// What one kept draft holds, and how many are kept: the words and the quote each up to this many characters,
+    /// never a pile.
+    nonisolated static let draftLength = 10_000
     private static let draftCount = 40
 
     /// What one session's kept draft holds: the words typed and the quote waiting above them.

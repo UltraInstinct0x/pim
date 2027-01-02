@@ -192,7 +192,7 @@ struct SubagentReportsRow: View {
                 reportFallback(report)
             } else {
                 ForEach(items) { item in
-                    ItemView(item: item, session: session, agent: report.conversation ?? "", draftKey: draftKey, tail: transcript.tail ?? "", nested: true)
+                    ItemView(item: item, session: session, agent: report.conversation ?? "", agentName: report.senderName, draftKey: draftKey, tail: transcript.tail ?? "", nested: true)
                 }
                 if !files.isEmpty {
                     ForEach(files, id: \.path) { SentFileView(file: $0, session: session) }

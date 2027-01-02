@@ -6,6 +6,39 @@ import SwiftUI
 nonisolated struct ComposerQuote: Codable, Equatable, Sendable {
     var text: String
     var source: String?
+    /// The quote as its chip shows it: plain words, worked out once when the quote is made rather than on every redraw
+    /// of the composer while the person types.
+    private(set) var preview: String
+
+    init(text: String, source: String? = nil) {
+        self.text = text
+        self.source = source
+        let plain = QuoteText.plain(text)
+        preview = plain.isEmpty ? text : plain
+    }
+
+    /// `preview` is derived from `text`: the kept drafts stay as they were, and an older draft gets its preview on read.
+    private enum CodingKeys: String, CodingKey { case text, source }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(text: try fields.decode(String.self, forKey: .text), source: try fields.decodeIfPresent(String.self, forKey: .source))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(text, forKey: .text)
+        try fields.encodeIfPresent(source, forKey: .source)
+    }
+}
+
+/// What saving an edit of the quote chip's words leaves: trimmed, cut to the draft's length, and nothing (the chip goes)
+/// when nothing is left.
+nonisolated enum QuoteEdit {
+    static func saved(_ edited: String, source: String?, limit: Int = SessionsModel.draftLength) -> ComposerQuote? {
+        let kept = QuoteText.fitted(edited, limit: limit)
+        return kept.isEmpty ? nil : ComposerQuote(text: kept, source: source)
+    }
 }
 
 /// What is written in a composer and how sending it went, kept apart from where the composer is drawn: the same
@@ -158,9 +191,9 @@ struct Composer<Destination: View>: View {
         .sheet(isPresented: $editsQuote) {
             if let quote = draft.quote {
                 QuoteEditorSheet(text: quote.text, source: quote.source) { edited in
-                    let trimmed = edited.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let saved = QuoteEdit.saved(edited, source: quote.source)
                     withAnimation(.snappy) {
-                        draft.quote = trimmed.isEmpty ? nil : ComposerQuote(text: trimmed, source: quote.source)
+                        draft.quote = saved
                     }
                 }
             }

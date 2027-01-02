@@ -1,5 +1,6 @@
 import GenuiKit
 import SwiftUI
+import UIKit
 
 struct SessionView: View {
     let id: String
@@ -147,7 +148,7 @@ struct SessionView: View {
     @ViewBuilder private func chatRow(_ row: ChatRow) -> some View {
         switch row {
         case .item(let item):
-            ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "", onGenuiAction: genuiHandler)
+            ItemView(item: item, session: id, agent: agent, agentName: agent == nil ? nil : name, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "", onGenuiAction: genuiHandler)
         case .reports(let reports):
             SubagentReportsRow(reports: reports, session: id, draftKey: draftKey)
         }
@@ -321,6 +322,8 @@ struct ItemView: View {
     /// The session it was said in, where its files are.
     var session = ""
     var agent: String?
+    /// The subagent whose screen or thread this is: its answers are its own, not Pi's.
+    var agentName: String?
     /// The composer draft a Quote from its answer writes into.
     var draftKey = ""
     /// Its steps are under way, and what they last printed.
@@ -342,6 +345,7 @@ struct ItemView: View {
                     if let text = item.text, !text.isEmpty {
                         MarkdownText(text, selectable: false, itemID: item.id, onGenuiAction: onGenuiAction)
                             .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                            .messageActions(text, canQuote: !draftKey.isEmpty, quote: quoteMessage)
                     }
                     if let images = item.images, !images.isEmpty {
                         ChatImageGrid(images: images, session: session, agent: agent)
@@ -369,11 +373,21 @@ struct ItemView: View {
     /// Who said the message and when, named on its quote chip.
     private var origin: String {
         let who: String
-        if item.kind == .answer { who = "Pi" }
-        else if item.mine == true { who = "You" }
+        if item.kind == .answer {
+            // In a subagent's thread the answer is the subagent's; on a session's screen it is Pi's.
+            if let agentName, !agentName.isEmpty { who = agentName }
+            else if item.authorKind == .subagent || item.authorKind == .agent { who = item.senderName }
+            else { who = "Pi" }
+        } else if item.mine == true { who = "You" }
         else { who = item.senderName }
         guard let at = item.at else { return who }
         return "\(who) · \(AnswerTime.label(at))"
+    }
+
+    /// Quotes the message into the composer the chip's source names.
+    private func quoteMessage() {
+        guard !draftKey.isEmpty, let text = item.text else { return }
+        model.quote(text, source: origin, for: draftKey)
     }
 
     /// Opens the message's writing tools (Copy, Quote) with its words selectable.
@@ -401,6 +415,7 @@ struct ItemView: View {
                     .padding(.vertical, 11)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 20))
                     .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                    .messageActions(text, canQuote: !draftKey.isEmpty, quote: quoteMessage)
             }
             if let images = item.images, !images.isEmpty {
                 ChatImageGrid(images: images, session: session, agent: agent)
@@ -421,6 +436,7 @@ struct ItemView: View {
                 if let text = item.text, !text.isEmpty {
                     Text(text)
                         .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                        .messageActions(text, canQuote: !draftKey.isEmpty, quote: quoteMessage)
                 }
                 if let images = item.images, !images.isEmpty {
                     ChatImageGrid(images: images, session: session, agent: agent)
@@ -428,6 +444,20 @@ struct ItemView: View {
             }
             .padding(.trailing, 44)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private extension View {
+    /// What a long press opens, for VoiceOver: Copy always, Quote where a composer takes it.
+    @ViewBuilder func messageActions(_ text: String, canQuote: Bool, quote: @escaping () -> Void) -> some View {
+        if canQuote {
+            self
+                .accessibilityAction(named: Text("Copy")) { UIPasteboard.general.string = text }
+                .accessibilityAction(named: Text("Quote")) { quote() }
+        } else {
+            self
+                .accessibilityAction(named: Text("Copy")) { UIPasteboard.general.string = text }
         }
     }
 }
