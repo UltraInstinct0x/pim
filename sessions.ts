@@ -22,12 +22,16 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import type { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { nearestDefaults } from "@earendil-works/pi-roam/v1/server/sessions";
 import { type LocationChoiceInput, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { type Attached, filePart, machineOf } from "./attachments.ts";
 import { feedOf, startWithin } from "./feed.ts";
 import { displayableEntryImages, hasGeneratedImageRecords } from "./images.ts";
 import { PINNED_MARK } from "./pin-mark.ts";
+import { applyModel, bindProfile, firstOffered, selectProfile } from "./profiles.ts";
 import { detailOf, type StepDetail } from "./steps.ts";
 import { type Item, itemsOf, liveOf } from "./transcript.ts";
 
@@ -235,21 +239,74 @@ export async function stopSession(
 	if (agents.length > 0) await stop(undefined);
 }
 
-/** A new session in `place` (`""`: right below Pi) with the place's defaults (its model `model` when given), named by its first message `text`; without one it waits for it (its files land first), named `name` then: the files' names would be part of the message's. */
+/**
+ * A new session in `place` (`""`: right below Pi) with the place's defaults (its model `model` when given) and the
+ * agent profile `profile` or the place's default main profile (as ruter.agent-profiles' start screen binds it), named
+ * by its first message `text`; without one it waits for it (its files land first), named `name` then: the files'
+ * names would be part of the message's.
+ */
 export async function startSession(
-	{ place, name, text, requestId, model, location }: { place: string; name?: string; text?: string; requestId: string; model?: ModelChoice; location?: LocationChoiceInput },
+	{ place, name, text, requestId, model, location, profile, runtime }: {
+		place: string;
+		name?: string;
+		text?: string;
+		requestId: string;
+		model?: ModelChoice;
+		location?: LocationChoiceInput;
+		profile?: string;
+		runtime: ServerRuntime;
+	},
 	ctx: Caller,
 ) {
 	const workspace = place === "" ? PI_WORKSPACE : (place as WorkspaceId);
 	const make = withTicks(await ctx.get(Workspace, { workspace }), "make");
 	if (make === undefined) throw forbidden("ios: you may not start sessions here");
+	const chosen = await selectProfile(workspace, profile, ctx);
+	let baseline: ModelChoice | null = null;
+	let chosenModel = model;
+	if (chosen !== undefined) {
+		try {
+			const offered = await newSessionModels(workspace, runtime, ctx);
+			baseline = offered.model ?? firstOffered(offered.providers);
+			if (chosenModel === undefined) chosenModel = applyModel(chosen, baseline, offered.providers) ?? undefined;
+		} catch (error) {
+			throw invalid("args", error instanceof Error ? error.message : "ios: the agent profile's model is unavailable");
+		}
+	}
 	const made = await make.makeWorkspace(
-		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(model === undefined ? {} : { model }), ...(location === undefined ? {} : { location }) } },
+		{ kind: SessionWorkspace.name, name: name ?? "New session", input: { nameFromFirstMessage: name === undefined, ...(chosenModel === undefined ? {} : { model: chosenModel }), ...(location === undefined ? {} : { location }) } },
 		ctx,
 	);
 	const session = sessionOf(made.workspace);
+	if (chosen !== undefined) {
+		try {
+			await bindProfile(session, chosen, baseline, ctx);
+		} catch (error) {
+			await archiveUnused(workspace, session, ctx).catch(() => undefined);
+			if (isChordError(error)) throw error;
+			throw invalid("args", error instanceof Error ? error.message : "ios: could not bind the agent profile");
+		}
+	}
 	if (text !== undefined) await sendTo(session, { text, files: [], requestId }, ctx);
 	return { id: session };
+}
+
+/** The models a new session in `workspace` may run on, and its default model. */
+async function newSessionModels(workspace: WorkspaceId, runtime: ServerRuntime, ctx: Caller) {
+	const providers = await runtime.host.root(async (root) => {
+		const ref = await root.get(SessionModels, { workspace, agents: "new" });
+		await until(ref.complete, (complete) => complete, root);
+		return withTicks(ref, "worker")!.list({}, root);
+	}, ctx);
+	const { model } = await runtime.host.root((root) => nearestDefaults(workspace, root), ctx);
+	return { providers, model };
+}
+
+/** Best effort: tuck away a session made for a start that then failed, so no empty session is left behind. */
+async function archiveUnused(workspace: WorkspaceId, session: string, ctx: Caller): Promise<void> {
+	const parent = withTicks(await ctx.get(Workspace, { workspace }), "move");
+	if (parent === undefined) return;
+	await parent.archiveWorkspace({ workspace: session as WorkspaceId, archived: true }, ctx);
 }
 
 /** Archives session `session`: out of the lists, until a person restores it in Pi. */

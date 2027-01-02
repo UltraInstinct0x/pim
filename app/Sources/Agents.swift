@@ -113,7 +113,9 @@ struct QuestionCard: View {
             }
             InlineText(question.question).font(.pi(.body).weight(.medium)).fixedSize(horizontal: false, vertical: true)
             if !question.why.isEmpty { Text(question.why).font(.pi(.subheadline)).foregroundStyle(.secondary) }
-            if !question.answerable {
+            if let form = question.form {
+                QuestionFormView(question: question, form: form)
+            } else if !question.answerable {
                 if PiPage.works {
                     Button("Answer in Pi Roam") { open(.page(path: question.session.map(PiPage.sessionPath) ?? "/")) }.buttonStyle(.bordered)
                 } else {
@@ -138,7 +140,7 @@ struct QuestionCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Pixel.yellow.opacity(0.14), in: .rect(cornerRadius: 16))
         .contextMenu {
-            Button("Skip this question", systemImage: "forward") { Task { await model.change { try await $0.decline(question) } } }
+            Button(question.form?.decline ?? "Skip this question", systemImage: "forward") { Task { await model.change { try await $0.decline(question) } } }
         }
         .sensoryFeedback(.success, trigger: sending) { old, now in old != nil && now == nil && error == nil }
     }

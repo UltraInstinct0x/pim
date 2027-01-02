@@ -665,6 +665,53 @@ struct WidgetTests {
             expectEqual(decoded?.items?.first?.isPluginThing, false, "a notice is never a plugin's hidden input")
         }
 
+        // MARK: Waiting forms: decode a plugin request's typed form and encode the app's answer
+
+        do {
+            let askJSON = #"{"id":"q1","session":"s1","place":"Garden","question":"Which wood? (+1)","why":"For the beds","choices":null,"answerable":false,"at":5,"form":{"kind":"ask","canAnswer":true,"handoff":false,"allowOther":true,"prompts":[{"title":"Which wood?","body":"For the beds","multiple":false,"choices":[{"label":"Larch","description":"Durable"},{"label":"Oak"}]},{"title":"Notes?","multiple":true,"choices":[]}],"submit":"Submit","decline":"Decline"}}"#
+            let ask = try? JSONDecoder().decode(Question.self, from: Data(askJSON.utf8))
+            expectEqual(ask?.form?.kind, .ask, "ask form kind")
+            expectEqual(ask?.form?.canAnswer, true, "ask form can answer")
+            expectEqual(ask?.form?.prompts?.count, 2, "ask prompts")
+            expectEqual(ask?.form?.prompts?.first?.body, "For the beds", "ask prompt body")
+            expectEqual(ask?.form?.prompts?.first?.choices.last?.label, "Oak", "ask prompt choice")
+            expectEqual(ask?.form?.prompts?.first?.choices.first?.description, "Durable", "choice description")
+            expectEqual(ask?.form?.prompts?.last?.multiple, true, "multi prompt")
+            expectEqual(ask?.answerable, false, "a form request leaves the legacy answerable flag false")
+
+            let editJSON = #"{"id":"q2","session":"s1","place":"Garden","question":"Post to #general (Garden)","why":"","choices":null,"answerable":false,"at":6,"form":{"kind":"edit","canAnswer":true,"details":[{"text":"It appears as the bot Pim, not as you."}],"text":"Hello","submit":"Post","decline":"Decline"}}"#
+            let edit = try? JSONDecoder().decode(Question.self, from: Data(editJSON.utf8))
+            expectEqual(edit?.form?.kind, .edit, "edit form kind")
+            expectEqual(edit?.form?.text, "Hello", "edit initial text")
+            expectEqual(edit?.form?.details?.first?.text, "It appears as the bot Pim, not as you.", "edit detail")
+
+            // An older plugin's question (no form) still decodes, with no form.
+            let plainJSON = #"{"id":"q3","session":"s1","place":"Garden","question":"Which bed?","why":"why","choices":["A","B"],"answerable":true,"at":7}"#
+            let plain = try? JSONDecoder().decode(Question.self, from: Data(plainJSON.utf8))
+            expectEqual(plain?.form, nil, "legacy question has no form")
+            expectEqual(plain?.choices, ["A", "B"], "legacy choices still decode")
+
+            func encoded(_ answer: FormAnswer) -> [String: Any] {
+                guard let data = try? JSONEncoder().encode(answer),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+                return object
+            }
+            let askAnswer = encoded(.ask([.init(selections: ["Larch"], comment: "Good"), .init(selections: [], other: "")]))
+            expectEqual(askAnswer["kind"] as? String, "ask", "ask answer kind")
+            let responses = askAnswer["responses"] as? [[String: Any]]
+            expectEqual(responses?.count, 2, "ask answer responses")
+            expectEqual(responses?.first?["selections"] as? [String], ["Larch"], "ask answer selections")
+            expectEqual(responses?.first?["comment"] as? String, "Good", "ask answer comment")
+            expectEqual(responses?.last?["other"] as? String, "", "blank other survives encoding (requests a rephrase)")
+            expect(responses?.last?["comment"] == nil, "absent comment is omitted")
+            expectEqual(encoded(.text("The Grand"))["kind"] as? String, "text", "text answer kind")
+            expectEqual(encoded(.text("The Grand"))["text"] as? String, "The Grand", "text answer text")
+            expectEqual(encoded(.confirm)["kind"] as? String, "confirm", "confirm answer kind")
+            let edited = encoded(.edit("Thanks"))
+            expectEqual(edited["kind"] as? String, "edit", "edit answer kind")
+            expectEqual(edited["text"] as? String, "Thanks", "edit answer text")
+        }
+
         if failures > 0 {
             print("\(failures) test(s) failed")
             exit(1)

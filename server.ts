@@ -20,11 +20,12 @@ import { LocationChoiceInput } from "@earendil-works/pi-roam/v1/sessions";
 import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
 import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
-import { agentsOf, answer, decline, type Waiting, waiting, workOf } from "./board.ts";
+import { agentsOf, answer, answerForm, decline, type Waiting, waiting, workOf } from "./board.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
+import { parseFormAnswer } from "./forms.ts";
 import { layout } from "./layout.ts";
 import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
@@ -99,7 +100,9 @@ export default defineFacet((host) => {
 					return setChief(spaces as string[], (session) => sessions.some(({ id }) => id === session), ctx);
 				}),
 				[`POST ${iosPlugin.route("questions/:question/answer")}`]: route(async (request, ctx) => {
-					await answer(request.params.question!, text(await fields(request), "text", 4000), ctx);
+					const body = await fields(request);
+					if (body.form !== undefined) await answerForm(request.params.question!, parseFormAnswer(body.form), ctx);
+					else await answer(request.params.question!, text(body, "text", 4000), ctx);
 					return {};
 				}),
 				[`POST ${iosPlugin.route("questions/:question/decline")}`]: route(async (request, ctx) => {
@@ -184,7 +187,8 @@ export default defineFacet((host) => {
 					const name = body.name === undefined ? {} : { name: text(body, "name", 200).trim() };
 					const said = { ...first, ...name, requestId: text(body, "requestId", 100) };
 					const at = body.location === undefined ? {} : { location: locationOf(body.location) };
-					return startSession({ place, ...said, ...model, ...at }, ctx);
+					const profile = body.profile === undefined ? {} : { profile: text(body, "profile", 64).trim() };
+					return startSession({ place, ...said, ...model, ...at, ...profile, runtime: runtime.value }, ctx);
 				}),
 				[`GET ${iosPlugin.route("sessions/:session")}`]: route((request, ctx) =>
 					readSession(request.params.session!, request.query.get("agent") ?? undefined, seenOf(request), ctx),
