@@ -393,6 +393,54 @@ it("sends a picture with a message: the agent gets it, and the app can show it",
 	assert.equal((await ask(stranger, "POST", `sessions/${id}/files`, { name: "x.png" })).status, 403);
 });
 
+
+it("serves a tool result's picture through the checked route, and refuses strangers and hidden expansion parts", async () => {
+	const token = t.token(owner);
+	// A 1x1 transparent PNG emitted by a code mode script (the picture a tool result shows).
+	const png = Buffer.from(
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+		"base64",
+	);
+	const code = `image({ type: "image", data: ${JSON.stringify(png.toString("base64"))}, mimeType: "image/png" });`;
+	await script([callAnswer("codemode", { code }), "Done."]);
+	const made = await ask(token, "POST", "sessions", { text: "Show a picture", requestId: "a" });
+	assert.equal(made.status, 200, JSON.stringify(made.json));
+	const { id } = made.json;
+	const { items } = await answered(token, id, 1);
+	const stepsItem = items.find((item: { kind: string }) => item.kind === "steps");
+	assert.ok(stepsItem);
+	const step = stepsItem.steps[0];
+	assert.equal(step.imageCount, 1);
+	const detail = (
+		await ask(token, "GET", `sessions/${id}/steps/${step.entry}?call=${encodeURIComponent(step.id)}`)
+	).json;
+	assert.equal(detail.images.length, 1);
+	const [image] = detail.images;
+	assert.equal(image.mime, "image/png");
+	assert.equal(image.source.kind, "entry");
+	const path = `sessions/${id}/images/${image.source.entry}/${image.id}`;
+	const bearer = { authorization: `Bearer ${token}` };
+	const shown = await fetch(`${base()}/x/khosla.ios/${path}`, { headers: bearer });
+	assert.equal(shown.status, 200);
+	assert.equal(shown.headers.get("content-type"), "image/png");
+	assert.equal(Buffer.from(await shown.arrayBuffer()).equals(png), true);
+	// A wrong id for the same entry is refused; so is a hidden mention expansion's part.
+	const stranger = t.token(await person(t, { name: "Stranger" }, context));
+	assert.equal((await fetch(`${base()}/x/khosla.ios/${path}`, { headers: { authorization: `Bearer ${stranger}` } })).status, 403);
+	assert.equal((await fetch(`${base()}/x/khosla.ios/sessions/${id}/images/${image.source.entry}/e-0-0-0`, { headers: bearer })).status, 400);
+	// The message with a file attachment keeps its attachment as a file, not as an exposed hidden image block.
+	const slot = await ask(token, "POST", `sessions/${id}/files`, { name: "Shot.png" });
+	const put = await fetch(new URL(slot.json.url, base()), { method: "PUT", headers: bearer, body: png });
+	assert.equal(put.status, 200, await put.text());
+	await ask(token, "POST", `sessions/${id}/messages`, {
+		text: "Here", files: [slot.json.file], requestId: "b", after: true,
+	});
+	const after = await answered(token, id, 2);
+	const withFile = after.items.find((item: { files?: unknown[] }) => (item.files?.length ?? 0) === 1);
+	assert.equal(withFile.kind, "input");
+	assert.equal(withFile.images, undefined);
+});
+
 it("refuses a Viewer's upload, and marks only the reader's own messages", async () => {
 	const token = t.token(owner);
 	const { id } = (await ask(token, "POST", "sessions", { name: "Shared notes", requestId: "a" })).json;

@@ -2,6 +2,12 @@
 // is tapped, what went in and came out. The lines travel with the transcript, the rest only when asked for.
 
 import type { EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
+import {
+	type ImageOptions,
+	type TranscriptImage,
+	generatedImagesOf,
+	ordinaryResultImages,
+} from "./images.ts";
 
 /** What a call did, for its icon: other tools are `other`. */
 export type StepKind = "command" | "search" | "read" | "edit" | "write" | "script" | "web" | "other";
@@ -19,15 +25,18 @@ export type Step = {
 	state: "running" | "done" | "failed";
 	added?: number;
 	removed?: number;
+	/** How many ordinary pictures the call's result carries (shown in its detail). */
+	imageCount?: number;
 };
 
-/** A call whole, each text cut at `TEXT_MAX`. `diff`: what an edit changed. */
+/** A call whole, each text cut at `TEXT_MAX`. `diff`: what an edit changed. `images`: its result's pictures. */
 export type StepDetail = {
 	readonly input: string;
 	readonly output: string;
 	readonly diff: string;
 	readonly failed: boolean;
 	readonly cut: boolean;
+	readonly images?: TranscriptImage[];
 };
 
 const OBJECT_MAX = 160;
@@ -52,12 +61,24 @@ export function stepsOf(entry: EntryRecord): Step[] {
 	});
 }
 
-/** Settles the step a tool result entry answers, among `steps`. */
-export function settle(steps: ReadonlyMap<string, Step>, entry: EntryRecord): void {
+/**
+ * Settles the step a tool result entry answers, among `steps`: its state, an edit's lines, any generated pictures
+ * (`generated`, by the call's id, for the steps item to feature) and how many ordinary pictures its detail carries.
+ */
+export function settle(
+	steps: ReadonlyMap<string, Step>,
+	entry: EntryRecord,
+	generated?: Map<string, TranscriptImage[]>,
+	options?: ImageOptions,
+): void {
 	const result = entry.model?.[0] as Result | undefined;
 	const step = result?.toolCallId === undefined ? undefined : steps.get(result.toolCallId);
 	if (step === undefined) return;
 	step.state = result!.isError === true ? "failed" : "done";
+	const produced = generatedImagesOf(entry, step.tool, options);
+	if (produced.length > 0 && generated !== undefined) generated.set(step.id, produced);
+	const pictures = ordinaryResultImages(entry, step.tool);
+	if (pictures.length > 0) step.imageCount = pictures.length;
 	const diff = diffOf(result!);
 	if (diff === "") return;
 	const lines = diff.split("\n");
@@ -75,7 +96,8 @@ export function tailOf(live: LiveState | undefined): string {
 export function detailOf(entries: readonly EntryRecord[], id: string): StepDetail | undefined {
 	const call = entries.flatMap((entry) => [...partsOf(entry.model?.[0]?.content)]).find((part) => part.type === "toolCall" && part.id === id);
 	if (call === undefined) return undefined;
-	const result = entries.map((entry) => entry.model?.[0] as Result | undefined).find((it) => it?.toolCallId === id);
+	const found = resultEntry(entries, id);
+	const result = found?.model?.[0] as Result | undefined;
 	const args = argsOf(call.arguments);
 	const named = ["command", "code", "content"].map((name) => args[name]).find((it) => typeof it === "string") as string | undefined;
 	const input = named ?? (Object.keys(args).length === 0 ? "" : JSON.stringify(args, null, 2));
@@ -83,7 +105,21 @@ export function detailOf(entries: readonly EntryRecord[], id: string): StepDetai
 	const diff = result === undefined ? "" : diffOf(result);
 	const cut = [input, output, diff].some((text) => text.length > TEXT_MAX);
 	const short = (text: string) => text.slice(0, TEXT_MAX);
-	return { input: short(input), output: short(output), diff: short(diff), failed: result?.isError === true, cut };
+	const tool = typeof call.name === "string" ? call.name : "tool";
+	const images = found === undefined ? [] : ordinaryResultImages(found, tool);
+	return {
+		input: short(input),
+		output: short(output),
+		diff: short(diff),
+		failed: result?.isError === true,
+		cut,
+		...(images.length === 0 ? {} : { images }),
+	};
+}
+
+/** The committed entry that is `id`'s tool result, if any. */
+function resultEntry(entries: readonly EntryRecord[], id: string): EntryRecord | undefined {
+	return entries.find((entry) => (entry.model?.[0] as Result | undefined)?.toolCallId === id);
 }
 
 /** A call in words, as Pi's page says it. */

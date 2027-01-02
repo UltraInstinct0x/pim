@@ -9,6 +9,8 @@ struct StepsView: View {
     /// These are the steps under way now, and what the running tool last printed.
     var live = false
     var tail = ""
+    /// Generated pictures shown below the summary even while the steps are folded.
+    var featuredImages: [TranscriptImage] = []
     @State private var isOpen = false
     @State private var shown: Step?
 
@@ -30,10 +32,18 @@ struct StepsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(isOpen ? "Open" : "Closed")
+                if !featuredImages.isEmpty {
+                    ChatImageGrid(images: featuredImages, session: session, agent: agent)
+                        .padding(.bottom, 6)
+                }
             }
             ForEach(visible, id: \.offset) { _, step in
                 StepLine(step: step, running: live && step.state == .running) { shown = step }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if steps.count <= 1, !featuredImages.isEmpty {
+                ChatImageGrid(images: featuredImages, session: session, agent: agent)
+                    .padding(.vertical, 6)
             }
             if live, !tail.isEmpty {
                 Text(tail)
@@ -83,6 +93,12 @@ struct StepLine: View {
                     .symbolEffect(.pulse, isActive: running && !still)
                     .frame(width: 22)
                 words.lineLimit(1).truncationMode(.middle)
+                if let count = step.imageCount, count > 0 {
+                    Image(systemName: "photo")
+                        .font(.pi(.caption))
+                        .foregroundStyle(.secondary)
+                    if count > 1 { Text("\(count)").font(.pi(.caption)).foregroundStyle(.secondary) }
+                }
                 Spacer(minLength: 4)
                 if let added = step.added, let removed = step.removed {
                     Text("+\(added)").foregroundStyle(Look.added)
@@ -142,6 +158,12 @@ struct StepSheet: View {
                     if let error { Notice(text: error) }
                     if let detail {
                         if !detail.diff.isEmpty { DiffText(diff: detail.diff) } else if !detail.input.isEmpty { block("Input", detail.input) }
+                        if let images = detail.images, !images.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Pictures").font(.pi(.subheadline).weight(.semibold)).foregroundStyle(.secondary)
+                                ChatImageGrid(images: images, session: session, agent: agent)
+                            }
+                        }
                         if detail.diff.isEmpty || detail.failed {
                             if detail.output.isEmpty { Text("No output").foregroundStyle(.secondary) } else { block(detail.failed ? "Error" : "Output", detail.output) }
                         }

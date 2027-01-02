@@ -321,13 +321,22 @@ struct ItemView: View {
             case .input: input
             case .answer:
                 VStack(alignment: .leading, spacing: 6) {
-                    MarkdownText(item.text ?? "", selectable: false)
-                        .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                    if let text = item.text, !text.isEmpty {
+                        MarkdownText(text, selectable: false)
+                            .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                    }
+                    if let images = item.images, !images.isEmpty {
+                        ChatImageGrid(images: images, session: session, agent: agent)
+                    }
                     if !draftKey.isEmpty {
                         AnswerFoot(text: item.text ?? "", at: item.at, draftKey: draftKey, source: origin)
                     }
                 }
-            case .steps: StepsView(steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail)
+            case .steps:
+                StepsView(
+                    steps: item.steps ?? [], session: session, agent: agent, live: live, tail: tail,
+                    featuredImages: item.featuredImages ?? []
+                )
             case .widget: WidgetCard(item: item, session: session)
             case .notice: NoticeRow(item: item)
             }
@@ -375,6 +384,9 @@ struct ItemView: View {
                     .background(.fill.tertiary, in: .rect(cornerRadius: 20))
                     .onLongPressGesture(minimumDuration: 0.35) { openTools() }
             }
+            if let images = item.images, !images.isEmpty {
+                ChatImageGrid(images: images, session: session, agent: agent)
+            }
         }
         .padding(.leading, 44)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -391,6 +403,9 @@ struct ItemView: View {
                 if let text = item.text, !text.isEmpty {
                     Text(text)
                         .onLongPressGesture(minimumDuration: 0.35) { openTools() }
+                }
+                if let images = item.images, !images.isEmpty {
+                    ChatImageGrid(images: images, session: session, agent: agent)
                 }
             }
             .padding(.trailing, 44)

@@ -29,7 +29,7 @@ import { layout } from "./layout.ts";
 import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
-import { archiveSession, home, makeSpace, markRead, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
+import { archiveSession, home, makeSpace, markRead, readImage, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
 import { widgetFrame, widgetsOf } from "./widgets.ts";
 
 type Answer = Extract<HttpResponse, { readonly kind: "json" }>["value"];
@@ -138,6 +138,22 @@ export default defineFacet((host) => {
 					const agent = request.query.get("agent") ?? undefined;
 					return readStep(request.params.session!, agent, entry, request.query.get("call") ?? "", ctx);
 				}),
+				[`GET ${iosPlugin.route("sessions/:session/images/:entry/:image")}`]: mediaRoute(async (request, ctx) => {
+					const entry = Number(request.params.entry);
+					if (!Number.isSafeInteger(entry) || entry < 1) throw invalid("args", "ios: no such image");
+					const image = request.params.image ?? "";
+					if (!/^[A-Za-z0-9_-]{1,80}$/.test(image)) throw invalid("args", "ios: no such image");
+					const agent = request.query.get("agent") ?? undefined;
+					const { mime, bytes } = await readImage(request.params.session!, agent, entry, image, ctx);
+					return {
+						kind: "bytes",
+						mime,
+						size: bytes.byteLength,
+						inline: true,
+						read: async (offset, length) => bytes.slice(offset, offset + length),
+						headers: { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+					};
+				}),
 				[`GET ${iosPlugin.route("models")}`]: route((request, ctx) =>
 					newModels(request.query.get("place") ?? "", runtime.value, ctx),
 				),
@@ -236,6 +252,24 @@ async function board(ctx: Ctx<PiRoamPrincipal>) {
 /** The subagent a body names, if any. */
 function agentOf(body: Readonly<Record<string, unknown>>): { agent?: string } {
 	return body.agent === undefined ? {} : { agent: text(body, "agent", 100) };
+}
+
+/** A route for a signed-in person answering bytes (an image); Pi's refusals become a bare status. */
+function mediaRoute(
+	handler: (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>) => Promise<HttpResponse>,
+): (request: HttpRequest, ctx: Ctx) => Promise<HttpResponse> {
+	return async (request, context) => {
+		const ctx = context as Ctx<PiRoamPrincipal>;
+		try {
+			if (ctx.principal?.kind !== "person") throw forbidden("ios: a person only");
+			return await handler(request, ctx);
+		} catch (error) {
+			if (!isChordError(error)) throw error;
+			const status = error.code === "forbidden" ? 403 : error.code === "invalid" ? 400 : undefined;
+			if (status === undefined) throw error;
+			return { kind: "error", status };
+		}
+	};
 }
 
 /** A route for a signed-in person answering JSON; Pi's refusals become a status and `{ error }` the app can show. */

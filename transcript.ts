@@ -10,6 +10,12 @@ import { drawnInput, inputAuthor, inputMentions, saidParts } from "@earendil-wor
 import { SEND_MAX, WidgetSend } from "@earendil-works/pi-roam/v1/html-widgets";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
 import { type ShownFile, shownFiles } from "./attachments.ts";
+import {
+	type ImageOptions,
+	type TranscriptImage,
+	imagesOfContent,
+	visibleImagesOfEntry,
+} from "./images.ts";
 import { type Step, settle, stepsOf, tailOf } from "./steps.ts";
 
 /** What a notice's icon stands for, as the app draws it. Unknown ones fall back to `info`. */
@@ -43,9 +49,24 @@ export type Item =
 			readonly plugin?: true;
 			readonly text: string;
 			readonly files: ShownFile[];
+			/** Pictures said in the message itself (never its mention expansions, which are its files). */
+			readonly images?: TranscriptImage[];
 		}
-	| { readonly kind: "answer"; readonly id: string; readonly text: string; readonly at: number }
-	| { readonly kind: "steps"; readonly id: string; readonly steps: Step[] }
+	| {
+			readonly kind: "answer";
+			readonly id: string;
+			readonly text: string;
+			readonly at: number;
+			/** Pictures in the answer's content, drawn below its words. */
+			readonly images?: TranscriptImage[];
+		}
+	| {
+			readonly kind: "steps";
+			readonly id: string;
+			readonly steps: Step[];
+			/** Images a generate_images call produced, drawn below the steps' summary even while they are folded. */
+			readonly featuredImages?: TranscriptImage[];
+		}
 	| {
 			readonly kind: "notice";
 			readonly id: string;
@@ -73,10 +94,14 @@ export type Item =
 /** The parts of a message's content this file reads. */
 type Part = { readonly type: string; readonly text?: string };
 
-/** `entries` (oldest first) as items, read by person `me`: only `me`'s own messages are `mine`; the steps between two texts are one item. */
-export function itemsOf(entries: readonly EntryRecord[], me?: PersonId): Item[] {
+/**
+ * `entries` (oldest first) as items, read by person `me`: only `me`'s own messages are `mine`; the steps between two
+ * texts are one item. `options` names the session and the machine it works on, for images `generate_images` wrote.
+ */
+export function itemsOf(entries: readonly EntryRecord[], me?: PersonId, options?: ImageOptions): Item[] {
 	const items: Item[] = [];
 	const calls = new Map<string, Step>();
+	const generated = new Map<string, TranscriptImage[]>();
 	for (const entry of entries) {
 		if (entry.kind === WidgetSend.kind) {
 			const sent = widgetOf(entry, me);
@@ -98,14 +123,37 @@ export function itemsOf(entries: readonly EntryRecord[], me?: PersonId): Item[] 
 		} else if (message?.role === "assistant") {
 			const parts = partsOf(message.content);
 			const text = textOf(parts);
-			if (text !== "") items.push({ kind: "answer", id: `${entry.id}`, text, at: message.timestamp });
+			const images = imagesOfContent(entry.id, 0, message.content);
+			if (text !== "" || images.length > 0)
+				items.push({
+					kind: "answer",
+					id: `${entry.id}`,
+					text,
+					at: message.timestamp,
+					...(images.length === 0 ? {} : { images }),
+				});
 			const steps = stepsOf(entry);
 			for (const step of steps) calls.set(step.id, step);
 			if (steps.length === 0) continue;
 			const last = items.at(-1);
-			if (last?.kind === "steps") last.steps.push(...steps);
+			if (last?.kind === "steps") (last.steps as Step[]).push(...steps);
 			else items.push({ kind: "steps", id: `${entry.id}-steps`, steps });
-		} else settle(calls, entry);
+		} else settle(calls, entry, generated, options);
+	}
+	if (generated.size > 0) {
+		for (const item of items) {
+			if (item.kind !== "steps") continue;
+			const featured: TranscriptImage[] = [];
+			const seen = new Set<string>();
+			for (const step of item.steps) {
+				for (const image of generated.get(step.id) ?? []) {
+					if (seen.has(image.id)) continue;
+					seen.add(image.id);
+					featured.push(image);
+				}
+			}
+			if (featured.length > 0) (item as { featuredImages?: TranscriptImage[] }).featuredImages = featured;
+		}
 	}
 	return items;
 }
@@ -212,7 +260,8 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 	// Untrimmed: a mention's place counts from the start.
 	const whole = said.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("");
 	const { text, files } = shownFiles(whole, inputMentions(entry));
-	if (text === "" && files.length === 0) return undefined;
+	const images = visibleImagesOfEntry(entry, 0, entry.model?.[0]?.content);
+	if (text === "" && files.length === 0 && images.length === 0) return undefined;
 	const name = textOfField(author?.name, NAME_MAX) ?? "";
 	// Only the bots plugin's own inputs stay out: automation's scheduled prompts and every other plugin's send are
 	// messages people see. Each part of the author is the stored record's until checked: a kind this version
@@ -238,6 +287,7 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 		...(plugin ? { plugin: true as const } : {}),
 		text,
 		files,
+		...(images.length === 0 ? {} : { images }),
 	};
 }
 
@@ -489,9 +539,10 @@ function partsOf(content: unknown): readonly Part[] {
 	return Array.isArray(content) ? (content as readonly Part[]) : [];
 }
 
+/** The words of a message's parts (images are drawn on their own, never as a placeholder in the words). */
 function textOf(parts: readonly Part[]): string {
 	return parts
-		.map((part) => (part.type === "text" ? (part.text ?? "") : part.type === "image" ? "[image]" : ""))
+		.map((part) => (part.type === "text" ? (part.text ?? "") : ""))
 		.join("")
 		.trim();
 }

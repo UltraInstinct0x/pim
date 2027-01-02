@@ -166,6 +166,122 @@ struct WidgetTests {
         expect(PiClient.fileURL(origin: origin, id: "../x", machine: "mac", path: "a") == nil, "fileURL refuses dot-dot id")
         expect(PiClient.fileURL(origin: origin, id: uuid, machine: "mac", path: "./a") == nil, "fileURL refuses dot")
 
+        // MARK: Transcript pictures: DTO decoding, URL building and raster rules
+
+        do {
+            let json = """
+            {
+              "id": "s1", "name": "Plan", "versions": {"items": "v2-1-5-5", "live": "x"}, "more": false,
+              "working": false, "writing": "", "failure": "",
+              "items": [
+                {"kind": "input", "id": "1", "mine": true, "text": "", "files": [],
+                 "images": [
+                   {"id": "e-10-0-2", "mime": "image/jpeg", "width": 1200, "height": 800, "name": "a.jpg",
+                    "source": {"kind": "entry", "entry": 10, "message": 0, "part": 2}},
+                   {"id": "bad-source", "mime": "image/png", "source": {"kind": "webdav", "path": "/x"}},
+                   {"id": "bad-job", "mime": "image/png", "source": {"kind": "entry", "entry": 0, "message": 0, "part": 2}},
+                   {"id": "f-abcdefghijklmnopqrstuv", "mime": "image/png",
+                    "source": {"kind": "file", "machine": "m1", "path": "/tmp/uploads/s1/x.png"}}
+                 ]},
+                {"kind": "steps", "id": "11-steps", "steps": [
+                  {"id": "call_1", "entry": 11, "tool": "codemode", "detail": "a script", "kind": "script",
+                   "verb": "Ran a script", "object": "a script", "state": "done", "imageCount": 2}
+                 ],
+                 "featuredImages": [
+                  {"id": "f-xxxxxxxxxxxxxxxxxxxxxx", "mime": "image/jpeg", "name": "grok.jpg",
+                   "source": {"kind": "file", "machine": "m1", "path": "/home/u/.local/share/pi/uploads/s1/grok.jpg"}}
+                 ]},
+                {"kind": "answer", "id": "12", "text": "Here", "at": 5,
+                 "images": [
+                   {"id": "e-12-0-1", "mime": "image/webp", "width": 3, "height": 4,
+                    "source": {"kind": "entry", "entry": 12, "message": 0, "part": 1}}
+                 ]},
+                {"kind": "answer", "id": "13", "text": "No picture", "at": 6,
+                 "images": [{"id": "gone", "source": {"kind": "entry", "entry": 1}}]}
+              ]
+            }
+            """
+            let transcript = try JSONDecoder().decode(Transcript.self, from: Data(json.utf8))
+            let items = transcript.items ?? []
+            expectEqual(items.count, 4, "items with pictures all decode")
+            expectEqual(items[0].images?.map(\.id), ["e-10-0-2", "f-abcdefghijklmnopqrstuv"], "malformed pictures are dropped one by one")
+            expectEqual(items[0].images?[0].width, 1200, "picture width decodes")
+            expectEqual(items[0].images?[0].source, .entry(entry: 10, message: 0, part: 2), "entry picture source")
+            expectEqual(items[1].steps?[0].imageCount, 2, "step image count decodes")
+            expectEqual(items[1].featuredImages?.first?.name, "grok.jpg", "featured images decode")
+            expectEqual(items[1].featuredImages?.first?.source, .file(machine: "m1", path: "/home/u/.local/share/pi/uploads/s1/grok.jpg"), "file picture source")
+            expectEqual(items[2].images?.first?.mime, "image/webp", "answer picture decodes")
+            expectEqual(items[3].images, nil, "an item whose only picture is malformed keeps its words")
+            let roundTrip = try JSONDecoder().decode(TranscriptImage.self, from: try JSONEncoder().encode(items[0].images![0]))
+            expectEqual(roundTrip, items[0].images![0], "picture DTO round-trips")
+
+            let detail = try JSONDecoder().decode(StepDetail.self, from: Data("""
+            {"input": "code", "output": "[picture]", "diff": "", "failed": false, "cut": false,
+             "images": [
+               {"id": "e-51-0-1", "mime": "image/png", "width": 120, "height": 80,
+                "source": {"kind": "entry", "entry": 51, "message": 0, "part": 1}},
+               {"id": "broken", "mime": "image/png", "source": {"kind": "entry", "entry": -1, "message": 0, "part": 1}}
+             ]}
+            """.utf8))
+            expectEqual(detail.images?.map(\.id), ["e-51-0-1"], "step detail pictures decode, broken ones dropped")
+            let oldDetail = try JSONDecoder().decode(StepDetail.self, from: Data("{\"input\":\"x\",\"output\":\"y\",\"diff\":\"\",\"failed\":false,\"cut\":false}".utf8))
+            expectEqual(oldDetail.images, nil, "an older plugin's step detail still decodes")
+        } catch {
+            failures += 1
+            print("FAIL: transcript picture decode threw: \(error)")
+        }
+
+        let entryPicture = TranscriptImage(
+            id: "e-51-0-1", mime: "image/png", width: 120, height: 80,
+            source: .entry(entry: 51, message: 0, part: 1)
+        )
+        let filePicture = TranscriptImage(
+            id: "f-abc", mime: "image/jpeg", name: "made.jpg",
+            source: .file(machine: "m1", path: "/home/u/.local/share/pi/uploads/s1/made.jpg")
+        )
+        expectEqual(
+            PiClient.imageURL(origin: origin, session: uuid, agent: nil, image: entryPicture)?.absoluteString,
+            "https://pi.example:8443/x/khosla.ios/sessions/\(uuid)/images/51/e-51-0-1",
+            "entry picture URL uses the checked image route"
+        )
+        expectEqual(
+            PiClient.imageURL(origin: origin, session: uuid, agent: "42", image: entryPicture)?.absoluteString,
+            "https://pi.example:8443/x/khosla.ios/sessions/\(uuid)/images/51/e-51-0-1?agent=42",
+            "a subagent picture URL carries the conversation"
+        )
+        expectEqual(
+            PiClient.imageURL(origin: origin, session: uuid, agent: nil, image: filePicture)?.absoluteString,
+            "https://pi.example:8443/x/pi.files/download/\(uuid)/m1/home/u/.local/share/pi/uploads/s1/made.jpg",
+            "a generated picture URL uses Pi's files download route"
+        )
+        let traversalPicture = TranscriptImage(
+            id: "f-bad", mime: "image/jpeg",
+            source: .file(machine: "m1", path: "/uploads/s1/../../etc/passwd")
+        )
+        expect(PiClient.imageURL(origin: origin, session: uuid, agent: nil, image: traversalPicture) == nil, "dot-dot file picture URL is refused")
+        let badIdPicture = TranscriptImage(
+            id: "x/y", mime: "image/png",
+            source: .entry(entry: 1, message: 0, part: 0)
+        )
+        expect(PiClient.imageURL(origin: origin, session: uuid, agent: nil, image: badIdPicture) == nil, "a slash in a picture id is refused")
+
+        expectEqual(ImageRules.contentType("Image/JPEG; charset=binary"), "image/jpeg", "content type is lower-cased without parameters")
+        expect(ImageRules.allowedMime("image/png"), "png is allowed")
+        expect(!ImageRules.allowedMime("image/svg+xml"), "svg is not allowed")
+        expect(ImageRules.matchesSignature(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]), mime: "image/png"), "png signature matches")
+        expect(!ImageRules.matchesSignature(Data("<svg>".utf8), mime: "image/png"), "markup is no png")
+        expect(ImageRules.matchesSignature(Data([0xFF, 0xD8, 0xFF, 0x00]), mime: "image/jpeg"), "jpeg signature matches")
+        expect(ImageRules.matchesSignature(Data("GIF89a".utf8), mime: "image/gif"), "gif signature matches")
+        expect(ImageRules.matchesSignature(Data("RIFFxxxxWEBP".utf8), mime: "image/webp"), "webp signature matches")
+        expect(ImageRules.dimensionsAllowed(width: 4000, height: 3000), "normal dimensions allowed")
+        expect(!ImageRules.dimensionsAllowed(width: 12_001, height: 10), "too wide refused")
+        expect(!ImageRules.dimensionsAllowed(width: 10_000, height: 10_000), "too many pixels refused")
+        expect(!ImageRules.dimensionsAllowed(width: 0, height: 10), "zero dimension refused")
+        let keyA = ImageRules.cacheKey(account: "a", session: "s1", agent: nil, image: entryPicture)
+        let keyB = ImageRules.cacheKey(account: "b", session: "s1", agent: nil, image: entryPicture)
+        let keyC = ImageRules.cacheKey(account: "a", session: "s2", agent: nil, image: entryPicture)
+        expect(keyA != keyB && keyA != keyC, "picture cache keys are scoped to sign-in and session")
+
         // MARK: Transcript items: sender kinds, conversations and outcomes decode, unknown ones are left out
 
         do {

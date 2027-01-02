@@ -24,8 +24,9 @@ import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { type LocationChoiceInput, ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
-import { type Attached, filePart } from "./attachments.ts";
+import { type Attached, filePart, machineOf } from "./attachments.ts";
 import { feedOf, startWithin } from "./feed.ts";
+import { displayableEntryImages, hasGeneratedImageRecords } from "./images.ts";
 import { PINNED_MARK } from "./pin-mark.ts";
 import { detailOf, type StepDetail } from "./steps.ts";
 import { type Item, itemsOf, liveOf } from "./transcript.ts";
@@ -138,7 +139,10 @@ export async function readSession(session: string, agent: string | undefined, se
 			: await read.entries({ maxEntry: (first - 1) as typeof first, order: "descending", limit: ENTRIES }, ctx);
 	const earlier = (before.items as EntryRecord[]).toSorted((a, b) => a.id - b.id);
 	const reader = ctx.principal?.kind === "person" ? ctx.principal.person : undefined;
-	const items: Item[] = itemsOf([...earlier, ...view.entries], reader);
+	const entries = [...earlier, ...view.entries];
+	const conversation = (entries[0] as { conversationId?: number } | undefined)?.conversationId;
+	const machine = hasGeneratedImageRecords(entries) ? await machineOf(session, conversation, ctx) : undefined;
+	const items: Item[] = itemsOf(entries, reader, { session, ...(machine === undefined ? {} : { machine }) });
 	return { ...base, items, more: before.more };
 }
 
@@ -152,9 +156,35 @@ export async function readStep(session: string, agent: string | undefined, entry
 	return detail;
 }
 
-/** A view's committed entries' version: entries never change, so which ones it holds says it all. */
+/**
+ * Image `image` of entry `entry` in session `session` (`agent`: a subagent's conversation), as the caller reads it:
+ * checked against exactly that entry's displayable image parts (never raw indices a client sends, never hidden mention
+ * expansions), then read through AgentConversation.image with the caller's Read.
+ */
+export async function readImage(
+	session: string,
+	agent: string | undefined,
+	entry: number,
+	image: string,
+	ctx: Caller,
+): Promise<{ readonly mime: string; readonly bytes: Uint8Array }> {
+	const read = withTicks(await feedOf(session, agent, ctx), "read");
+	if (read === undefined) throw forbidden("ios: you may not read this session");
+	const { items } = await read.entries({ minEntry: entry as EntryRecord["id"], maxEntry: entry as EntryRecord["id"], order: "ascending", limit: 1 }, ctx);
+	const found = (items as EntryRecord[]).find((it) => it.id === entry);
+	if (found === undefined) throw invalid("args", "ios: no image there");
+	const shown = displayableEntryImages(found).find((it) => it.id === image && it.source.kind === "entry");
+	if (shown === undefined || shown.source.kind !== "entry") throw invalid("args", "ios: no image there");
+	const bytes = (await read.image(shown.source, ctx)) as Uint8Array;
+	return { mime: shown.mime, bytes };
+}
+
+/** The projection's own version: bumped when the items' shape changes, so a client's old version refetches them. */
+const ITEMS_PROJECTION = 2;
+
+/** A view's committed entries' version: entries never change, so which ones it holds (and the projection) says it all. */
 function itemsVersion({ entries }: ConversationView): string {
-	return `${entries[0]?.id ?? 0}-${entries.at(-1)?.id ?? 0}-${entries.length}`;
+	return `v${ITEMS_PROJECTION}-${entries[0]?.id ?? 0}-${entries.at(-1)?.id ?? 0}-${entries.length}`;
 }
 
 /** What a view's agent does now, as a version. */
