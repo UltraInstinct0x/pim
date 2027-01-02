@@ -31,9 +31,9 @@ nonisolated enum WidgetTimerMaskAudit {
                 space: space,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return false }
-            // Flip so buffer row 0 is the image's top row (audit rects are top-left origin, like the DOM).
-            context.translateBy(x: 0, y: CGFloat(height))
-            context.scaleBy(x: 1, y: -1)
+            // A CGBitmapContext's draw already writes the image's top row to buffer row 0, so the buffer is in the
+            // DOM's top-left orientation. Flipping the context here would mirror the pixels vertically and move the
+            // hidden digits' changes away from their top-left audit rect.
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
