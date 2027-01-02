@@ -149,6 +149,18 @@ enum ChatImagePhase {
     case failed(ImageLoadError)
 }
 
+/// What a view shows when its picture load threw: `nil` when the view's own task was cancelled (it scrolled away
+/// or went off screen, so there is nothing to show); otherwise the failure its fallback draws. A shared flight that
+/// another picture's access denial (or a sign-out) cleared throws `CancellationError` while the view itself still
+/// stands: that is a retryable failure, never a silent spinner waiting on an id that never reloads.
+nonisolated func chatImageFailure(of error: Error, taskCancelled: Bool) -> ImageLoadError? {
+    if taskCancelled { return nil }
+    if error is CancellationError { return .retryable("Couldn’t load this picture.") }
+    if let error = error as? ImageLoadError { return error }
+    if let error = error as? PiError, case .signedOut = error { return .denied }
+    return .retryable(error.localizedDescription)
+}
+
 /// Loads one picture for a view, returning `nil` when its task was cancelled (the view scrolled away).
 @MainActor
 func loadedChatImage(
@@ -157,14 +169,9 @@ func loadedChatImage(
     do {
         let picture = try await ChatImageStore.shared.load(image, session: session, agent: agent, client: client)
         return Task.isCancelled ? nil : .loaded(picture)
-    } catch is CancellationError {
-        return nil
-    } catch let error as ImageLoadError {
-        return Task.isCancelled ? nil : .failed(error)
-    } catch PiError.signedOut {
-        return Task.isCancelled ? nil : .failed(.denied)
     } catch {
-        return Task.isCancelled ? nil : .failed(.retryable(error.localizedDescription))
+        guard let failure = chatImageFailure(of: error, taskCancelled: Task.isCancelled) else { return nil }
+        return .failed(failure)
     }
 }
 
@@ -218,9 +225,16 @@ struct ChatImageTile: View {
     let session: String
     var agent: String?
     var square = false
+    /// Opens the viewer. Only a loaded picture takes the tap: a failed picture's Retry stays its own button.
+    var onTap: (() -> Void)? = nil
     @Environment(SessionsModel.self) private var model
     @State private var phase: ChatImagePhase = .loading
     @State private var attempt = 0
+
+    private var loaded: Bool {
+        if case .loaded = phase { return true }
+        return false
+    }
 
     var body: some View {
         Group {
@@ -233,6 +247,10 @@ struct ChatImageTile: View {
             }
         }
         .clipShape(.rect(cornerRadius: 14))
+        .contentShape(.rect)
+        .onTapGesture { if loaded { onTap?() } }
+        .accessibilityAddTraits(loaded && onTap != nil ? .isButton : [])
+        .accessibilityAction { if loaded { onTap?() } }
         .task(id: "\(image.id):\(attempt)") { await load() }
     }
 
@@ -289,29 +307,28 @@ struct ChatImageGrid: View {
         Group {
             if !images.isEmpty {
                 if images.count == 1 {
-                    Button { viewer = ChatViewerSelection(index: 0) } label: {
-                        ChatImageTile(image: images[0], session: session, agent: agent)
+                    ChatImageTile(image: images[0], session: session, agent: agent) {
+                        viewer = ChatViewerSelection(index: 0)
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel(label(images[0]))
                 } else {
                     let shown = Array(images.prefix(4))
                     let extra = images.count - shown.count
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                         ForEach(Array(shown.enumerated()), id: \.element.id) { index, image in
-                            Button { viewer = ChatViewerSelection(index: index) } label: {
-                                ChatImageTile(image: image, session: session, agent: agent, square: true)
-                                    .overlay {
-                                        if index == shown.count - 1, extra > 0 {
-                                            ZStack {
-                                                Color.black.opacity(0.45)
-                                                Text("+\(extra)").font(.title2.weight(.semibold)).foregroundStyle(.white)
-                                            }
-                                            .clipShape(.rect(cornerRadius: 14))
-                                        }
-                                    }
+                            ChatImageTile(image: image, session: session, agent: agent, square: true) {
+                                viewer = ChatViewerSelection(index: index)
                             }
-                            .buttonStyle(.plain)
+                            .overlay {
+                                if index == shown.count - 1, extra > 0 {
+                                    ZStack {
+                                        Color.black.opacity(0.45)
+                                        Text("+\(extra)").font(.title2.weight(.semibold)).foregroundStyle(.white)
+                                    }
+                                    .clipShape(.rect(cornerRadius: 14))
+                                    .allowsHitTesting(false)
+                                }
+                            }
                             .accessibilityLabel(label(image) + (index == shown.count - 1 && extra > 0 ? ", and \(extra) more" : ""))
                         }
                     }

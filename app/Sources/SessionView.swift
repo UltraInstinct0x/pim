@@ -137,7 +137,7 @@ struct SessionView: View {
         case .item(let item):
             ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "")
         case .reports(let reports):
-            SubagentReportsRow(reports: reports, session: id, draftKey: draftKey)
+            SubagentReportsRow(reports: reports, session: id, draftKey: draftKey, agent: agent)
         }
     }
 
@@ -395,7 +395,7 @@ struct ItemView: View {
     /// Someone else's: on the left, under who sent it. A subagent's report is its thread; the rest their words.
     @ViewBuilder private var theirs: some View {
         if SubagentReports.isReport(item), !nested {
-            SubagentReportsRow(reports: [item], session: session, draftKey: draftKey)
+            SubagentReportsRow(reports: [item], session: session, draftKey: draftKey, agent: agent)
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 SenderLine(item: item, session: session)

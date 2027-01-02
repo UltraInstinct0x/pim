@@ -15,20 +15,31 @@ struct AnswerFoot: View {
     @State private var copied = false
     @State private var quoted = false
 
+    /// Whether the answer has words at all: an image-only answer has nothing to copy or quote.
+    nonisolated static func hasWords(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasWords: Bool { Self.hasWords(text) }
+
     var body: some View {
-        HStack(spacing: 2) {
-            action(copied ? "checkmark" : "doc.on.doc", title: "Copy answer", spoken: copied ? "Copied" : "Copy answer", action: copy)
-            action(quoted ? "checkmark" : "arrowshape.turn.up.left", title: "Quote answer", spoken: quoted ? "Quoted" : "Quote answer", action: quote)
-            if let at {
-                Text(AnswerTime.label(at))
-                    .font(.pi(.caption))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .padding(.leading, 6)
-                    .accessibilityLabel("Answered \(AnswerTime.label(at))")
+        if hasWords || at != nil {
+            HStack(spacing: 2) {
+                if hasWords {
+                    action(copied ? "checkmark" : "doc.on.doc", title: "Copy answer", spoken: copied ? "Copied" : "Copy answer", action: copy)
+                    action(quoted ? "checkmark" : "arrowshape.turn.up.left", title: "Quote answer", spoken: quoted ? "Quoted" : "Quote answer", action: quote)
+                }
+                if let at {
+                    Text(AnswerTime.label(at))
+                        .font(.pi(.caption))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .padding(.leading, 6)
+                        .accessibilityLabel("Answered \(AnswerTime.label(at))")
+                }
             }
+            .foregroundStyle(.secondary)
         }
-        .foregroundStyle(.secondary)
     }
 
     private func action(_ symbol: String, title: String, spoken: String, action: @escaping () -> Void) -> some View {
@@ -43,6 +54,7 @@ struct AnswerFoot: View {
     }
 
     private func copy() {
+        guard hasWords else { return }
         UIPasteboard.general.string = text
         copied = true
         Task {
@@ -52,7 +64,7 @@ struct AnswerFoot: View {
     }
 
     private func quote() {
-        guard draftKey.isEmpty == false else { return }
+        guard hasWords, draftKey.isEmpty == false else { return }
         model.quote(text, source: source, for: draftKey)
         quoted = true
         Task {
