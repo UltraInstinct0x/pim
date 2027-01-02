@@ -1,9 +1,11 @@
+import GenuiWidget
 import SwiftUI
 import WidgetKit
 
 /// A session widget the person picked in Edit Widget → Source: the resolved Genui block the app last read, drawn with
-/// the WidgetKit-safe subset. The extension makes no network requests and holds no sign-in; it reads the App Group
-/// catalog the app writes.
+/// GenuiWidget (the WidgetKit-safe subset from genui-swift: text, cards, stats, images, rings, bars, sparks,
+/// backgrounds and per-family views). The extension makes no network requests and holds no sign-in; it reads the App
+/// Group catalog the app writes.
 struct SessionWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(
@@ -12,7 +14,6 @@ struct SessionWidget: Widget {
             provider: SessionWidgetProvider()
         ) { entry in
             SessionWidgetEntryView(entry: entry)
-                .containerBackground(for: .widget) { Look.canvas }
         }
         .configurationDisplayName("Session widget")
         .description("A widget an agent made in a session, picked by source.")
@@ -78,6 +79,35 @@ struct SessionWidgetEntryView: View {
             }
         }
         .widgetURL(link)
+        .containerBackground(for: .widget) { containerBackground }
+    }
+
+    /// The source being drawn: the picked one, or the sample in the preview.
+    private var shownSource: WidgetSource? {
+        switch entry.status {
+        case .source(let source): source
+        case .sample: WidgetSource.sample
+        case .noSources, .missingSource: nil
+        }
+    }
+
+    /// A v2 spec that asks for `containerBackground` has its own background painted here behind the whole widget
+    /// (gradient, colour or App Group image); everything else keeps Pim's canvas.
+    @ViewBuilder private var containerBackground: some View {
+        if let source = shownSource {
+            let spec = parsed(source)
+            if spec.containerBackground, let background = spec.background(for: genuiFamily) {
+                GenuiWidgetBackgroundView(
+                    background: background,
+                    theme: .pim,
+                    images: WidgetImages.shared.provider
+                )
+            } else {
+                Look.canvas
+            }
+        } else {
+            Look.canvas
+        }
     }
 
     private var link: URL {
@@ -96,6 +126,15 @@ struct SessionWidgetEntryView: View {
         }
     }
 
+    private var genuiFamily: GenuiWidgetFamily {
+        switch family {
+        case .systemSmall: .small
+        case .systemMedium: .medium
+        case .systemLarge: .large
+        default: .small
+        }
+    }
+
     @ViewBuilder private func sourceView(_ source: WidgetSource) -> some View {
         if familyName == "small" || familyName == "medium" || familyName == "large" {
             if !source.families.contains(familyName) {
@@ -104,13 +143,21 @@ struct SessionWidgetEntryView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     SessionWidgetHeader(source: source)
                     let parsed = parsed(source)
-                    if parsed.items.isEmpty {
+                    if parsed.items(for: genuiFamily).isEmpty {
                         Text("Nothing to show yet")
                             .font(.pi(.caption))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     } else {
-                        GenuiWidgetView(spec: parsed, compact: family == .systemSmall)
+                        // Actions (buttons/toggles) need an App Intent bridge; until phase 2 the package draws them
+                        // disabled when no handler is passed.
+                        GenuiWidgetView(
+                            spec: parsed,
+                            family: genuiFamily,
+                            theme: .pim,
+                            images: WidgetImages.shared.provider,
+                            onAction: nil
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -218,6 +265,23 @@ nonisolated extension WidgetSource {
             version: 1,
             revision: 1,
             spec: .object([
+                "containerBackground": .bool(true),
+                "background": .object([
+                    "type": .string("gradient"),
+                    "angle": .number(135),
+                    "stops": .array([
+                        .object(["color": .string("surface"), "location": .number(0)]),
+                        .object(["color": .string("wash"), "location": .number(1)]),
+                    ]),
+                ]),
+                "views": .object([
+                    "small": .object([
+                        "items": .array([
+                            .object(["type": .string("stat"), "label": .string("Spent"), "value": .string("$420"), "delta": .string("-8%")]),
+                            .object(["type": .string("bar"), "value": .number(420), "total": .number(600), "label": .string("Used"), "tone": .string("accent")]),
+                        ]),
+                    ]),
+                ]),
                 "items": .array([
                     .object(["type": .string("stat"), "label": .string("Spent"), "value": .string("$420"), "delta": .string("-8%"), "spark": .array([.number(4), .number(6), .number(5), .number(8), .number(7)])]),
                     .object(["type": .string("stat"), "label": .string("Left"), "value": .string("$180")]),

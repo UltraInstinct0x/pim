@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GenuiWidget)
+import GenuiWidget
+#endif
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
