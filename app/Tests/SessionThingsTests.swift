@@ -25,8 +25,32 @@ final class SessionThingsTests: XCTestCase {
     }
     """#
 
+    private let mixedWire = #"""
+    {
+      "session": "s1",
+      "documents": [
+        {"id":"d1","workspace":"s1","session":"s1","name":"Beds","preview":"","done":1,"total":2,"next":null}
+      ],
+      "questions": [
+        {"id":"q-answered","session":"s1","place":"Garden","question":"Which hotel?","why":"","choices":null,"answerable":false,"at":2000,"status":"answered","answer":"Grand","answeredAt":4000},
+        {"id":"q-late","session":"s1","place":"Garden","question":"Which wood?","why":"","choices":["Larch","Oak"],"answerable":true,"at":3000,"status":"open"},
+        {"id":"q-declined","session":"s1","place":"Garden","question":"Skip?","why":"","choices":null,"answerable":false,"at":1000,"status":"declined","answeredAt":5000},
+        {"id":"q-early","session":"s1","place":"Garden","question":"Which day?","why":"","choices":null,"answerable":true,"at":1000,"status":"open"},
+        {"id":"q-closed","session":"s1","place":"Garden","question":"Old?","why":"","choices":null,"answerable":false,"at":1500,"status":"closed"},
+        {"id":"q-expired","session":"s1","place":"Garden","question":"Late?","why":"","choices":null,"answerable":false,"at":2500,"status":"expired","answeredAt":3000}
+      ],
+      "widgets": [
+        {"id":"w1","name":"Garden","version":2,"errors":0}
+      ]
+    }
+    """#
+
     private func decoded() throws -> SessionThings {
         try JSONDecoder().decode(SessionThings.self, from: Data(wire.utf8))
+    }
+
+    private func mixed() throws -> SessionThings {
+        try JSONDecoder().decode(SessionThings.self, from: Data(mixedWire.utf8))
     }
 
     func testDecodesThingsAndLeavesOutBrokenOnes() throws {
@@ -63,6 +87,42 @@ final class SessionThingsTests: XCTestCase {
             add(attachment)
         }
         return image
+    }
+
+    func testAllShowsOpenQuestionsFirstThenSettledOnesWithDocumentsAndWidgets() throws {
+        let things = try mixed()
+        let all = SessionThingsShown(things, filter: .all)
+        XCTAssertEqual(all.open.map(\.id), ["q-early", "q-late"], "open questions come first, longest waiting first")
+        XCTAssertEqual(
+            all.answered.map(\.id), ["q-declined", "q-answered", "q-expired", "q-closed"],
+            "answered, declined, expired and closed questions sit in their own section, newest settled first"
+        )
+        XCTAssertEqual(Set(all.answered.map(\.status)), [.answered, .declined, .expired, .closed])
+        XCTAssertEqual(all.documents.map(\.id), ["d1"])
+        XCTAssertEqual(all.widgets.map(\.id), ["w1"])
+    }
+
+    func testOpenAndAnsweredFiltersShowOnlyTheirQuestions() throws {
+        let things = try mixed()
+        let open = SessionThingsShown(things, filter: .open)
+        XCTAssertEqual(open.open.map(\.id), ["q-early", "q-late"])
+        XCTAssertTrue(open.answered.isEmpty)
+        XCTAssertTrue(open.documents.isEmpty)
+        XCTAssertTrue(open.widgets.isEmpty)
+
+        let answered = SessionThingsShown(things, filter: .answered)
+        XCTAssertTrue(answered.open.isEmpty)
+        XCTAssertEqual(answered.answered.map(\.id), ["q-declined", "q-answered", "q-expired", "q-closed"])
+        XCTAssertTrue(answered.documents.isEmpty)
+        XCTAssertTrue(answered.widgets.isEmpty)
+    }
+
+    func testFilterTitlesAndCounts() throws {
+        let things = try mixed()
+        XCTAssertEqual(SessionThingsFilter.allCases.map(\.title), ["All", "Open", "Answered"])
+        XCTAssertEqual(SessionThingsFilter.all.count(in: things), 6)
+        XCTAssertEqual(SessionThingsFilter.open.count(in: things), 2)
+        XCTAssertEqual(SessionThingsFilter.answered.count(in: things), 4)
     }
 
     func testEveryTileDraws() throws {
