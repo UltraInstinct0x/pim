@@ -200,6 +200,8 @@ final class SessionsModel {
         lookedArchived = false
         cache.clear()
         WidgetStore.shared.forget(client.account)
+        Pictures.kept.removeAllObjects()
+        Task { await ChatImageStore.shared.clear() }
     }
 
     func refreshLayout() async {

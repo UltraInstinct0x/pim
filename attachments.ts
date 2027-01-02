@@ -2,13 +2,44 @@
 // session's uploads folder on the machine it works on) and goes along as Pi's file mention, which shows the agent the
 // picture itself. The bytes travel over the files plugin's routes, both ways; this plugin only says where.
 
-import { type Ctx, forbidden, idOf, type PiRoamPrincipal, ThingsList, until, type WorkspaceId, withTicks } from "@earendil-works/pi-roam/v1";
+import { type Ctx, forbidden, idOf, type PiRoamPrincipal, ThingsList, until, type WorkspaceId, withAbortSignal, withTicks } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { Files } from "@earendil-works/pi-roam/v1/files";
 import type { SentMention } from "@earendil-works/pi-roam/v1/harness";
 import type { MentionPart } from "@earendil-works/pi-roam/v1/mentions";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { feedOf } from "./feed.ts";
+
+/**
+ * The machine session `session`'s conversation `conversation` works on: its own location when it has one, else the
+ * session's (its main conversation's), read from the agent thing. `undefined` when not known (no machine, or not yet).
+ * Best effort: a read that fails or a missing location leaves it out, never failing the session's screen.
+ */
+export async function machineOf(
+	session: string,
+	conversation: string | number | undefined,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<string | undefined> {
+	try {
+		const workspace = session as WorkspaceId;
+		const things = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });
+		const [row] = (await until(things.list, (list) => list.rows.length > 0, ctx)).rows;
+		if (row === undefined) return undefined;
+		const agent = await ctx.get(AgentKind.contract, { workspace, thing: idOf(AgentKind, row)! });
+		const main = await until(agent.main, (key) => key !== null, ctx);
+		const settings = (await until(agent.settings, () => true, ctx)).rows;
+		const key = conversation === undefined ? main : String(conversation);
+		const own = settings.find((it) => it.conversation === key)?.location;
+		const fromMain = settings.find((it) => it.conversation === main)?.location;
+		const location =
+			own ??
+			fromMain ??
+			(await until(agent.location, (it) => it !== null, withAbortSignal(AbortSignal.timeout(3_000), ctx)));
+		return location === null ? undefined : (location.machine as string);
+	} catch {
+		return undefined;
+	}
+}
 
 /** The files plugin's mention type (`FileMention` there, not in its contract). */
 const FILE = "pi.files.file";

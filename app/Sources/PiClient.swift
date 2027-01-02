@@ -15,6 +15,179 @@ nonisolated enum PiError: LocalizedError, Equatable {
     }
 }
 
+/// Why a transcript picture couldn't be loaded, told apart so the app shows a fitting fallback (a gone picture, one
+/// this sign-in may not see, one this app can't show, or one worth trying again).
+nonisolated enum ImageLoadError: Error, Equatable, Sendable {
+    case missing
+    case denied
+    case unsupported(String)
+    case retryable(String)
+}
+
+/// Fetches a media body (a picture) without following redirects, without cookies or a shared cache, and with a byte
+/// cap enforced as chunks arrive (never buffering an endless body). The bearer token is added by `PiClient` alone.
+private nonisolated final class MediaDownloader: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var http: HTTPURLResponse?
+    private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var finished = false
+    private var cancelled = false
+    private var redirectRefused = false
+    private var tooLarge = false
+
+    init(limit: Int) {
+        self.limit = limit
+        super.init()
+    }
+
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                begin(request, continuation)
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func begin(_ request: URLRequest, _ continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.continuation = continuation
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+        self.session = session
+        self.task = task
+        lock.unlock()
+        task.resume()
+    }
+
+    private func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
+    }
+
+    private func finish(_ result: Result<(Data, HTTPURLResponse), Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        let session = self.session
+        self.session = nil
+        self.task = nil
+        lock.unlock()
+        session?.invalidateAndCancel()
+        continuation?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        redirectRefused = true
+        lock.unlock()
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let response = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(.failure(ImageLoadError.retryable("Pi’s answer wasn’t valid.")))
+            return
+        }
+        lock.lock()
+        http = response
+        let status = response.statusCode
+        if (300..<400).contains(status) { redirectRefused = true }
+        if response.expectedContentLength > Int64(limit) {
+            tooLarge = true
+            lock.unlock()
+            completionHandler(.cancel)
+            finish(.failure(ImageLoadError.unsupported("The picture is too large.")))
+            return
+        }
+        lock.unlock()
+        if (300..<400).contains(status) {
+            completionHandler(.cancel)
+            finish(.failure(ImageLoadError.denied))
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        if buffer.count + data.count > limit {
+            tooLarge = true
+            lock.unlock()
+            dataTask.cancel()
+            finish(.failure(ImageLoadError.unsupported("The picture is too large.")))
+            return
+        }
+        buffer.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let cancelled = self.cancelled
+        let redirectRefused = self.redirectRefused
+        let tooLarge = self.tooLarge
+        let http = self.http
+        let data = self.buffer
+        lock.unlock()
+        if let error {
+            if redirectRefused {
+                finish(.failure(ImageLoadError.denied))
+            } else if tooLarge {
+                finish(.failure(ImageLoadError.unsupported("The picture is too large.")))
+            } else if cancelled || (error as? URLError)?.code == .cancelled {
+                finish(.failure(CancellationError()))
+            } else {
+                finish(.failure(ImageLoadError.retryable(error.localizedDescription)))
+            }
+            return
+        }
+        if redirectRefused {
+            finish(.failure(ImageLoadError.denied))
+            return
+        }
+        guard let http else {
+            finish(.failure(ImageLoadError.retryable("Pi’s answer wasn’t valid.")))
+            return
+        }
+        finish(.success((data, http)))
+    }
+}
+
 /// The plugin's routes, asked as one person.
 nonisolated struct PiClient: Sendable {
     let account: Account
@@ -242,16 +415,53 @@ nonisolated struct PiClient: Sendable {
         return slot.file
     }
 
-    /// A sent file's bytes, over Pi's own download route.
+    /// A sent file's bytes, over Pi's own download route (redirects refused, bytes capped).
     func download(_ file: SentFile, from id: String) async throws -> Data {
         guard let url = Self.fileURL(origin: account.origin, id: id, machine: file.machine, path: file.path) else {
             throw PiError.refused("The file’s address isn’t valid.")
         }
         var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await Self.http.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw PiError.refused("The file is gone.") }
-        return data
+        let (data, response) = try await Self.mediaData(request, maxBytes: 50 * 1024 * 1024)
+        switch response.statusCode {
+        case 200: return data
+        case 401: throw PiError.signedOut
+        case 403: throw PiError.refused("You can’t open this file.")
+        default: throw PiError.refused("The file is gone.")
+        }
+    }
+
+    /// A transcript picture's bytes: an entry part through Pim's checked image route, or a generated file through Pi's
+    /// files download route (Files checks as the caller). Only raster types pass, with no redirects followed.
+    func image(_ image: TranscriptImage, in session: String, agent: String? = nil) async throws -> Data {
+        guard ImageRules.allowedMime(image.mime),
+              let url = Self.imageURL(origin: account.origin, session: session, agent: agent, image: image)
+        else { throw ImageLoadError.unsupported("This picture’s address isn’t valid.") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await Self.mediaData(request, maxBytes: ImageRules.transferLimit)
+        switch response.statusCode {
+        case 200:
+            let type = ImageRules.contentType(response.value(forHTTPHeaderField: "Content-Type"))
+            guard let type, ImageRules.allowedMime(type), type == image.mime.lowercased() else {
+                throw ImageLoadError.unsupported("Pi sent an unexpected picture type.")
+            }
+            return data
+        case 401: throw PiError.signedOut
+        case 403: throw ImageLoadError.denied
+        case 300..<400: throw ImageLoadError.denied
+        case 400, 404, 410: throw ImageLoadError.missing
+        case 413: throw ImageLoadError.unsupported("The picture is too large.")
+        case 408, 429, 500..<600: throw ImageLoadError.retryable("Pi could not send the picture (\(response.statusCode)).")
+        default: throw ImageLoadError.retryable("Pi answered with an error (\(response.statusCode)).")
+        }
     }
 
     func stop(_ id: String, agent: String? = nil) async throws {
@@ -273,6 +483,12 @@ nonisolated struct PiClient: Sendable {
     private struct Nothing: Decodable {}
     private struct Refusal: Decodable { let error: String }
 
+    /// One media fetch through `MediaDownloader`: no redirects, no cookies, a capped body.
+    private static func mediaData(_ request: URLRequest, maxBytes: Int) async throws -> (Data, HTTPURLResponse) {
+        let downloader = MediaDownloader(limit: maxBytes)
+        return try await downloader.fetch(request)
+    }
+
     private func ask<Answer: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> Answer {
         try await ask(method, path, Optional<String>.none, query: query)
     }
@@ -288,6 +504,21 @@ nonisolated struct PiClient: Sendable {
     static func route(origin: URL, path: String) -> URL? {
         let parts = ["x", "khosla.ios"] + path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         return url(origin: origin, parts: parts)
+    }
+
+    /// The URL of a transcript picture: Pim's image route for an entry part, Pi's files download route for a file.
+    static func imageURL(origin: URL, session: String, agent: String?, image: TranscriptImage) -> URL? {
+        switch image.source {
+        case let .entry(entry, _, _):
+            guard entry >= 1, isRouteComponent(image.id) else { return nil }
+            guard let base = route(origin: origin, path: "sessions/\(session)/images/\(entry)/\(image.id)") else { return nil }
+            guard let agent, !agent.isEmpty else { return base }
+            guard var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+            parts.queryItems = [URLQueryItem(name: "agent", value: agent)]
+            return parts.url
+        case let .file(machine, path):
+            return fileURL(origin: origin, id: session, machine: machine, path: path)
+        }
     }
 
     /// The URL of a sent file's download, each part one component.

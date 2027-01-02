@@ -148,6 +148,102 @@ nonisolated struct Home: Codable, Equatable, Sendable {
     var chief: String?
 }
 
+/// One picture of a transcript item, answer, step detail or generated row, as the plugin's `TranscriptImage`.
+/// References only: the bytes come from the plugin's image route (entry parts) or Pi's files route (generated files).
+nonisolated struct TranscriptImage: Codable, Hashable, Identifiable, Sendable {
+    enum Source: Hashable, Sendable {
+        case entry(entry: Int, message: Int, part: Int)
+        case file(machine: String, path: String)
+    }
+
+    let id: String
+    let mime: String
+    var width: Int?
+    var height: Int?
+    var name: String?
+    var alt: String?
+    var source: Source
+
+    private enum CodingKeys: String, CodingKey { case id, mime, width, height, name, alt, source }
+
+    private struct RawSource: Codable {
+        var kind: String
+        var entry: Int?
+        var message: Int?
+        var part: Int?
+        var machine: String?
+        var path: String?
+
+        init(kind: String, entry: Int? = nil, message: Int? = nil, part: Int? = nil, machine: String? = nil, path: String? = nil) {
+            self.kind = kind
+            self.entry = entry
+            self.message = message
+            self.part = part
+            self.machine = machine
+            self.path = path
+        }
+    }
+
+    init(id: String, mime: String, width: Int? = nil, height: Int? = nil, name: String? = nil, alt: String? = nil, source: Source) {
+        self.id = id
+        self.mime = mime
+        self.width = width
+        self.height = height
+        self.name = name
+        self.alt = alt
+        self.source = source
+    }
+
+    /// Decodes one picture, refusing a source or id this app doesn't know; a malformed picture is dropped by `Lenient`
+    /// on its own, never taking the item around it off the screen.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try fields.decode(String.self, forKey: .id)
+        let mime = try fields.decode(String.self, forKey: .mime)
+        guard !id.isEmpty, id.count <= 100, !mime.isEmpty, mime.count <= 100 else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad picture id or type"))
+        }
+        self.id = id
+        self.mime = mime
+        if let value = try? fields.decode(Int.self, forKey: .width), value > 0, value <= 100_000 { width = value }
+        if let value = try? fields.decode(Int.self, forKey: .height), value > 0, value <= 100_000 { height = value }
+        name = try? fields.decodeIfPresent(String.self, forKey: .name)
+        alt = try? fields.decodeIfPresent(String.self, forKey: .alt)
+        let raw = try fields.decode(RawSource.self, forKey: .source)
+        switch raw.kind {
+        case "entry":
+            guard let entry = raw.entry, entry >= 1, let message = raw.message, message >= 0,
+                  let part = raw.part, part >= 0 else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad entry picture ref"))
+            }
+            source = .entry(entry: entry, message: message, part: part)
+        case "file":
+            guard let machine = raw.machine, !machine.isEmpty, let path = raw.path, !path.isEmpty else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bad file picture ref"))
+            }
+            source = .file(machine: machine, path: path)
+        default:
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown picture source"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(mime, forKey: .mime)
+        try fields.encodeIfPresent(width, forKey: .width)
+        try fields.encodeIfPresent(height, forKey: .height)
+        try fields.encodeIfPresent(name, forKey: .name)
+        try fields.encodeIfPresent(alt, forKey: .alt)
+        switch source {
+        case let .entry(entry, message, part):
+            try fields.encode(RawSource(kind: "entry", entry: entry, message: message, part: part, machine: nil, path: nil), forKey: .source)
+        case let .file(machine, path):
+            try fields.encode(RawSource(kind: "file", entry: nil, message: nil, part: nil, machine: machine, path: path), forKey: .source)
+        }
+    }
+}
+
 /// One tool call, in words. What only newer plugins say is optional.
 nonisolated struct Step: Codable, Hashable, Identifiable, Sendable {
     enum Kind: String, Codable, Sendable { case command, search, read, edit, write, script, web, other }
@@ -162,6 +258,8 @@ nonisolated struct Step: Codable, Hashable, Identifiable, Sendable {
     var state: State?
     var added: Int?
     var removed: Int?
+    /// How many ordinary pictures its result carries (shown in the step's detail).
+    var imageCount: Int?
 
     var sort: Kind { kind ?? .other }
 }
@@ -172,6 +270,21 @@ nonisolated struct StepDetail: Decodable, Sendable {
     let diff: String
     let failed: Bool
     let cut: Bool
+    /// Ordinary tool pictures of this call's result (never generated files, which the steps item features).
+    let images: [TranscriptImage]?
+
+    private enum CodingKeys: String, CodingKey { case input, output, diff, failed, cut, images }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        input = try fields.decode(String.self, forKey: .input)
+        output = try fields.decode(String.self, forKey: .output)
+        diff = try fields.decode(String.self, forKey: .diff)
+        failed = try fields.decode(Bool.self, forKey: .failed)
+        cut = try fields.decode(Bool.self, forKey: .cut)
+        let decoded = (try? fields.decodeIfPresent([Lenient<TranscriptImage>].self, forKey: .images))?.compactMap(\.value)
+        images = decoded.flatMap { $0.isEmpty ? nil : $0 }
+    }
 }
 
 /// A machine agents may work on.
@@ -220,6 +333,10 @@ nonisolated struct Item: Codable, Hashable, Identifiable, Sendable {
     var at: Double?
     var steps: [Step]?
     var files: [SentFile]?
+    /// Pictures in an answer or input's own content, drawn below its words.
+    var images: [TranscriptImage]?
+    /// Generated pictures a steps item features below its summary, even while the steps are folded.
+    var featuredImages: [TranscriptImage]?
     /// A widget's send (`.widget`): the widget it came from, its name then, the version its frame showed, and the value.
     var widget: String?
     var name: String?
@@ -281,6 +398,7 @@ nonisolated extension Item.Outcome {
 nonisolated extension Item {
     private enum CodingKeys: String, CodingKey {
         case kind, id, author, mine, authorKind, conversation, session, outcome, plugin, text, at, steps, files
+        case images, featuredImages
         case widget, name, version, json
         case icon, title, detail, tone
     }
@@ -302,6 +420,10 @@ nonisolated extension Item {
         at = try fields.decodeIfPresent(Double.self, forKey: .at)
         steps = try fields.decodeIfPresent([Step].self, forKey: .steps)
         files = try fields.decodeIfPresent([SentFile].self, forKey: .files)
+        let decodedImages = (try? fields.decodeIfPresent([Lenient<TranscriptImage>].self, forKey: .images))?.compactMap(\.value)
+        images = decodedImages.flatMap { $0.isEmpty ? nil : $0 }
+        let decodedFeatured = (try? fields.decodeIfPresent([Lenient<TranscriptImage>].self, forKey: .featuredImages))?.compactMap(\.value)
+        featuredImages = decodedFeatured.flatMap { $0.isEmpty ? nil : $0 }
         widget = try fields.decodeIfPresent(String.self, forKey: .widget)
         name = try fields.decodeIfPresent(String.self, forKey: .name)
         version = try fields.decodeIfPresent(Int.self, forKey: .version)
