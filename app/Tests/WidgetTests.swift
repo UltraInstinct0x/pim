@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 
 /// Persistent unit tests for the code the app and its widgets share, and for route building in `PiClient`.
 /// Run with `./app/Tests/run.sh` (macOS, Xcode's `swiftc`). No simulator or Pi is needed.
@@ -1099,6 +1101,479 @@ struct WidgetTests {
         expect(!WidgetCardRules.isFrameAddress(URL(string: "https://evil.example/x/pi.html-widgets/frame/w/1")!, like: frameURL), "a frame on another host is refused")
         expect(!WidgetCardRules.isFrameAddress(URL(string: "https://pi.example:8443/x/other/w")!, like: frameURL), "another route is not a frame")
         expect(!WidgetCardRules.isFrameAddress(URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w/1")!, like: nil), "no loaded address allows no frame")
+
+        // MARK: Timer lift rules (WidgetTimerProbeRules, WidgetTimerOverlay)
+
+        do {
+            expectEqual(WidgetTimerProbeRules.parseCountdown("05:42")?.seconds, 342, "mm:ss parses to seconds")
+            expectEqual(WidgetTimerProbeRules.parseCountdown("05:42")?.showsHours, false, "mm:ss shows no hours")
+            expectEqual(WidgetTimerProbeRules.parseCountdown("60:00")?.seconds, 3600, "minutes may pass 59 in mm:ss")
+            expectEqual(WidgetTimerProbeRules.parseCountdown(" 1:05:00 ")?.seconds, 3900, "hh:mm:ss parses to seconds")
+            expectEqual(WidgetTimerProbeRules.parseCountdown("1:05:00")?.showsHours, true, "hh:mm:ss shows hours")
+            expect(WidgetTimerProbeRules.parseCountdown("12:60") == nil, "seconds 60 is no countdown")
+            expect(WidgetTimerProbeRules.parseCountdown("25:00:00") == nil, "hours over 23 is no countdown")
+            expect(WidgetTimerProbeRules.parseCountdown("999:00") == nil, "three-digit minutes refused")
+            expect(WidgetTimerProbeRules.parseCountdown("1:2") == nil, "one-digit seconds refused")
+            expect(WidgetTimerProbeRules.parseCountdown("—:—") == nil, "placeholder dashes refused")
+            expect(WidgetTimerProbeRules.parseCountdown("-1:05") == nil, "negative refused")
+            expect(WidgetTimerProbeRules.parseCountdown("12:34:56:78") == nil, "four parts refused")
+            expect(WidgetTimerProbeRules.parseCountdown("") == nil, "empty refused")
+
+            let canvas = CGSize(width: 170, height: 170)
+            let base: Double = 1_790_000_000_000
+
+            func probeStyle(
+                fontSize: Double = 48.45,
+                fontWeight: Double = 900,
+                letterSpacing: Double = -3.63,
+                opacity: Double = 1,
+                color: [Double] = [0.239, 0.110, 0.075, 1],
+                textAlign: String = "start",
+                direction: String = "ltr",
+                writingMode: String = "horizontal-tb",
+                whiteSpace: String = "nowrap",
+                tabular: Bool = true
+            ) -> WidgetTimerProbe.Style {
+                WidgetTimerProbe.Style(
+                    fontSize: fontSize, fontWeight: fontWeight, letterSpacing: letterSpacing,
+                    opacity: opacity, color: color, textAlign: textAlign, direction: direction,
+                    writingMode: writingMode, whiteSpace: whiteSpace, tabular: tabular
+                )
+            }
+            let elementRect = WidgetTimerProbe.Rect(x: 15.3, y: 44.2, w: 139.4, h: 48.45)
+            let textRect = WidgetTimerProbe.Rect(x: 15.3, y: 44.2, w: 115.2, h: 48.45)
+            let viewport = WidgetTimerProbe.Viewport(
+                width: 170, height: 170, scale: 1, offsetLeft: 0, offsetTop: 0,
+                scrollX: 0, scrollY: 0, dpr: 3
+            )
+            func sample(
+                _ text: String,
+                index: Int,
+                rect explicitRect: WidgetTimerProbe.Rect? = nil,
+                textRect explicitTextRect: WidgetTimerProbe.Rect? = nil,
+                style explicitStyle: WidgetTimerProbe.Style? = nil,
+                wallOffset: Double? = nil,
+                monoOffset: Double? = nil,
+                visible: Bool = true,
+                leaf: Bool = true,
+                singleLine: Bool = true,
+                unobscured: Bool = true
+            ) -> WidgetTimerProbe.Sample {
+                WidgetTimerProbe.Sample(
+                    text: text,
+                    t: base + (wallOffset ?? Double(index) * 1050),
+                    mono: monoOffset ?? Double(index) * 1050,
+                    rect: explicitRect ?? elementRect,
+                    textRect: explicitTextRect ?? textRect,
+                    style: explicitStyle ?? probeStyle(),
+                    visible: visible, leaf: leaf, singleLine: singleLine, unobscured: unobscured
+                )
+            }
+            func probe(
+                _ samples: [WidgetTimerProbe.Sample],
+                status: String = "candidate",
+                candidates: Int = 1,
+                viewport: WidgetTimerProbe.Viewport? = viewport
+            ) -> WidgetTimerProbe {
+                WidgetTimerProbe(status: status, candidates: candidates, viewport: viewport, samples: samples)
+            }
+
+            // The Sayaç pilot: "05:42" → "05:41" → "05:40" over two ~1.05 s samples.
+            let sayac = [
+                sample("05:42", index: 0),
+                sample("05:41", index: 1),
+                sample("05:40", index: 2),
+            ]
+            let overlay = WidgetTimerProbeRules.overlay(probe: probe(sayac), canvas: canvas)
+            expect(overlay != nil, "a steady mm:ss countdown becomes a timer overlay")
+            if let overlay {
+                expectEqual(overlay.kind, "timer", "overlay kind is timer")
+                expectEqual(overlay.countdownTo, base + 341_550, "anchor is the middle of the samples' intersecting intervals")
+                expectEqual(overlay.rect.x, 15.3, "rect x is kept in canvas points")
+                expectEqual(overlay.rect.y, 44.2, "rect y is kept in canvas points")
+                expectEqual(overlay.rect.width, 139.4, "rect width is kept in canvas points")
+                expectEqual(overlay.rect.height, 48.45, "rect height is kept in canvas points")
+                expectEqual(overlay.fontSize, 48.45, "font size is sampled from computed style")
+                expectEqual(overlay.color.alpha, 1, "opaque colour stays opaque")
+                expect(abs(overlay.color.red - 0.239) < 0.0001, "red sampled")
+                expectEqual(overlay.align, .leading, "start alignment is leading")
+                expectEqual(overlay.fontWeight, 900, "font weight sampled")
+                expectEqual(overlay.letterSpacing, -3.63, "letter spacing sampled")
+                expectEqual(overlay.showsHours, false, "mm:ss hides hours")
+                expect(overlay.valid(for: canvas), "the overlay validates for its canvas")
+                expectEqual(overlay.target, Date(timeIntervalSince1970: (base + 341_550) / 1000), "target date is countdownTo")
+                let roundTrip = try? JSONDecoder().decode(WidgetTimerOverlay.self, from: try JSONEncoder().encode(overlay))
+                expectEqual(roundTrip, overlay, "overlay round-trips through JSON")
+            }
+
+            // The real Sayaç widget's DOM, measured in a 170×170 snapshot viewport (Chromium dev probe): the fields
+            // the JS probe posts decode into the probe model and the rules accept them as a timer overlay.
+            let realProbeJSON = #"{"status":"candidate","candidates":1,"viewport":{"width":170,"height":170,"scale":1,"offsetLeft":0,"offsetTop":0,"scrollX":0,"scrollY":0,"dpr":3},"samples":[{"text":"12:13","t":1790000000000,"mono":21375.3,"rect":{"x":10,"y":48.578125,"w":150,"h":42.75},"textRect":{"x":10,"y":44.578125,"w":120.046875,"h":50},"style":{"fontSize":42.75,"fontWeight":900,"letterSpacing":-3.20625,"opacity":1,"color":[0.23921568627450981,0.10980392156862745,0.07450980392156863,1],"textAlign":"start","direction":"ltr","writingMode":"horizontal-tb","whiteSpace":"nowrap","tabular":true},"visible":true,"leaf":true,"singleLine":true,"unobscured":true},{"text":"12:12","t":1790000001051,"mono":22425.9,"rect":{"x":10,"y":48.578125,"w":150,"h":42.75},"textRect":{"x":10,"y":44.578125,"w":120.046875,"h":50},"style":{"fontSize":42.75,"fontWeight":900,"letterSpacing":-3.20625,"opacity":1,"color":[0.23921568627450981,0.10980392156862745,0.07450980392156863,1],"textAlign":"start","direction":"ltr","writingMode":"horizontal-tb","whiteSpace":"nowrap","tabular":true},"visible":true,"leaf":true,"singleLine":true,"unobscured":true},{"text":"12:11","t":1790000002102,"mono":23477.7,"rect":{"x":10,"y":48.578125,"w":150,"h":42.75},"textRect":{"x":10,"y":44.578125,"w":120.046875,"h":50},"style":{"fontSize":42.75,"fontWeight":900,"letterSpacing":-3.20625,"opacity":1,"color":[0.23921568627450981,0.10980392156862745,0.07450980392156863,1],"textAlign":"start","direction":"ltr","writingMode":"horizontal-tb","whiteSpace":"nowrap","tabular":true},"visible":true,"leaf":true,"singleLine":true,"unobscured":true}]}"#
+            if let realProbe = try? JSONDecoder().decode(WidgetTimerProbe.self, from: Data(realProbeJSON.utf8)) {
+                let real = WidgetTimerProbeRules.overlay(probe: realProbe, canvas: canvas)
+                expect(real != nil, "the real Sayaç probe gets a timer overlay")
+                if let real {
+                    expectEqual(real.countdownTo, 1_790_000_000_000 + 732_551, "Sayaç anchor from its 12:13 → 12:12 → 12:11 samples")
+                    expectEqual(real.rect.x, 10, "Sayaç slot x")
+                    expectEqual(real.rect.y, 48.578125, "Sayaç slot y")
+                    expectEqual(real.rect.width, 150, "Sayaç slot width")
+                    expectEqual(real.rect.height, 42.75, "Sayaç slot height")
+                    expectEqual(real.fontSize, 42.75, "Sayaç font size")
+                    expectEqual(real.letterSpacing, -3.20625, "Sayaç letter spacing")
+                    expectEqual(real.fontWeight, 900, "Sayaç weight")
+                    expectEqual(real.align, .leading, "Sayaç alignment")
+                    expectEqual(real.showsHours, false, "Sayaç mm:ss")
+                    expect(abs(real.color.red - 0.23921568627450981) < 0.00001, "Sayaç text red")
+                    expect(abs(real.color.green - 0.10980392156862745) < 0.00001, "Sayaç text green")
+                    expect(abs(real.color.blue - 0.07450980392156863) < 0.00001, "Sayaç text blue")
+                    expect(real.valid(for: canvas), "Sayaç overlay validates on the small canvas")
+                }
+            } else {
+                expect(false, "the Sayaç probe JSON decodes")
+            }
+
+            // hh:mm:ss on the medium canvas, with a different box and alignment; also proves clock scaling.
+            let medium = CGSize(width: 360, height: 170)
+            let mediumViewport = WidgetTimerProbe.Viewport(
+                width: 360, height: 170, scale: 1, offsetLeft: 0, offsetTop: 0,
+                scrollX: 0, scrollY: 0, dpr: 3
+            )
+            let mediumElement = WidgetTimerProbe.Rect(x: 30.6, y: 22.1, w: 147.6, h: 28.9)
+            let mediumText = WidgetTimerProbe.Rect(x: 30.6, y: 22.1, w: 105.4, h: 28.9)
+            let mediumStyle = probeStyle(fontSize: 28.9, fontWeight: 800, letterSpacing: -2.17, textAlign: "center")
+            let hours = [
+                sample("1:05:00", index: 0, rect: mediumElement, textRect: mediumText, style: mediumStyle),
+                sample("1:04:59", index: 1, rect: mediumElement, textRect: mediumText, style: mediumStyle),
+                sample("1:04:58", index: 2, rect: mediumElement, textRect: mediumText, style: mediumStyle),
+            ]
+            let hoursOverlay = WidgetTimerProbeRules.overlay(probe: probe(hours, viewport: mediumViewport), canvas: medium)
+            expect(hoursOverlay != nil, "a steady hh:mm:ss countdown becomes an overlay")
+            if let hoursOverlay {
+                expectEqual(hoursOverlay.showsHours, true, "hh:mm:ss shows hours")
+                expectEqual(hoursOverlay.countdownTo, base + 3_899_550, "hh:mm:ss anchor is interpolated")
+                expectEqual(hoursOverlay.align, .center, "center alignment is kept")
+                expectEqual(hoursOverlay.fontWeight, 800, "weight 800 kept")
+                expectEqual(hoursOverlay.rect.width, 147.6, "medium rect width kept")
+            }
+
+            // Ambiguity and instability keep the full snapshot.
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, status: "none", candidates: 0), canvas: canvas) == nil, "no candidate: no overlay")
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, status: "ambiguous", candidates: 2), canvas: canvas) == nil, "two candidates: no overlay")
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, status: "unstable"), canvas: canvas) == nil, "unstable probe: no overlay")
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, candidates: 2), canvas: canvas) == nil, "candidate count must be one")
+            expect(WidgetTimerProbeRules.overlay(probe: probe(Array(sayac.prefix(2))), canvas: canvas) == nil, "fewer than three samples: no overlay")
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, viewport: nil), canvas: canvas) == nil, "no viewport: no overlay")
+
+            // Static text, a stopwatch and a wrong rate are rejected.
+            let still = [sample("05:42", index: 0), sample("05:42", index: 1), sample("05:42", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(still), canvas: canvas) == nil, "a static time label is not a countdown")
+            let countingUp = [sample("05:40", index: 0), sample("05:41", index: 1), sample("05:42", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(countingUp), canvas: canvas) == nil, "a counting-up stopwatch is not a countdown")
+            let fast = [sample("05:42", index: 0), sample("05:40", index: 1), sample("05:38", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(fast), canvas: canvas) == nil, "a 2× rate is rejected by the total drop check")
+            let throttled = [
+                sample("05:42", index: 0, monoOffset: 0),
+                sample("05:40", index: 1, monoOffset: 1050),
+                sample("05:38", index: 2, monoOffset: 2100),
+            ]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(throttled), canvas: canvas) == nil, "double drops at 1 Hz gap are rejected")
+            let late = [
+                sample("05:42", index: 0, wallOffset: 0, monoOffset: 0),
+                sample("05:41", index: 1, wallOffset: 300, monoOffset: 300),
+                sample("05:40", index: 2, wallOffset: 600, monoOffset: 600),
+            ]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(late), canvas: canvas) == nil, "samples closer than the minimum gap are rejected")
+            let clockJump = [
+                sample("05:42", index: 0, wallOffset: 0, monoOffset: 0),
+                sample("05:41", index: 1, wallOffset: 3100, monoOffset: 1050),
+                sample("05:40", index: 2, wallOffset: 4200, monoOffset: 2100),
+            ]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(clockJump), canvas: canvas) == nil, "a wall clock jump mid-probe is rejected")
+            let short = [sample("00:03", index: 0), sample("00:02", index: 1), sample("00:01", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(short), canvas: canvas) == nil, "a timer about to expire during the probe is skipped")
+            let tail = [sample("00:04", index: 0), sample("00:03", index: 1), sample("00:02", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(tail), canvas: canvas) == nil, "a target within the tail margin is skipped")
+
+            // Geometry/style stability and box fit.
+            let moved = [
+                sample("05:42", index: 0),
+                sample("05:41", index: 1, rect: WidgetTimerProbe.Rect(x: 18, y: 44.2, w: 139.4, h: 48.45)),
+                sample("05:40", index: 2),
+            ]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(moved), canvas: canvas) == nil, "moving geometry is rejected")
+            let restyled = [
+                sample("05:42", index: 0),
+                sample("05:41", index: 1, style: probeStyle(fontSize: 40)),
+                sample("05:40", index: 2),
+            ]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(restyled), canvas: canvas) == nil, "changing font size is rejected")
+            let recolored = [
+                sample("05:42", index: 0),
+                sample("05:41", index: 1, style: probeStyle(color: [0.9, 0.1, 0.1, 1])),
+                sample("05:40", index: 2),
+            ]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(recolored), canvas: canvas) == nil, "changing colour is rejected")
+            let notTabular = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(tabular: false)) })
+            expect(WidgetTimerProbeRules.overlay(probe: notTabular, canvas: canvas) == nil, "non-tabular digits are rejected")
+            let rtl = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(direction: "rtl")) })
+            expect(WidgetTimerProbeRules.overlay(probe: rtl, canvas: canvas) == nil, "right-to-left text is rejected")
+            let wrapping = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(whiteSpace: "normal")) })
+            expect(WidgetTimerProbeRules.overlay(probe: wrapping, canvas: canvas) == nil, "wrapping text is rejected")
+            let narrow = WidgetTimerProbe.Rect(x: 15.3, y: 44.2, w: 60, h: 48.45)
+            let clipped = probe(sayac.enumerated().map { sample($1.text, index: $0, rect: narrow, textRect: textRect) })
+            expect(WidgetTimerProbeRules.overlay(probe: clipped, canvas: canvas) == nil, "text wider than its element box is rejected")
+            let outside = WidgetTimerProbe.Rect(x: 120, y: 44.2, w: 139.4, h: 48.45)
+            let overflow = probe(sayac.enumerated().map { sample($1.text, index: $0, rect: outside, textRect: WidgetTimerProbe.Rect(x: 120, y: 44.2, w: 115.2, h: 48.45)) })
+            expect(WidgetTimerProbeRules.overlay(probe: overflow, canvas: canvas) == nil, "an element outside the viewport is rejected")
+            let hidden = probe(sayac.enumerated().map { sample($1.text, index: $0, unobscured: false) })
+            expect(WidgetTimerProbeRules.overlay(probe: hidden, canvas: canvas) == nil, "an obscured element is rejected")
+            let scaledViewport = WidgetTimerProbe.Viewport(
+                width: 170, height: 170, scale: 1.5, offsetLeft: 0, offsetTop: 0,
+                scrollX: 0, scrollY: 0, dpr: 3
+            )
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, viewport: scaledViewport), canvas: canvas) == nil, "a zoomed viewport is rejected")
+            let scrolled = WidgetTimerProbe.Viewport(
+                width: 170, height: 170, scale: 1, offsetLeft: 0, offsetTop: 0,
+                scrollX: 4, scrollY: 0, dpr: 3
+            )
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, viewport: scrolled), canvas: canvas) == nil, "a scrolled viewport is rejected")
+            let wrongViewport = WidgetTimerProbe.Viewport(
+                width: 980, height: 170, scale: 1, offsetLeft: 0, offsetTop: 0,
+                scrollX: 0, scrollY: 0, dpr: 3
+            )
+            expect(WidgetTimerProbeRules.overlay(probe: probe(sayac, viewport: wrongViewport), canvas: canvas) == nil, "a viewport that is not the canvas is rejected")
+            let badColor = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(color: [])) })
+            expect(WidgetTimerProbeRules.overlay(probe: badColor, canvas: canvas) == nil, "an unparsed colour is rejected")
+            let faint = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(opacity: 0.02)) })
+            expect(WidgetTimerProbeRules.overlay(probe: faint, canvas: canvas) == nil, "invisible text is rejected")
+            let badWeight = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(fontWeight: 1000)) })
+            expect(WidgetTimerProbeRules.overlay(probe: badWeight, canvas: canvas) == nil, "out-of-range weight is rejected")
+            let badAlign = probe(sayac.enumerated().map { sample($1.text, index: $0, style: probeStyle(textAlign: "justify")) })
+            expect(WidgetTimerProbeRules.overlay(probe: badAlign, canvas: canvas) == nil, "an unsupported alignment is rejected")
+            let noFlags = probe(sayac.enumerated().map { sample($1.text, index: $0, leaf: false) })
+            expect(WidgetTimerProbeRules.overlay(probe: noFlags, canvas: canvas) == nil, "a non-leaf element is rejected")
+
+            // Overlay validation, independent of the probe.
+            let good = WidgetTimerOverlay(
+                kind: "timer", countdownTo: base + 60_000,
+                rect: .init(x: 10, y: 20, width: 120, height: 40),
+                fontSize: 36, color: .init(red: 0.2, green: 0.1, blue: 0.05, alpha: 1),
+                align: .leading, fontWeight: 700, letterSpacing: -2, showsHours: false
+            )
+            expect(good.valid(for: canvas), "a well-formed overlay validates")
+            expect(!WidgetTimerOverlay(
+                kind: "stopwatch", countdownTo: base, rect: good.rect, fontSize: 36, color: good.color,
+                align: .leading, fontWeight: 700, letterSpacing: 0, showsHours: false
+            ).valid(for: canvas), "an unknown kind is refused")
+            expect(!WidgetTimerOverlay(
+                kind: "timer", countdownTo: base, rect: .init(x: -20, y: 0, width: 40, height: 40),
+                fontSize: 36, color: good.color, align: .leading, fontWeight: 700, letterSpacing: 0, showsHours: false
+            ).valid(for: canvas), "a rect off the canvas is refused")
+            expect(!WidgetTimerOverlay(
+                kind: "timer", countdownTo: base, rect: .init(x: 10, y: 10, width: 20, height: 10),
+                fontSize: 36, color: good.color, align: .leading, fontWeight: 700, letterSpacing: 0, showsHours: false
+            ).valid(for: canvas), "a box too small for the font is refused")
+            expect(!WidgetTimerOverlay(
+                kind: "timer", countdownTo: base, rect: good.rect, fontSize: 36,
+                color: .init(red: 1.2, green: 0, blue: 0, alpha: 1), align: .leading, fontWeight: 700, letterSpacing: 0, showsHours: false
+            ).valid(for: canvas), "a colour outside 0...1 is refused")
+            expect(!WidgetTimerOverlay(
+                kind: "timer", countdownTo: .nan, rect: good.rect, fontSize: 36, color: good.color,
+                align: .leading, fontWeight: 700, letterSpacing: 0, showsHours: false
+            ).valid(for: canvas), "a non-finite target is refused")
+
+            // Geometry check for the hide call: the element must match the probed rect and stay put.
+            let hide = WidgetTimerHide(
+                ok: true, before: WidgetTimerProbe.Rect(x: 15.3, y: 44.2, w: 139.4, h: 48.45),
+                after: WidgetTimerProbe.Rect(x: 15.3, y: 44.2, w: 139.4, h: 48.45)
+            )
+            expect(WidgetTimerProbeRules.geometryUnchanged(hide, expected: elementRect.cgRect, canvas: canvas, viewport: viewport), "unchanged geometry passes")
+            let shifted = WidgetTimerHide(
+                ok: true, before: WidgetTimerProbe.Rect(x: 15.3, y: 44.2, w: 139.4, h: 48.45),
+                after: WidgetTimerProbe.Rect(x: 15.3, y: 50.2, w: 139.4, h: 48.45)
+            )
+            expect(!WidgetTimerProbeRules.geometryUnchanged(shifted, expected: elementRect.cgRect, canvas: canvas, viewport: viewport), "geometry that moved after hiding is rejected")
+            expect(!WidgetTimerProbeRules.geometryUnchanged(WidgetTimerHide(ok: false, before: nil, after: nil), expected: elementRect.cgRect, canvas: canvas, viewport: viewport), "a failed hide is rejected")
+            let wrongExpected = CGRect(x: 30, y: 44.2, width: 139.4, height: 48.45)
+            expect(!WidgetTimerProbeRules.geometryUnchanged(hide, expected: wrongExpected, canvas: canvas, viewport: viewport), "a hide that does not match the probed rect is rejected")
+        }
+
+        // MARK: Snapshot index: timer overlays and masked PNGs
+
+        do {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pim.timer-tests." + UUID().uuidString, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
+            let reloads = Reloads()
+            let store = WidgetSnapshotStore(container: directory, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
+            let tiny = GenuiWidgetValue.object(["items": .array([.object(["type": .string("text"), "content": .string("Hi")])])])
+            func source(_ id: String = "w1", version: Int = 1, revision: Int = 1, families: [String] = ["small", "medium"], mode: String = "snapshot") -> WidgetSource {
+                WidgetSource(
+                    host: "h1", id: id, session: uuid, sessionName: "Plan the garden", name: id,
+                    title: "Sayaç", families: families, version: version, revision: revision,
+                    spec: tiny, savedAt: 1_000, mode: mode
+                )
+            }
+            let magic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            let basePNG = Data(magic + [1, 2, 3, 4])
+            let maskedPNG = Data(magic + [5, 6, 7, 8])
+            let base: Double = 1_790_000_000_000
+            let overlay = WidgetTimerOverlay(
+                kind: "timer", countdownTo: base + 60_000,
+                rect: .init(x: 15.3, y: 44.2, width: 139.4, height: 48.45),
+                fontSize: 48.45, color: .init(red: 0.239, green: 0.110, blue: 0.075, alpha: 1),
+                align: .leading, fontWeight: 900, letterSpacing: -3.63, showsHours: false
+            )
+            let first = source()
+            expectEqual(store.familiesToRender(first), ["small", "medium"], "a new source renders every family")
+
+            // A save with an overlay keeps the full PNG as the main file and the masked PNG beside it.
+            expectEqual(store.save(png: basePNG, key: "h1/w1", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), true, "a snapshot with a timer lifts saves")
+            expectEqual(store.maskedImageURL(key: "h1/w1", family: "small")?.lastPathComponent, "h1-w1-small-mask.png", "masked PNG lives beside the snapshot with -mask")
+            expectEqual(WidgetSnapshotRules.maskedFileName(key: "h1/w1", family: "small"), "h1-w1-small-mask.png", "masked file name rule")
+            expectEqual(WidgetSnapshotRules.maskedFileName(key: "h1/w1", family: "huge"), nil, "an unknown family has no masked name")
+            expect(WidgetSnapshotRules.maskedFileName(key: "h 1/../w", family: "small")?.hasPrefix("snap-~") == true, "an odd key's masked name is hashed too")
+            expectEqual(store.imageData(key: "h1/w1", family: "small"), basePNG, "the full snapshot stays the main PNG")
+            expectEqual(store.imageData(key: "h1/w1", family: "small-mask"), nil, "a masked name is not a family")
+            expectEqual(store.imageData(key: "h1/w1", family: "small"), basePNG, "the main PNG is untouched")
+            let content = store.content(for: first, family: "small")
+            expectEqual(content?.image, basePNG, "content returns the full snapshot as fallback")
+            expectEqual(content?.overlay, overlay, "content returns the timer overlay")
+            expectEqual(content?.masked, maskedPNG, "content returns the masked PNG")
+            expectEqual(store.overlay(for: first, family: "small"), overlay, "overlay lookup returns the timer")
+            expect(store.overlay(for: first, family: "medium") == nil, "a family without an overlay has none")
+            expect(store.content(for: source(revision: 2), family: "small") == nil, "a stale revision reads no content")
+            expect(store.overlay(for: source(revision: 2), family: "small") == nil, "a stale revision reads no overlay")
+            expect(store.content(for: source(mode: "native"), family: "small") == nil, "a native source reads no snapshot")
+            expectEqual(store.rendered(key: "h1/w1")?.overlays?["small"], overlay, "the index records the overlay")
+            expectEqual(store.rendered(key: "h1/w1")?.probe, WidgetSnapshotRules.probeVersion, "the index records the probe version")
+            expectEqual(store.familiesToRender(first), ["medium"], "the lifted family is current; the other still needs a render")
+            expectEqual(reloads.count, 1, "one reload after the lifted save")
+
+            // A legacy index record (no probe field) asks for one more render so the DOM gets probed.
+            let indexURL = directory.appendingPathComponent("widget-snapshots/index.json")
+            let rawIndex = (try? Data(contentsOf: indexURL)) ?? Data()
+            var object = (try? JSONSerialization.jsonObject(with: rawIndex)) as? [String: Any] ?? [:]
+            var record = object["h1/w1"] as? [String: Any] ?? [:]
+            record.removeValue(forKey: "probe")
+            object["h1/w1"] = record
+            if let legacyData = try? JSONSerialization.data(withJSONObject: object) { try? legacyData.write(to: indexURL) }
+            expectEqual(store.needsRender(first, family: "small"), true, "a record without the probe version asks for a re-render")
+            expectEqual(store.needsRender(first, family: "medium"), true, "the unrendered family still asks")
+            expectEqual(store.content(for: first, family: "small")?.overlay, overlay, "without probe metadata the overlay still reads, but the probe re-runs on render")
+            expectEqual(store.save(png: basePNG, key: "h1/w1", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), true, "a re-probe save works")
+            expectEqual(store.needsRender(first, family: "small"), false, "after a probe save the family is current")
+
+            // Saving without an overlay drops the old overlay and masked file, keeping the full snapshot.
+            expectEqual(store.save(png: basePNG, key: "h1/w1", family: "small", version: 1, revision: 1), true, "a plain save clears the lift")
+            expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("widget-snapshots/h1-w1-small-mask.png").path) == false, "the masked PNG is removed when no overlay is kept")
+            expect(store.overlay(for: first, family: "small") == nil, "the overlay is dropped")
+            expect(store.content(for: first, family: "small")?.masked == nil, "content has no masked PNG")
+            expectEqual(store.imageData(for: first, family: "small"), basePNG, "the full snapshot is drawn alone")
+
+            // An invalid overlay or masked PNG saves the full snapshot only (fallback).
+            let badOverlay = WidgetTimerOverlay(
+                kind: "timer", countdownTo: base, rect: .init(x: -50, y: 0, width: 10, height: 10),
+                fontSize: 48, color: overlay.color, align: .leading, fontWeight: 900, letterSpacing: 0, showsHours: false
+            )
+            expectEqual(store.save(png: basePNG, key: "h1/w2", family: "small", version: 1, revision: 1, overlay: badOverlay, maskedPNG: maskedPNG), true, "an overlay off the canvas still saves the snapshot")
+            expect(store.overlay(for: source("w2"), family: "small") == nil, "an overlay off the canvas is not recorded")
+            expectEqual(store.save(png: basePNG, key: "h1/w3", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: Data("nope".utf8)), true, "a masked non-PNG still saves the snapshot")
+            expect(store.overlay(for: source("w3"), family: "small") == nil, "a masked non-PNG drops the overlay")
+            expect(store.maskedImageURL(key: "h1/w3", family: "small").flatMap { FileManager.default.fileExists(atPath: $0.path) } == false, "a masked non-PNG leaves no masked file")
+
+            // A new revision removes the old masked file and overlay of every family, so states never mix.
+            expectEqual(store.save(png: basePNG, key: "h1/w4", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), true, "w4 small with overlay saves")
+            expectEqual(store.save(png: basePNG, key: "h1/w4", family: "medium", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), true, "w4 medium with overlay saves")
+            expectEqual(store.save(png: maskedPNG, key: "h1/w4", family: "small", version: 1, revision: 2, overlay: overlay, maskedPNG: maskedPNG), true, "w4 new revision saves")
+            expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("widget-snapshots/h1-w4-medium-mask.png").path) == false, "the old revision's masked file is removed")
+            expect(store.overlay(for: source("w4", revision: 2), family: "medium") == nil, "the old revision's overlay is gone")
+            expectEqual(store.overlay(for: source("w4", revision: 2), family: "small"), overlay, "the new revision's overlay is recorded")
+
+            // keep() and forget() remove masked files too.
+            expectEqual(store.save(png: basePNG, key: "h1/w5", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), true, "w5 saves with overlay")
+            expect(store.maskedImageURL(key: "h1/w5", family: "small").map { FileManager.default.fileExists(atPath: $0.path) } == true, "w5 has a masked file")
+            expectEqual(store.keep(host: "h1", sources: [source("w4", revision: 2, families: ["small"])]), true, "keep drops removed sources and families")
+            expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("widget-snapshots/h1-w5-small-mask.png").path) == false, "keep removes the dropped widget's masked file")
+            expectEqual(store.save(png: basePNG, key: "h1/w6", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), true, "w6 saves with overlay")
+            expectEqual(store.forget(host: "h1"), true, "forget removes a host")
+            expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("widget-snapshots/h1-w6-small-mask.png").path) == false, "forget removes the masked file")
+
+            // Old index files without overlays/probe decode as before.
+            let legacyRecord = try? JSONDecoder().decode(RenderedSnapshot.self, from: Data(#"{"version":1,"revision":1,"families":{"small":1000}}"#.utf8))
+            expectEqual(legacyRecord?.families["small"], 1000, "a legacy index record decodes")
+            expect(legacyRecord?.overlays == nil, "a legacy index record has no overlays")
+            expect(legacyRecord?.probe == nil, "a legacy index record has no probe version")
+        }
+
+        // MARK: Mask audit pixels
+
+        do {
+            let width = 20
+            let height = 20
+            let base = [UInt8](repeating: 10, count: width * height * 4)
+            var masked = base
+            // Change pixels inside the timer box (5,5)-(12,12).
+            for y in 6..<12 {
+                for x in 6..<12 {
+                    masked[(y * width + x) * 4] = 200
+                }
+            }
+            let rect = CGRect(x: 5, y: 5, width: 7, height: 7)
+            expect(WidgetTimerMaskAudit.localized(base: base, masked: masked, width: width, height: height, rect: rect), "changes confined to the timer rect pass")
+            expect(!WidgetTimerMaskAudit.localized(base: base, masked: base, width: width, height: height, rect: rect), "a masked capture identical to the base is refused")
+            var outside = masked
+            // A single strongly changed pixel outside the box: outside fraction 0.0005 of 351 pixels is 0 allowed.
+            outside[(1 * width + 1) * 4] = 255
+            expect(!WidgetTimerMaskAudit.localized(base: base, masked: outside, width: width, height: height, rect: rect), "a change outside the timer rect is refused")
+            expect(!WidgetTimerMaskAudit.localized(base: base, masked: masked, width: width, height: height, rect: CGRect(x: 100, y: 100, width: 5, height: 5)), "a rect outside the image is refused")
+            expect(!WidgetTimerMaskAudit.localized(base: base, masked: Array(masked.dropLast()), width: width, height: height, rect: rect), "mismatched buffers are refused")
+            expect(!WidgetTimerMaskAudit.localized(base: [UInt8](repeating: 0, count: 8), masked: [UInt8](repeating: 1, count: 8), width: 2, height: 2, rect: rect), "tiny buffers with no covered pixels are refused")
+
+            // PNG round-trip: build two small PNGs with the same rule and audit them.
+            func png(width: Int, height: Int, fill: (Int, Int) -> [UInt8]) -> Data? {
+                var bytes = [UInt8](repeating: 0, count: width * height * 4)
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let pixel = fill(x, y)
+                        let index = (y * width + x) * 4
+                        bytes[index] = pixel[0]
+                        bytes[index + 1] = pixel[1]
+                        bytes[index + 2] = pixel[2]
+                        bytes[index + 3] = pixel[3]
+                    }
+                }
+                let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+                guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+                      let image = CGImage(
+                          width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                          bytesPerRow: width * 4, space: space,
+                          bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                          provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+                      ) else { return nil }
+                let data = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+                CGImageDestinationAddImage(destination, image, nil)
+                guard CGImageDestinationFinalize(destination) else { return nil }
+                return data as Data
+            }
+            let smallCanvas = CGSize(width: 12, height: 12)
+            let baseData = png(width: 12, height: 12) { _, _ in [255, 255, 255, 255] }
+            let maskedData = png(width: 12, height: 12) { x, y in
+                (x >= 4 && x < 10 && y >= 4 && y < 10) ? [20, 20, 20, 255] : [255, 255, 255, 255]
+            }
+            let wrongData = png(width: 12, height: 12) { x, y in
+                (x == 0 && y == 0) || (x >= 4 && x < 10 && y >= 4 && y < 10) ? [20, 20, 20, 255] : [255, 255, 255, 255]
+            }
+            if let baseData, let maskedData, let wrongData {
+                let auditRect = CGRect(x: 4, y: 4, width: 6, height: 6)
+                expect(WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: maskedData, canvas: smallCanvas, rect: auditRect, fontSize: 4, scale: 1), "PNG audit passes when only the timer pixels changed")
+                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: wrongData, canvas: smallCanvas, rect: auditRect, fontSize: 4, scale: 1), "PNG audit refuses a change outside the timer rect")
+                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: maskedData, canvas: CGSize(width: 12, height: 12), rect: auditRect, fontSize: 4, scale: 3), "PNG audit refuses a pixel-size mismatch")
+            } else {
+                expect(false, "test PNGs could be encoded")
+            }
+        }
 
         if failures > 0 {
             print("\(failures) test(s) failed")
