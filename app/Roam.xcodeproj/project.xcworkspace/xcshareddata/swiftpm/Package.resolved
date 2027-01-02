@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/UltraInstinct0x/genui-swift",
       "state" : {
-        "revision" : "39b04b12eb7faa9637b5bce018e278d73ed3b5c6",
-        "version" : "0.1.1"
+        "revision" : "c641274e0690e865b12eec409d510b261ae6fc9d",
+        "version" : "0.2.0"
       }
     }
   ],
