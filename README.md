@@ -193,7 +193,9 @@ The root of the repository is the plugin, [`app/`](app) the SwiftUI app. The plu
 `/x/khosla.ios/`; every request is signed in and acts as that person through the objects Pi's own pages use, so Pi's
 roles decide what it may see and do. Spaces are Pi's projects. A goal is a Pi document with checkboxes. Files travel over
 Pi's own upload and download. A widget's send is drawn as the widget itself, in a web view of its own: the app loads
-the one-time address of the widgets plugin's sandboxed frame, never a widget's HTML in a page of Pi's.
+the one-time address of a host page that shows the widgets plugin's sandboxed frame in an iframe and relays its bridge
+(`pi.send`, `pi.state`, `pi.presence`) to the app, never a widget's HTML in a page of Pi's. The app makes the bridge's
+requests (`send`, `state`) itself as the person, with its own sign-in; the page holds no bearer token.
 
 The chief is an ordinary session with instructions of its own (change them in its Settings) and the Editor role in the
 spaces you pick, so it can start, write to, move and archive sessions there. It is told to ask before it sends, buys,
@@ -224,6 +226,10 @@ once use more of your model budget.
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
 | `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported |
 | `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame, with the widget's newest version and its errors |
+| `GET sessions/:id/widgets/:widget/view-url?version=` | one-time signed address of the widget's host page (the wrapper the app opens, which frames the widget and carries its bridge) |
+| `POST sessions/:id/widgets/:widget/send` `{ version, json, requestId }` | a frame's `pi.send`: the value delivered to the session's agent |
+| `GET sessions/:id/widgets/:widget/state`, `POST …/state` `{ ops }` | the widget's state and revision, and a frame's `pi.state.change` applied (answers `{ revision }`) |
+| `GET widget-host/:session/:widget/:version` | the signed host page (one use, HTML) the app's web view opens; the frame's bridge talks to the app |
 
 </details>
 
