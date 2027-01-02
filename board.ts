@@ -16,6 +16,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { AgentKind, type RunState } from "@earendil-works/pi-roam/v1/sessions";
+import { type FormAnswer, formOf, rawAnswerOf, type WaitingForm } from "./forms.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
 
@@ -37,7 +38,7 @@ type Agent = {
 	readonly touchedAt: number;
 };
 
-/** What waits for the person's answer. `choices` `null`: in words; `answerable` false: only in Pi itself. */
+/** What waits for the person's answer. `choices` `null`: in words; `answerable` false: only in Pi itself. `form`: a typed native form for another plugin's request (when one is known). */
 export type Waiting = {
 	readonly id: string;
 	readonly session: string | null;
@@ -47,6 +48,7 @@ export type Waiting = {
 	readonly choices: string[] | null;
 	readonly answerable: boolean;
 	readonly at: number;
+	readonly form?: WaitingForm;
 };
 
 /** What working session `session` does; `null` once it rests, or for someone who may not read it. */
@@ -80,15 +82,17 @@ export async function waiting(ctx: Caller): Promise<Waiting[]> {
 		.map((row): Waiting => {
 			const asked = row.type === Question.name;
 			const { question, choices } = (asked ? row.input : {}) as { question?: string; choices?: string[] };
+			const form = asked ? undefined : formOf(row.type, row.input, row.canAnswer);
 			return {
 				id: row.request,
 				session: row.conversation?.session ?? null,
 				place: row.place,
-				question: question ?? row.description,
-				why: row.why,
+				question: form?.question ?? question ?? row.description,
+				why: form?.why ?? row.why,
 				choices: choices ?? null,
 				answerable: asked && row.canAnswer,
 				at: row.raisedAt,
+				...(form === undefined ? {} : { form: form.form }),
 			};
 		})
 		.sort((a, b) => a.at - b.at);
@@ -97,6 +101,14 @@ export async function waiting(ctx: Caller): Promise<Waiting[]> {
 /** Answers question `request` with `text`; Pi checks that it is one of the choices, and that it is still open. */
 export async function answer(request: string, text: string, ctx: Caller): Promise<void> {
 	await (await respond(request, ctx)).answer({ answer: { text } }, ctx);
+}
+
+/** Answers a custom request with its native form's typed answer; the request type's own validation checks it. */
+export async function answerForm(request: string, form: FormAnswer, ctx: Caller): Promise<void> {
+	const ref = withTicks(await ctx.get(Request, { request: request as RequestId }), "respond", "view");
+	if (ref === undefined) throw forbidden("ios: this was answered already, or isn't yours to answer");
+	const view = await ref.read({}, ctx);
+	await ref.answer({ answer: rawAnswerOf(view.type, view.input, form) }, ctx);
 }
 
 /** Declines `request`: the agent is told, and goes on without an answer. */

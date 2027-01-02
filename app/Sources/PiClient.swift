@@ -309,6 +309,12 @@ nonisolated struct PiClient: Sendable {
         let _: Nothing = try await ask("POST", "questions/\(question.id)/answer", ["text": text])
     }
 
+    /// Answers a custom request with the form it drew: the plugin maps it to the request type's own answer.
+    func answer(_ question: Question, form: FormAnswer) async throws {
+        struct Body: Encodable { let form: FormAnswer }
+        let _: Nothing = try await ask("POST", "questions/\(question.id)/answer", Body(form: form))
+    }
+
     func decline(_ question: Question) async throws {
         let _: Nothing = try await ask("POST", "questions/\(question.id)/decline", [String: String]())
     }
