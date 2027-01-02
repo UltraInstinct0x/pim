@@ -120,9 +120,12 @@ struct SessionWidgetEntryView: View {
     }
 
     /// A v2 spec that asks for `containerBackground` has its own background painted here behind the whole widget
-    /// (gradient, colour or App Group image); everything else keeps Pim's canvas.
+    /// (gradient, colour or App Group image); everything else keeps Pim's canvas. A snapshot is opaque HTML rendered at
+    /// the widget's size: nothing is painted behind it.
     @ViewBuilder private var containerBackground: some View {
-        if let source = shownSource {
+        if snapshotImage != nil {
+            Color.clear
+        } else if let source = shownSource {
             let spec = parsed(source)
             if spec.containerBackground, let background = spec.background(for: genuiFamily) {
                 GenuiWidgetBackgroundView(

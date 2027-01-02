@@ -278,21 +278,22 @@ function scriptJson(value: unknown): string {
 /** The host page: the frame in its iframe and the bridge script that talks to the app. */
 function hostPage({ frame, name, person, nonce }: { frame: string; name: string; person: string; nonce: string }): string {
 	// `#card`: the page sizes itself to the frame's content (the app measures it); otherwise it fills its view and the
-	// frame scrolls its own page.
+	// frame scrolls its own page. The iframe has no src in the markup: the script sets it (a snapshot's `#snapshot`
+	// fragment is only known client-side and must reach the widget's own document, not the server's one-time route).
 	return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style nonce="${escaped(nonce)}">html,body{margin:0;padding:0;height:100%;background:#fff}iframe{display:block;width:100%;height:100%;border:0}html.card,html.card body{height:auto}html.card iframe{height:180px}</style>
 </head><body>
-<script nonce="${escaped(nonce)}">${hostBridge(name, person)}</script>
-<iframe id="w" src="${escaped(frame)}" title="Widget" referrerpolicy="no-referrer"></iframe>
+<iframe id="w" title="Widget" referrerpolicy="no-referrer"></iframe>
+<script nonce="${escaped(nonce)}">${hostBridge(name, person, frame)}</script>
 </body></html>`;
 }
 
 /** The host page's script: the frame bridge's messages to the app, and the app's answers back into the frame. */
-function hostBridge(name: string, person: string): string {
+function hostBridge(name: string, person: string, frame: string): string {
 	return HOST_BRIDGE.replace("__STATE_SCRIPT__", () => scriptJson(STATE_SCRIPT)).replace(
 		"__CONFIG__",
-		() => scriptJson({ name, person }),
+		() => scriptJson({ name, person, frame }),
 	);
 }
 
@@ -314,6 +315,16 @@ const HOST_BRIDGE = `(() => {
 	if (card) document.documentElement.className = "card";
 	let frame = null;
 	const findFrame = () => { frame = document.getElementById("w"); };
+	// The frame's address carries the host page's #snapshot fragment (a fragment is client-side only and never
+	// reaches the signed one-time route): the widget's HTML switches to its full-bleed stylesheet when it sees it.
+	// Card/full are the host page's own hints and stay off the frame address.
+	const startFrame = () => {
+		findFrame();
+		if (!frame) return;
+		const fragment = location.hash === "#snapshot" ? "#snapshot" : "";
+		try { frame.src = CONFIG.frame + fragment; } catch {}
+	};
+	startFrame();
 	const post = (message) => {
 		try { if (!frame) findFrame(); if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, "*"); } catch {}
 	};

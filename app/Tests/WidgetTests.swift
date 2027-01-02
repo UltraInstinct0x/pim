@@ -803,6 +803,15 @@ struct WidgetTests {
             expectEqual(WidgetSnapshotRules.fileName(key: "h1/w1", family: "small"), "h1-w1-small.png", "a plain key names a plain file")
             expectEqual(WidgetSnapshotRules.fileName(key: "h1/w1", family: "medium"), "h1-w1-medium.png", "the family is part of the name")
             expect(WidgetSnapshotRules.fileName(key: "h1/w1", family: "huge") == nil, "an unknown family names no file")
+            // The capture address carries #snapshot as a fragment only: path and query (the signed token) unchanged.
+            let signed = URL(string: "https://pi.example:8443/x/khosla.ios/widget-host/s1/w1/2?pi-roam-token=t&v=2")!
+            let snapAddress = WidgetSnapshotRules.snapshotAddress(signed)
+            expectEqual(snapAddress.absoluteString, "https://pi.example:8443/x/khosla.ios/widget-host/s1/w1/2?pi-roam-token=t&v=2#snapshot", "snapshotAddress appends the snapshot fragment")
+            expectEqual(snapAddress.fragment, "snapshot", "the fragment is snapshot")
+            expectEqual(snapAddress.path, signed.path, "the signed path is unchanged")
+            expectEqual(snapAddress.query, signed.query, "the signed query and token are unchanged")
+            expect(WidgetCardRules.sameAddress(snapAddress, signed), "the fragment does not change which address is loaded")
+            expectEqual(WidgetSnapshotRules.snapshotAddress(snapAddress).absoluteString, snapAddress.absoluteString, "snapshotAddress replaces an existing fragment without duplicating it")
             let odd = WidgetSnapshotRules.fileName(key: "h 1/../w", family: "large")
             expect(odd != nil && odd?.hasPrefix("snap-~") == true, "a key with odd characters is hashed")
             expect(odd?.contains("/") == false && odd?.contains("..") == false, "a hashed name cannot leave the folder")
@@ -857,6 +866,8 @@ struct WidgetTests {
             expect(store.imageData(for: first, family: "medium") == nil, "a family without a PNG has no image")
             expect(store.imageData(for: source(revision: 2), family: "small") == nil, "a stale PNG is never shown")
             expectEqual(store.needsRender(source(revision: 2), family: "small"), true, "a new revision asks for a new render")
+            expect(store.imageData(for: source(version: 2, revision: 1), family: "small") == nil, "a new HTML version's PNG is stale")
+            expectEqual(store.needsRender(source(version: 2, revision: 1), family: "small"), true, "a new HTML version asks for a new render")
             expect(store.imageData(for: source(mode: "native"), family: "small") == nil, "a native source never reads a snapshot")
 
             expectEqual(store.save(png: png, key: "h1/w1", family: "medium", version: 1, revision: 1), true, "the second family saves")

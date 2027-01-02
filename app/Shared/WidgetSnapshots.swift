@@ -40,6 +40,17 @@ nonisolated enum WidgetSnapshotRules {
         return CGSize(width: size.width * pixelScale, height: size.height * pixelScale)
     }
 
+    /// `address` with the `#snapshot` fragment appended (replacing any other fragment): the fragment is client-side
+    /// only and never reaches the signed host page's path or token, and the host page passes it to the widget's frame
+    /// so the widget's HTML can switch to its full-bleed stylesheet (no padding, 100vw/100vh, no rounded card).
+    static func snapshotAddress(_ address: URL) -> URL {
+        guard var components = URLComponents(url: address.absoluteURL, resolvingAgainstBaseURL: true) else {
+            return address
+        }
+        components.fragment = "snapshot"
+        return components.url ?? address
+    }
+
     /// The file name of `key`'s snapshot for `family`: `<host>-<id>-<family>.png` when both parts of the key are
     /// plain (letters, digits, `-`, `_`, at most 64 characters each), a SHA-256 name otherwise, so a key can never
     /// step outside the folder. `family` is one of the three fixed names; an unknown family names no file.
