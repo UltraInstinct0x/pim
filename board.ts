@@ -5,6 +5,8 @@ import {
 	type Ctx,
 	forbidden,
 	idOf,
+	invalid,
+	NO_TIME,
 	type PiRoamPrincipal,
 	Question,
 	Request,
@@ -15,7 +17,8 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { AgentKind, type RunState } from "@earendil-works/pi-roam/v1/sessions";
+import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { AgentKind, type RunState, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type FormAnswer, formOf, rawAnswerOf, type WaitingForm } from "./forms.ts";
 
 type Caller = Ctx<PiRoamPrincipal>;
@@ -62,17 +65,84 @@ export async function workOf(session: string, ctx: Caller): Promise<Work | null>
 	return { ...(doingOf(own?.run) ?? { tools: [], since: 0, rounds: 0 }), agents };
 }
 
-/** Session `session`'s subagents: those at work first, then the last active. */
-export async function agentsOf(session: string, ctx: Caller): Promise<{ agents: Agent[] }> {
-	const agent = await readable(session, ctx);
+/** A session's subagents as the app lists them: those not archived, the archived ones, and whether the person may archive them. */
+export type Agents = {
+	readonly agents: Agent[];
+	readonly archived: Agent[];
+	readonly canArchive: boolean;
+};
+
+/** Session `session`'s subagents: those at work first, then the last active; and its archived ones, the last active first. */
+export async function agentsOf(session: string, ctx: Caller): Promise<Agents> {
+	const held = await agentContract(session, ctx);
+	const agent = withTicks(held, "read");
 	if (agent === undefined) throw forbidden("ios: you may not read this session");
-	const { rows } = await until(agent.subagents, () => true, ctx);
-	const agents = rows.map((row): Agent => {
+	const [{ rows }, { rows: archivedRows }] = await Promise.all([
+		until(agent.subagents, () => true, ctx),
+		until(agent.archivedSubagents, () => true, ctx),
+	]);
+	const busy = (it: Agent) => (it.state === "working" ? 1 : 0);
+	const active = rowsOf(rows).sort((a, b) => busy(b) - busy(a) || b.touchedAt - a.touchedAt);
+	const archived = rowsOf(archivedRows).sort((a, b) => b.touchedAt - a.touchedAt);
+	// As the page's Archive control: only with the session's archive tick (Participant and above).
+	return { agents: active, archived, canArchive: withTicks(held, "archive") !== undefined };
+}
+
+function rowsOf(rows: readonly SubagentRow[]): Agent[] {
+	return rows.map((row): Agent => {
 		const state = row.run.kind === "busy" ? "working" : row.run.kind;
 		return { id: row.conversation, name: row.name, state, doing: doingOf(row.run), touchedAt: row.lastActivityAt };
 	});
-	const busy = (it: Agent) => (it.state === "working" ? 1 : 0);
-	return { agents: agents.sort((a, b) => busy(b) - busy(a) || b.touchedAt - a.touchedAt) };
+}
+
+/**
+ * Archives subagent `conversation` of session `session` (`archived`), or restores it: Pi's own archive of the
+ * session's agents (`AgentKind`'s archive tick), which never takes the main conversation and refuses a restore whose
+ * name another subagent took meanwhile.
+ */
+export async function archiveAgent(session: string, conversation: string, archived: boolean, ctx: Caller): Promise<void> {
+	const agent = await archivable(session, ctx);
+	await agent.archiveAgent({ conversation: conversationKey(conversation), archived }, ctx);
+}
+
+/**
+ * Archives every finished subagent of session `session`: a done one (answered or stopped) or a failed one, never one
+ * at work nor one still starting. Each through the archive tick, as the page's Archive all does row by row. Answers
+ * how many it archived.
+ */
+export async function archiveAllAgents(session: string, ctx: Caller): Promise<{ archived: number }> {
+	const agent = await archivable(session, ctx);
+	const { rows } = await until(agent.subagents, () => true, ctx);
+	const finished = rows.filter((row) => groupOf(row) !== "running");
+	for (const row of finished) await agent.archiveAgent({ conversation: row.conversation, archived: true }, ctx);
+	return { archived: finished.length };
+}
+
+/** Session `session`'s agent thing for someone who may archive its subagents. */
+async function archivable(session: string, ctx: Caller) {
+	const agent = withTicks(await agentContract(session, ctx), "archive");
+	if (agent === undefined) throw forbidden("ios: you may not archive this session's subagents");
+	return agent;
+}
+
+/** Where a subagent's run puts it, as Pi Roam's page groups them: failed; running (working, or idle before its first report); done (answered or stopped). */
+function groupOf(row: SubagentRow): "failed" | "running" | "done" {
+	switch (row.run.kind) {
+		case "failed":
+			return "failed";
+		case "busy":
+			return "running";
+		case "stopped":
+			return "done";
+		case "idle":
+			return row.lastActivityAt === NO_TIME ? "running" : "done";
+	}
+}
+
+/** A conversation id checked as Pi's conversation keys are (a positive number's text). */
+function conversationKey(value: string): ConversationKey {
+	if (!/^[1-9][0-9]{0,19}$/.test(value)) throw invalid("args", "ios: no such subagent");
+	return value as ConversationKey;
 }
 
 /** What waits for the person, the longest waiting first. */
@@ -124,11 +194,16 @@ async function respond(request: string, ctx: Caller) {
 
 /** Session `session`'s agent thing for a reader; reading it starts nothing. */
 async function readable(session: string, ctx: Caller) {
+	return withTicks(await agentContract(session, ctx), "read");
+}
+
+/** Session `session`'s agent thing's contract, for its ticks' checks; reading it starts nothing. */
+async function agentContract(session: string, ctx: Caller) {
 	const workspace = session as WorkspaceId;
 	const things = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });
 	const [row] = (await until(things.list, () => true, ctx)).rows;
 	if (row === undefined) return undefined;
-	return withTicks(await ctx.get(AgentKind.contract, { workspace, thing: idOf(AgentKind, row)! }), "read");
+	return ctx.get(AgentKind.contract, { workspace, thing: idOf(AgentKind, row)! });
 }
 
 function doingOf(run: RunState | undefined): Doing | null {

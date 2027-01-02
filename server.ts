@@ -20,7 +20,7 @@ import { LocationChoiceInput } from "@earendil-works/pi-roam/v1/sessions";
 import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
 import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
-import { agentsOf, answer, answerForm, decline, type Waiting, waiting, workOf } from "./board.ts";
+import { agentsOf, answer, answerForm, archiveAgent, archiveAllAgents, decline, type Waiting, waiting, workOf } from "./board.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
@@ -122,6 +122,15 @@ export default defineFacet((host) => {
 				[`GET ${iosPlugin.route("sessions/:session/agents")}`]: route((request, ctx) =>
 					agentsOf(request.params.session!, ctx),
 				),
+				[`POST ${iosPlugin.route("sessions/:session/agents/archive-all")}`]: route((request, ctx) =>
+					archiveAllAgents(request.params.session!, ctx),
+				),
+				[`POST ${iosPlugin.route("sessions/:session/agents/:conversation/archive")}`]: route(async (request, ctx) => {
+					const { archived } = await fields(request);
+					if (typeof archived !== "boolean") throw invalid("args", "ios: `archived` is needed");
+					await archiveAgent(request.params.session!, request.params.conversation!, archived, ctx);
+					return {};
+				}),
 				[`GET ${iosPlugin.route("machines")}`]: route((request, ctx) => machines(request.query.get("place") ?? "", ctx)),
 				[`POST ${iosPlugin.route("machines/scan")}`]: route(async (request, ctx) => scan(addressOf(await fields(request)), ctx)),
 				[`POST ${iosPlugin.route("machines")}`]: route(async (request, ctx) => {

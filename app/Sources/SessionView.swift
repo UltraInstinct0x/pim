@@ -20,7 +20,7 @@ struct SessionView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
     @State private var finished = 0
-    @State private var agents: [Agent] = []
+    @State private var agentList = AgentList()
     @State private var showsAgents = false
 
     /// The composer's draft for this session (or subagent): where a Quote writes and what is typed stays while the
@@ -96,7 +96,9 @@ struct SessionView: View {
                         .glassEffect(.regular, in: .circle)
                         .transition(.scale.combined(with: .opacity))
                 }
-                if agent == nil, !agents.isEmpty { AgentsBar(agents: agents) { showsAgents = true } }
+                if agent == nil, !agentList.agents.isEmpty || !agentList.archivedAgents.isEmpty {
+                    AgentsBar(agents: agentList.agents, archived: agentList.archivedAgents) { showsAgents = true }
+                }
                 Composer(
                     prompt: agent == nil ? "Message Pi" : "Message \(name)",
                     working: transcript?.working == true,
@@ -132,11 +134,11 @@ struct SessionView: View {
         .task(id: phase) {
             // A subagent has none of its own.
             while phase == .active && agent == nil && !Task.isCancelled {
-                if let now = try? await model.client.agents(of: id), now != agents { withAnimation(.snappy) { agents = now } }
+                if let now = try? await model.client.agents(of: id), now != agentList { withAnimation(.snappy) { agentList = now } }
                 try? await Task.sleep(for: .seconds(transcript?.working == true ? 2 : 10))
             }
         }
-        .sheet(isPresented: $showsAgents) { AgentsSheet(agents: agents, session: id) }
+        .sheet(isPresented: $showsAgents) { AgentsSheet(list: agentList, session: id) }
         .onDisappear { model.saveDrafts() }
     }
 

@@ -357,10 +357,20 @@ nonisolated struct PiClient: Sendable {
         let _: Nothing = try await ask("POST", "sessions/\(id)/location", ["machine": machine, "folder": folder])
     }
 
-    func agents(of id: String) async throws -> [Agent] {
-        struct Agents: Decodable { let agents: [Agent] }
-        let found: Agents = try await ask("GET", "sessions/\(id)/agents")
-        return found.agents
+    /// Session `id`'s subagents: those not archived, the archived ones, and whether the person may archive them.
+    func agents(of id: String) async throws -> AgentList {
+        try await ask("GET", "sessions/\(id)/agents")
+    }
+
+    /// Archives subagent `agent` of session `id`, or restores it (`archived: false`).
+    func archive(agent: String, of id: String, archived: Bool) async throws {
+        struct Body: Encodable { let archived: Bool }
+        let _: Nothing = try await ask("POST", "sessions/\(id)/agents/\(agent)/archive", Body(archived: archived))
+    }
+
+    /// Archives every finished subagent (done or failed) of session `id`, in one call.
+    func archiveAllAgents(of id: String) async throws {
+        let _: Nothing = try await ask("POST", "sessions/\(id)/agents/archive-all", [String: String]())
     }
 
     func answer(_ question: Question, _ text: String) async throws {

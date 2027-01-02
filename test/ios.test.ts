@@ -504,6 +504,61 @@ it("lists a session's subagents, and reads and writes to one", async () => {
 	assert.deepEqual((await scout()).slice(-2).map((item: { kind: string }) => item.kind), ["input", "answer"]);
 });
 
+it("archives subagents one at a time or all finished ones, restores them, and tells the role that may", async () => {
+	const spawn = 'for (const name of ["a", "b"]) await tools.pi__subagents__tools__spawn({ name, task: "Look at " + name, wait: true });';
+	await script([callAnswer("codemode", { code: spawn }), "A is done.", "B is done.", "Both are done."]);
+	const token = t.token(owner);
+	const { id } = (await ask(token, "POST", "sessions", { text: "Archive", requestId: "a" })).json;
+	await answered(token, id, 1);
+	// Both subagents answered and rest (done) by the time the main conversation answered.
+	const listed = async (who = token) => (await ask(who, "GET", `sessions/${id}/agents`)).json;
+	for (let tries = 0; tries < 100; tries++) {
+		const now = await listed();
+		if (now.agents.length === 2 && now.agents.every((it: { state: string }) => it.state === "idle")) break;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+	const before = await listed();
+	assert.equal(before.canArchive, true);
+	assert.deepEqual(before.archived, []);
+	assert.deepEqual(before.agents.map((it: { name: string }) => it.name).sort(), ["a", "b"]);
+	const [first] = before.agents as { id: string }[];
+
+	// Archive one: it leaves the active list and shows among the archived, with its state kept.
+	assert.deepEqual(await ask(token, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: true }), { status: 200, json: {} });
+	const one = await listed();
+	assert.deepEqual([one.agents.length, one.archived.length, one.archived[0].id], [1, 1, first.id]);
+	assert.equal(one.archived[0].state, "idle");
+	// Restore brings it back.
+	assert.equal((await ask(token, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: false })).status, 200);
+	const restored = await listed();
+	assert.deepEqual([restored.agents.length, restored.archived.length], [2, 0]);
+
+	// Refusals: a missing flag, a conversation id that is not one, a subagent that does not exist.
+	assert.equal((await ask(token, "POST", `sessions/${id}/agents/${first.id}/archive`, {})).status, 400);
+	assert.equal((await ask(token, "POST", `sessions/${id}/agents/not-a-key/archive`, { archived: true })).status, 400);
+	assert.equal((await ask(token, "POST", `sessions/${id}/agents/999999/archive`, { archived: true })).status, 400);
+
+	// Archive all takes every finished one.
+	const all = await ask(token, "POST", `sessions/${id}/agents/archive-all`, {});
+	assert.deepEqual([all.status, all.json.archived], [200, 2]);
+	const gone = await listed();
+	assert.deepEqual([gone.agents.length, gone.archived.length], [0, 2]);
+	// Restoring one puts it back among the active ones while the other stays archived.
+	assert.equal((await ask(token, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: false })).status, 200);
+	assert.deepEqual([(await listed()).agents.length, (await listed()).archived.length], [1, 1]);
+
+	// A viewer reads the list but may not archive; a stranger may not even read it.
+	const viewer = t.token(await person(t, { name: "Watcher", in: [id as WorkspaceId], role: "viewer" }, context));
+	const seen = await listed(viewer);
+	assert.deepEqual([seen.canArchive, seen.agents.length, seen.archived.length], [false, 1, 1]);
+	assert.equal((await ask(viewer, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: true })).status, 403);
+	assert.equal((await ask(viewer, "POST", `sessions/${id}/agents/archive-all`, {})).status, 403);
+	const stranger = t.token(await person(t, { name: "Stranger" }, context));
+	assert.equal((await ask(stranger, "GET", `sessions/${id}/agents`)).status, 403);
+	assert.equal((await ask(stranger, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: true })).status, 403);
+	assert.equal((await ask(stranger, "POST", `sessions/${id}/agents/archive-all`, {})).status, 403);
+});
+
 it("brings a subagent's answer to the main conversation as its report, with who sent it", async () => {
 	// Without `wait`, its answer comes to the main conversation as a message by the subagent.
 	const spawn = 'return await tools.pi__subagents__tools__spawn({ name: "scout", task: "Look around" });';

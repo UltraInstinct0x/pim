@@ -146,6 +146,32 @@ nonisolated struct Agent: Codable, Hashable, Identifiable, Sendable {
     let state: State
     let doing: Work?
     let touchedAt: Double
+
+    /// Finished: stopped, failed, or idle after it did something. A working one (or one just started, with no activity
+    /// reported yet) is not: that is what Archive all takes, as Pi Roam's page takes its done ones.
+    var isFinished: Bool {
+        switch state {
+        case .working: false
+        case .failed, .stopped: true
+        case .idle: touchedAt > 0
+        }
+    }
+}
+
+/// What a session's agent list holds: its subagents not archived, the archived ones, and whether the person may
+/// archive them. An older plugin sends neither `archived` nor `canArchive`: no archive actions are offered then.
+nonisolated struct AgentList: Codable, Hashable, Sendable {
+    var agents: [Agent] = []
+    var archived: [Agent]? = nil
+    var canArchive: Bool? = nil
+
+    /// The archived subagents, none from an older plugin.
+    var archivedAgents: [Agent] { archived ?? [] }
+    /// Whether Archive and Restore are offered: the person's role in the session allows the archive, and the plugin
+    /// has the routes.
+    var canArchiveAgents: Bool { canArchive == true }
+    /// The ones Archive all would archive: finished and not archived yet.
+    var finished: [Agent] { agents.filter(\.isFinished) }
 }
 
 nonisolated struct SessionRow: Codable, Hashable, Identifiable, Sendable {
