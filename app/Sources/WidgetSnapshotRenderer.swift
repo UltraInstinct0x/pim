@@ -18,8 +18,9 @@ import WebKit
     static let batch = 8
     /// How long to wait after the widget frame has painted with its state before capturing (images, late layout).
     static let settle: Duration = .milliseconds(450)
-    /// How long one page may take to load, paint and get its state before the capture is abandoned.
-    static let timeout: Duration = .seconds(12)
+    /// How long one page may take to load, paint, get its state and (for a countdown) be probed before the capture
+    /// is abandoned.
+    static let timeout: Duration = .seconds(16)
 
     let store: WidgetSnapshotStore
 
@@ -119,11 +120,27 @@ import WebKit
                 guard let page = SnapshotCapture(
                     address: snapshotAddress, size: size, source: source, client: client
                 ) else { continue }
-                let image = try await page.snapshot(settle: Self.settle, timeout: Self.timeout)
-                guard let png = Self.png(from: image, size: size), WidgetSnapshotStore.validPNG(png) else { continue }
+                let captured = try await page.capture(settle: Self.settle, timeout: Self.timeout)
+                guard let png = Self.png(from: captured.image, size: size), WidgetSnapshotStore.validPNG(png) else { continue }
+                // A lifted countdown is kept only when the hidden-digits capture changed the artwork solely inside
+                // the timer's box; otherwise the full snapshot stays and the widget draws no overlay.
+                var overlay: WidgetTimerOverlay?
+                var masked: Data?
+                if let candidate = captured.overlay, let maskedImage = captured.maskedImage,
+                   let maskedPNG = Self.png(from: maskedImage, size: size), WidgetSnapshotStore.validPNG(maskedPNG),
+                   WidgetTimerMaskAudit.localized(
+                       basePNG: png, maskedPNG: maskedPNG, canvas: size,
+                       rect: candidate.rect.cgRect, fontSize: candidate.fontSize
+                   ) {
+                    overlay = candidate
+                    masked = maskedPNG
+                }
                 guard !Task.isCancelled, hosts.contains(source.host),
                       UIApplication.shared.applicationState == .active else { return }
-                store.save(png: png, key: source.key, family: family, version: source.version, revision: source.revision)
+                store.save(
+                    png: png, key: source.key, family: family, version: source.version, revision: source.revision,
+                    overlay: overlay, maskedPNG: masked
+                )
             } catch is CancellationError {
                 return
             } catch {
@@ -161,10 +178,20 @@ import WebKit
         case http(Int)
     }
 
+    /// One capture's result: the full snapshot, plus the lifted timer (if any) with its hidden-digits capture.
+    struct Capture {
+        let image: UIImage
+        let overlay: WidgetTimerOverlay?
+        let maskedImage: UIImage?
+    }
+
     private let address: URL
+    private let size: CGSize
     private let source: WidgetSource
     private let client: PiClient
     private let webView: WKWebView
+    private var widgetFrame: WKFrameInfo?
+    private var jsContinuation: CheckedContinuation<String, Error>?
 
     private var readyWaiter: CheckedContinuation<Void, Error>?
     private var started = false
@@ -184,6 +211,7 @@ import WebKit
               let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first,
               let root = window.rootViewController?.view else { return nil }
         self.address = address
+        self.size = size
         self.source = source
         self.client = client
         let configuration = WKWebViewConfiguration()
@@ -208,9 +236,11 @@ import WebKit
         root.insertSubview(view, at: 0)
     }
 
-    /// Waits for the page, its widget frame's paint and its state, sleeps `settle`, then takes the snapshot image.
-    /// On any failure the web view is torn down and nothing is returned (the Genui fallback stays).
-    func snapshot(settle: Duration, timeout: Duration) async throws -> UIImage {
+    /// Waits for the page, its widget frame's paint and its state, sleeps `settle`, probes the widget frame's DOM
+    /// for a countdown, takes the full snapshot, and — when a timer is found and hiding its ink keeps the layout —
+    /// takes the hidden-digits snapshot too. On any failure the web view is torn down and nothing is returned (the
+    /// Genui fallback stays).
+    func capture(settle: Duration, timeout: Duration) async throws -> Capture {
         let timer = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
@@ -218,41 +248,57 @@ import WebKit
         }
         defer { timer.cancel() }
         do {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    if ready {
-                        continuation.resume()
-                        return
-                    }
-                    if failed {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    readyWaiter = continuation
-                    if !started {
-                        started = true
-                        webView.load(URLRequest(url: address))
-                    }
-                }
-            } onCancel: {
-                Task { @MainActor in self.fail(CancellationError()) }
-            }
-        } catch {
-            cleanup()
-            throw error
-        }
-        try? await Task.sleep(for: settle)
-        if Task.isCancelled {
-            cleanup()
-            throw CancellationError()
-        }
-        do {
+            try await waitReady()
+            try? await Task.sleep(for: settle)
+            if Task.isCancelled { throw CancellationError() }
+            let probe = await probeTimer()
+            if Task.isCancelled { throw CancellationError() }
             let image = try await takeSnapshot()
+            var overlay: WidgetTimerOverlay?
+            var maskedImage: UIImage?
+            if let candidate = probe?.overlay, let viewport = probe?.viewport, let frame = widgetFrame {
+                do {
+                    let hide = try await hideTimer(in: frame)
+                    if WidgetTimerProbeRules.geometryUnchanged(
+                        hide, expected: candidate.rect.cgRect, canvas: size, viewport: viewport
+                    ) {
+                        try? await Task.sleep(for: .milliseconds(40))
+                        maskedImage = try await takeSnapshot()
+                        overlay = candidate
+                    }
+                } catch {
+                    overlay = nil
+                    maskedImage = nil
+                }
+                await restoreTimer(in: frame)
+            }
             cleanup()
-            return image
+            return Capture(image: image, overlay: overlay, maskedImage: maskedImage)
         } catch {
             cleanup()
             throw error
+        }
+    }
+
+    private func waitReady() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if ready {
+                    continuation.resume()
+                    return
+                }
+                if failed {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                readyWaiter = continuation
+                if !started {
+                    started = true
+                    webView.load(URLRequest(url: address))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.fail(CancellationError()) }
         }
     }
 
@@ -275,11 +321,80 @@ import WebKit
     private func cleanup() {
         guard !cleanedUp else { return }
         cleanedUp = true
+        cancelJavaScript()
         webView.navigationDelegate = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "piWidget")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "piSnapshot")
         webView.removeFromSuperview()
+    }
+
+    // MARK: the timer probe
+
+    /// Probes the widget frame's DOM for a visible countdown; nil when there is none, more than one, the viewport
+    /// is not a simple 1:1 frame, or the samples do not support a lift. Runs in an isolated content world so page
+    /// globals stay untouched (the DOM is shared, as it must be to measure it).
+    private func probeTimer() async -> (overlay: WidgetTimerOverlay, viewport: WidgetTimerProbe.Viewport)? {
+        guard let frame = widgetFrame,
+              let json = try? await callJavaScript(Self.timerProbe, in: frame),
+              let data = json.data(using: .utf8),
+              let probe = try? JSONDecoder().decode(WidgetTimerProbe.self, from: data),
+              let viewport = probe.viewport,
+              let overlay = WidgetTimerProbeRules.overlay(probe: probe, canvas: size) else { return nil }
+        return (overlay, viewport)
+    }
+
+    private func hideTimer(in frame: WKFrameInfo) async throws -> WidgetTimerHide {
+        let json = try await callJavaScript(Self.timerHide, in: frame)
+        guard let data = json.data(using: .utf8),
+              let hide = try? JSONDecoder().decode(WidgetTimerHide.self, from: data),
+              hide.ok else { throw Failure.notReady }
+        return hide
+    }
+
+    private func restoreTimer(in frame: WKFrameInfo) async {
+        _ = try? await callJavaScript(Self.timerRestore, in: frame)
+    }
+
+    /// Runs one script in the widget frame's isolated world and returns its string result. A cancelled task resumes
+    /// the waiter at once (the page may never answer a script while the web view is being torn down).
+    private func callJavaScript(_ body: String, in frame: WKFrameInfo) async throws -> String {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                jsContinuation = continuation
+                webView.callAsyncJavaScript(
+                    body, arguments: [:], in: frame, in: .defaultClient,
+                    completionHandler: { [weak self] result in self?.finishJavaScript(result) }
+                )
+            }
+        } onCancel: {
+            Task { @MainActor in self.cancelJavaScript() }
+        }
+    }
+
+    private func finishJavaScript(_ result: Result<Any, any Error>) {
+        guard let continuation = jsContinuation else { return }
+        jsContinuation = nil
+        switch result {
+        case .success(let value):
+            if let text = value as? String {
+                continuation.resume(returning: text)
+            } else {
+                continuation.resume(throwing: Failure.notReady)
+            }
+        case .failure(let error):
+            continuation.resume(throwing: error)
+        }
+    }
+
+    private func cancelJavaScript() {
+        guard let continuation = jsContinuation else { return }
+        jsContinuation = nil
+        continuation.resume(throwing: CancellationError())
     }
 
     private func checkReady() {
@@ -348,6 +463,7 @@ import WebKit
                   let body = message.body as? [String: Any],
                   body["kind"] as? String == "painted", !painted else { return }
             painted = true
+            widgetFrame = message.frameInfo
             checkReady()
             return
         }
@@ -459,4 +575,188 @@ import WebKit
         injectionTime: .atDocumentEnd,
         forMainFrameOnly: false
     )
+
+    // MARK: the timer probe scripts (run in the widget frame's default client world)
+
+    /// Finds one visible, unobscured, single-line leaf whose trimmed text is a `mm:ss` / `hh:mm:ss` countdown, then
+    /// samples it three times about a second apart (wall and monotonic times, element/text rects, computed style).
+    /// Returns a bounded JSON string; nothing but numbers/flags and the short candidate text leaves the page. The
+    /// element is remembered in this world's `globalThis` for the hide/restore calls; a page script never sees it.
+    private static let timerProbe = #"""
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const countdown = /^\d{1,2}:\d{2}(?::\d{2})?$/;
+        const number = (value) => {
+          const n = parseFloat(String(value));
+          return Number.isFinite(n) ? n : NaN;
+        };
+        const parseColor = (value) => {
+          const text = String(value || "").trim().toLowerCase();
+          let match = text.match(/^rgba?\(([^)]+)\)$/);
+          if (match) {
+            const parts = match[1].split(/[\s,\/]+/).filter(Boolean).map(Number);
+            if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
+              const alpha = parts.length > 3 && Number.isFinite(parts[3]) ? parts[3] : 1;
+              return [parts[0] / 255, parts[1] / 255, parts[2] / 255, alpha];
+            }
+          }
+          match = text.match(/^color\(srgb\s+([^)]+)\)$/);
+          if (match) {
+            const parts = match[1].split(/[\s\/]+/).filter(Boolean).map(Number);
+            if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
+              const alpha = parts.length > 3 && Number.isFinite(parts[3]) ? parts[3] : 1;
+              return [parts[0], parts[1], parts[2], alpha];
+            }
+          }
+          return null;
+        };
+        const rectOf = (r) => ({ x: r.x, y: r.y, w: r.width, h: r.height });
+        const styleOf = (el) => {
+          const cs = getComputedStyle(el);
+          const color = parseColor(cs.color);
+          const weight = Number(cs.fontWeight);
+          const fontSize = number(cs.fontSize);
+          const letterSpacing = cs.letterSpacing === "normal" ? 0 : number(cs.letterSpacing);
+          const opacity = number(cs.opacity);
+          const numeric = String(cs.fontVariantNumeric || "").toLowerCase();
+          const family = String(cs.fontFamily || "");
+          return {
+            fontSize,
+            fontWeight: Number.isFinite(weight) ? weight : 400,
+            letterSpacing,
+            opacity: Number.isFinite(opacity) ? opacity : 1,
+            color: color || [],
+            textAlign: String(cs.textAlign || "start").toLowerCase(),
+            direction: String(cs.direction || "ltr").toLowerCase(),
+            writingMode: String(cs.writingMode || "horizontal-tb").toLowerCase(),
+            whiteSpace: String(cs.whiteSpace || "").toLowerCase(),
+            tabular: numeric.includes("tabular-nums") || /mono/i.test(family),
+          };
+        };
+        const textRange = (el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = Array.from(range.getClientRects());
+          const rect = rectOf(range.getBoundingClientRect());
+          if (range.detach) range.detach();
+          return { rect, lines: rects.length };
+        };
+        const hidden = (el) => {
+          if (el.closest("[hidden]")) return true;
+          const cs = getComputedStyle(el);
+          if (cs.display === "none" || cs.visibility !== "visible") return true;
+          if (number(cs.opacity) <= 0.05) return true;
+          for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+            const pcs = getComputedStyle(parent);
+            if (pcs.display === "none" || pcs.visibility === "hidden" || pcs.visibility === "collapse") return true;
+            if (number(pcs.opacity) <= 0.05) return true;
+          }
+          for (let node = el; node && node !== document.documentElement; node = node.parentElement) {
+            const ncs = getComputedStyle(node);
+            if (ncs.transform && ncs.transform !== "none") return true;
+          }
+          return false;
+        };
+        const inspect = (el) => {
+          if (!el || !(el instanceof HTMLElement) || !el.isConnected) return null;
+          if (el.children.length !== 0) return null;
+          const tag = el.tagName;
+          if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEMPLATE" || tag === "NOSCRIPT") return null;
+          const text = String(el.textContent || "").trim();
+          if (!text || text.length > 12 || !countdown.test(text)) return null;
+          const pseudo = (value) => value && value !== "none" && value !== "normal" && value !== '\"\"' && value !== "''";
+          if (pseudo(getComputedStyle(el, "::before").content) || pseudo(getComputedStyle(el, "::after").content)) return null;
+          if (hidden(el)) return null;
+          const range = textRange(el);
+          if (range.lines !== 1) return null;
+          const element = rectOf(el.getBoundingClientRect());
+          if (!(element.w > 0 && element.h > 0 && range.rect.w > 0 && range.rect.h > 0)) return null;
+          if (element.x < -0.5 || element.y < -0.5 || element.x + element.w > window.innerWidth + 0.5 || element.y + element.h > window.innerHeight + 0.5) return null;
+          const cx = Math.min(window.innerWidth - 0.5, Math.max(0.5, range.rect.x + range.rect.w / 2));
+          const cy = Math.min(window.innerHeight - 0.5, Math.max(0.5, range.rect.y + range.rect.h / 2));
+          const top = document.elementFromPoint(cx, cy);
+          const unobscured = !!top && (top === el || el.contains(top));
+          return {
+            el, text, element, textRect: range.rect,
+            sample: {
+              text, t: Date.now(), mono: performance.now(),
+              rect: element, textRect: range.rect, style: styleOf(el),
+              visible: true, leaf: el.children.length === 0, singleLine: true, unobscured,
+            },
+          };
+        };
+        const found = [];
+        for (const el of Array.from(document.querySelectorAll("*"))) {
+          const candidate = inspect(el);
+          if (candidate) found.push(candidate);
+        }
+        if (found.length !== 1) {
+          return JSON.stringify({ status: found.length === 0 ? "none" : "ambiguous", candidates: found.length });
+        }
+        const el = found[0].el;
+        const samples = [];
+        for (let index = 0; index < 3; index += 1) {
+          if (index > 0) await sleep(1050);
+          const current = inspect(el);
+          if (!current || current.el !== el || !current.sample.unobscured) {
+            return JSON.stringify({ status: "unstable", candidates: 1 });
+          }
+          samples.push(current.sample);
+        }
+        globalThis.__pimTimer = el;
+        const vv = window.visualViewport;
+        return JSON.stringify({
+          status: "candidate",
+          candidates: 1,
+          viewport: {
+            width: window.innerWidth, height: window.innerHeight,
+            scale: vv ? vv.scale : 1,
+            offsetLeft: vv ? vv.offsetLeft : 0,
+            offsetTop: vv ? vv.offsetTop : 0,
+            scrollX: window.scrollX, scrollY: window.scrollY,
+            dpr: window.devicePixelRatio || 1,
+          },
+          samples,
+        });
+        """#
+
+    /// Suppresses only the remembered leaf's text paint (transparent glyphs, no text shadow, caret off) and returns
+    /// the element's rect before and after the change, after two animation frames (or 150 ms). Layout, background
+    /// and the card stay untouched; the swift side restores the inline styles and audits the capture.
+    private static let timerHide = #"""
+        const el = globalThis.__pimTimer;
+        if (!el || !el.isConnected) return JSON.stringify({ ok: false });
+        const rect = (r) => ({ x: r.x, y: r.y, w: r.width, h: r.height });
+        const before = rect(el.getBoundingClientRect());
+        const props = ["color", "-webkit-text-fill-color", "text-shadow", "caret-color"];
+        globalThis.__pimTimerSaved = props.map((name) => ({
+          name,
+          value: el.style.getPropertyValue(name),
+          priority: el.style.getPropertyPriority(name),
+        }));
+        el.style.setProperty("color", "transparent", "important");
+        el.style.setProperty("-webkit-text-fill-color", "transparent", "important");
+        el.style.setProperty("text-shadow", "none", "important");
+        el.style.setProperty("caret-color", "transparent", "important");
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (!done) { done = true; resolve(); } };
+          requestAnimationFrame(() => requestAnimationFrame(finish));
+          setTimeout(finish, 150);
+        });
+        return JSON.stringify({ ok: true, before, after: rect(el.getBoundingClientRect()) });
+        """#
+
+    /// Restores the inline styles `timerHide` saved, so the page's own DOM is left as it was before the capture.
+    private static let timerRestore = #"""
+        const el = globalThis.__pimTimer;
+        const saved = globalThis.__pimTimerSaved;
+        if (el && saved) {
+          for (const item of saved) {
+            if (item.value) el.style.setProperty(item.name, item.value, item.priority);
+            else el.style.removeProperty(item.name);
+          }
+        }
+        globalThis.__pimTimerSaved = null;
+        return JSON.stringify({ ok: true });
+        """#
 }

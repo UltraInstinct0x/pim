@@ -73,13 +73,17 @@ struct SessionWidgetEntryView: View {
 
     var body: some View {
         Group {
-            if let snapshot = snapshotImage {
-                Image(uiImage: snapshot)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .privacySensitive()
+            if let content = snapshotContent, let snapshot = UIImage(data: content.image) {
+                // A lifted countdown: the hidden-digits PNG under a native timer text in the DOM slot. Without an
+                // overlay (or if the masked PNG/geometry is unusable) the full snapshot is drawn as before.
+                SnapshotTimerView(
+                    image: snapshot,
+                    overlay: content.overlay,
+                    maskedImage: content.masked.flatMap { UIImage(data: $0) },
+                    design: WidgetSnapshotRules.size(for: familyName) ?? WidgetSnapshotRules.small,
+                    now: entry.date
+                )
+                .privacySensitive()
             } else {
                 fallback.padding(WidgetSnapshotRules.fallbackPadding)
             }
@@ -90,10 +94,9 @@ struct SessionWidgetEntryView: View {
 
     /// The PNG the app rendered for the shown source's exact version/revision and this family, when it has one (never
     /// a stale one: a mismatch falls back to the Genui view until the app renders the new state).
-    private var snapshotImage: UIImage? {
-        guard let source = shownSource,
-              let data = WidgetSnapshotStore.shared.imageData(for: source, family: familyName) else { return nil }
-        return UIImage(data: data)
+    private var snapshotContent: SnapshotContent? {
+        guard let source = shownSource else { return nil }
+        return WidgetSnapshotStore.shared.content(for: source, family: familyName)
     }
 
     /// The Genui drawing (or an empty/missing note): used until a snapshot exists and for native-mode sources.
@@ -123,7 +126,7 @@ struct SessionWidgetEntryView: View {
     /// (gradient, colour or App Group image); everything else keeps Pim's canvas. A snapshot is opaque HTML rendered at
     /// the widget's size: nothing is painted behind it.
     @ViewBuilder private var containerBackground: some View {
-        if snapshotImage != nil {
+        if snapshotContent != nil {
             Color.clear
         } else if let source = shownSource {
             let spec = parsed(source)
@@ -200,6 +203,99 @@ struct SessionWidgetEntryView: View {
     private func parsed(_ source: WidgetSource) -> GenuiWidgetSpec {
         var reader = GenuiWidgetReader()
         return reader.spec(source.spec)
+    }
+}
+
+/// Draws a snapshot full-bleed and, when the app lifted a countdown from the HTML, the timer text natively in the
+/// DOM slot: the image and the overlay share one scale/offset (scaled-to-fill centred), so the digits stay on the
+/// slot at every widget size. The timer advances with WidgetKit's `Text(timerInterval:)` — no timeline reloads.
+private struct SnapshotTimerView: View {
+    let image: UIImage
+    let overlay: WidgetTimerOverlay?
+    let maskedImage: UIImage?
+    let design: CGSize
+    let now: Date
+
+    private var lift: (overlay: WidgetTimerOverlay, rect: CGRect)? {
+        guard let overlay, overlay.valid(for: design), maskedImage != nil else { return nil }
+        return (overlay, overlay.rect.cgRect)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let scale = max(geo.size.width / design.width, geo.size.height / design.height)
+            let originX = (geo.size.width - design.width * scale) / 2
+            let originY = (geo.size.height - design.height * scale) / 2
+            ZStack(alignment: .topLeading) {
+                if let lifted = lift, let maskedImage {
+                    imageView(maskedImage, size: geo.size)
+                    timerText(lifted.overlay, scale: scale)
+                        .frame(
+                            width: lifted.rect.width * scale,
+                            height: lifted.rect.height * scale,
+                            alignment: alignment(lifted.overlay.align)
+                        )
+                        .offset(
+                            x: originX + lifted.rect.minX * scale,
+                            y: originY + lifted.rect.minY * scale
+                        )
+                } else {
+                    imageView(image, size: geo.size)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipped()
+        }
+    }
+
+    private func imageView(_ image: UIImage, size: CGSize) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .clipped()
+    }
+
+    /// The native timer: counts down locally while visible and freezes at 00:00 once the estimated target passed.
+    @ViewBuilder private func timerText(_ overlay: WidgetTimerOverlay, scale: CGFloat) -> some View {
+        let target = overlay.target
+        let text: Text = target > now
+            ? Text(timerInterval: min(now, target)...target, countsDown: true, showsHours: overlay.showsHours)
+            : Text(overlay.showsHours ? "00:00:00" : "00:00")
+        text
+            .font(.system(size: CGFloat(overlay.fontSize) * scale, weight: weight(overlay.fontWeight)))
+            .monospacedDigit()
+            .tracking(CGFloat(overlay.letterSpacing) * scale)
+            .foregroundStyle(overlayColor(overlay.color))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private func alignment(_ align: WidgetTimerOverlay.Align) -> Alignment {
+        switch align {
+        case .leading: Alignment(horizontal: .leading, vertical: .center)
+        case .center: .center
+        case .trailing: Alignment(horizontal: .trailing, vertical: .center)
+        }
+    }
+
+    private func overlayColor(_ color: WidgetTimerOverlay.Color) -> Color {
+        Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
+    }
+
+    /// The closest system font weight to the sampled CSS weight (100...900).
+    private func weight(_ value: Int) -> Font.Weight {
+        switch value {
+        case ..<150: .ultraLight
+        case ..<250: .thin
+        case ..<350: .light
+        case ..<450: .regular
+        case ..<550: .medium
+        case ..<650: .semibold
+        case ..<750: .bold
+        case ..<850: .heavy
+        default: .black
+        }
     }
 }
 
