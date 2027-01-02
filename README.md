@@ -21,7 +21,7 @@ Your agents, chats and files stay on your Mac. The app does nothing without Pi R
 
 - **See what needs you** first: answer your agents' questions right on Home
 - **Widgets** on the Home Screen: what needs you and what is working, at a glance
-- **Run many at once:** what each session does now, its subagents, and one message, stop or move for several
+- **Run many at once:** what each session does now, its threads (subagents grouped, archived or restored, with their last reports) and the other agents writing there, and one message, stop or move for several
 - **A chief**, if you want one: an agent that hands work to sessions across your spaces and checks what comes back
 - **Ask Pi** by typing or talking, from Home, a space, Siri or the Action button
 - **Follow the work live**: every command, file and edit, with its output or changed lines on a tap
@@ -263,6 +263,7 @@ once use more of your model budget.
 | `POST questions/:id/answer` `{ text }`, `decline` | answers a question |
 | `POST chief` `{ spaces }` | makes the chief, or lets it into more spaces |
 | `GET sessions/:id/agents` | its subagents not archived (`agents`) and archived (`archived`), and whether the person may archive them (`canArchive`); `?agent=` on a session reads one |
+| `GET sessions/:id/threads` | its main conversation's model (`main`, `mainModel`) and its subagent threads (not archived and archived) with fork, model and failed reason in words, plus `canArchive` |
 | `POST sessions/:id/agents/:conversation/archive` `{ archived }` | archives a subagent, or restores it (`archived: false`) |
 | `POST sessions/:id/agents/archive-all` | archives every finished subagent (done or failed) |
 | `POST sessions` `{ place?, text?, name?, model?, requestId }` | starts a session |

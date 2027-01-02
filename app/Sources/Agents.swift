@@ -1,29 +1,24 @@
 import SwiftUI
+import UIKit
 
-/// Above the message box: how many subagents the session has (the ones not archived), and how many work. When none
-/// is left unarchived but some are archived, it stays, counting them, so the archived ones can still be restored from
-/// the sheet.
-struct AgentsBar: View {
-    let agents: [Agent]
-    var archived: [Agent] = []
+/// Above the message box: how many subagent threads the session has (the ones not archived), how many work, and how
+/// many failed; its press opens the Threads sheet. Shown only while a thread is not archived.
+struct ThreadsCapsule: View {
+    let list: ThreadList
     let onOpen: () -> Void
 
     var body: some View {
-        let working = agents.filter { $0.state == .working }
-        let active = agents.isEmpty ? archived : (working.isEmpty ? agents : working)
+        let active = list.threads
+        let working = list.working
+        let shown = working.isEmpty ? active : working
         Button(action: onOpen) {
             HStack(spacing: 10) {
                 HStack(spacing: -7) {
-                    ForEach(active.prefix(4)) { agent in
-                        Glyph(agent.name, size: 18).padding(4).background(Color(.systemBackground), in: .circle)
+                    ForEach(shown.prefix(4)) { thread in
+                        Glyph(thread.name, size: 18).padding(4).background(Color(.systemBackground), in: .circle)
                     }
                 }
-                if agents.isEmpty {
-                    Text(archived.count == 1 ? "1 archived" : "\(archived.count) archived").fontWeight(.medium)
-                } else {
-                    Text("^[\(agents.count) agent](inflect: true)").fontWeight(.medium)
-                    if !working.isEmpty { Text("\(working.count) working").foregroundStyle(.secondary) }
-                }
+                Text(list.summary).fontWeight(.medium).lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.up").font(.pi(.footnote).weight(.semibold)).foregroundStyle(.secondary)
             }
@@ -36,18 +31,26 @@ struct AgentsBar: View {
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 14)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Shows the session’s subagents")
+        .accessibilityLabel(Text(list.summary))
+        .accessibilityHint("Shows the session’s threads")
     }
 }
 
-/// A session's subagents, each a way into what it does: the ones not archived, with Archive per row (Stop while one
-/// works) and Archive all for the finished ones; the archived ones in a fold (closed at first), with Restore. As Pi
-/// Roam's page draws them: Archive all takes the done and failed ones, never one at work.
-struct AgentsSheet: View {
+/// A session's threads: its subagents grouped as Pi Roam's page groups them (Failed, Running, Done, then the archived
+/// ones behind a fold), with Archive/Restore (Archive all done for the finished ones), a name filter from eight rows,
+/// each row's last report preview and a way into its transcript. Under them, the other agents and conversations that
+/// wrote in the session's chat ("Other agents here"). An older plugin's list works the same without the extra fields
+/// and archive actions.
+struct ThreadsSheet: View {
     let session: String
-    @State private var list: AgentList
+    /// The session's chat as loaded: thread previews and "Other agents here" come from it.
+    let items: [Item]
+    /// Called whenever the sheet reads a newer thread list, so the session's capsule keeps in step.
+    var onChange: ((ThreadList) -> Void)? = nil
+    @State private var list: ThreadList
+    @State private var query = ""
     @State private var showsArchived = false
-    /// The subagents whose archive or restore is under way: their controls wait.
+    /// The threads whose archive or restore is under way: their controls wait.
     @State private var busy: Set<String> = []
     @State private var archivingAll = false
     @State private var error: String?
@@ -55,46 +58,95 @@ struct AgentsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.open) private var open
 
-    init(list: AgentList, session: String) {
+    init(list: ThreadList, items: [Item], session: String, onChange: ((ThreadList) -> Void)? = nil) {
         self.session = session
+        self.items = items
+        self.onChange = onChange
         _list = State(initialValue: list)
     }
+
+    private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var shown: [AgentThread] { list.threads.filter(matches) }
+    private var shownArchived: [AgentThread] { list.archivedThreads.filter(matches) }
+    private var failed: [AgentThread] { shown.filter { $0.group == .failed } }
+    private var running: [AgentThread] { shown.filter { $0.group == .running } }
+    private var done: [AgentThread] { shown.filter { $0.group == .done } }
+    private var others: [OtherAgent] {
+        OtherAgents.derive(items: items, session: session, threads: list.threads + list.archivedThreads)
+    }
+    /// From eight rows on (or while a name is typed) a filter narrows the list by name.
+    private var showsFilter: Bool { list.threads.count + list.archivedThreads.count >= 8 || !needle.isEmpty }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(list.agents) { agent in
-                    row(agent)
+                if list.threads.isEmpty, list.archivedThreads.isEmpty, others.isEmpty, error == nil {
+                    ContentUnavailableView(
+                        "No threads yet",
+                        systemImage: "bubble.left.and.bubble.right",
+                        description: Text("Subagents this session starts appear here.")
+                    )
+                    .listRowSeparator(.hidden)
                 }
-                if !list.archivedAgents.isEmpty {
+                if showsFilter {
+                    TextField("Filter by name", text: $query)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .listRowSeparator(.hidden)
+                }
+                if !failed.isEmpty {
+                    Section("Failed") {
+                        ForEach(failed) { threadRow($0) }
+                    }
+                }
+                if !running.isEmpty {
+                    Section("Running") {
+                        ForEach(running) { threadRow($0) }
+                    }
+                }
+                if !done.isEmpty {
+                    Section {
+                        ForEach(done) { threadRow($0) }
+                    } header: {
+                        HStack(spacing: 8) {
+                            Text("Done")
+                            Spacer(minLength: 8)
+                            if list.canArchiveThreads, list.finished.count >= 2, needle.isEmpty {
+                                if archivingAll {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Button("Archive all done") { archiveAll() }
+                                        .font(.pi(.footnote).weight(.medium))
+                                        .textCase(nil)
+                                        .disabled(archivingAll)
+                                }
+                            }
+                        }
+                    }
+                }
+                if !list.archivedThreads.isEmpty {
                     archivedSection
+                }
+                if !others.isEmpty {
+                    otherSection
                 }
                 if let error {
                     Notice(text: error)
                         .listRowSeparator(.hidden)
                 }
             }
-            .navigationTitle("Agents")
+            .navigationTitle("Threads")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if list.canArchiveAgents, !list.finished.isEmpty {
-                        if archivingAll {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Button("Archive all") { archiveAll() }
-                                .accessibilityHint("Archives the finished subagents")
-                        }
-                    }
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
-            // Follows while the sheet stays open, so a subagent starting or finishing shows as it happens.
+            // Follows while the sheet stays open, so a thread starting or finishing shows as it happens.
             .task {
+                await reload()
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(list.agents.contains { $0.state == .working } ? 2 : 6))
+                    try? await Task.sleep(for: .seconds(list.working.isEmpty ? 6 : 2))
                     if Task.isCancelled { return }
                     await reload()
                 }
@@ -103,43 +155,49 @@ struct AgentsSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    /// One subagent not archived: its press opens it; Archive (with Restore's role) and Stop (while it works) in its
-    /// swipe actions and long-press menu.
-    private func row(_ agent: Agent) -> some View {
-        let pending = busy.contains(agent.id) || archivingAll
-        return Button {
+    private func matches(_ thread: AgentThread) -> Bool {
+        let words = needle.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return true }
+        return words.allSatisfy { thread.name.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// One thread not archived: its press opens its transcript; Archive and Stop (while it works) in its swipe
+    /// actions and long-press menu, with Open and Copy name.
+    private func threadRow(_ thread: AgentThread) -> some View {
+        let pending = busy.contains(thread.conversation) || archivingAll
+        let report = ThreadPreview.lastItem(for: thread.conversation, in: items)
+        let openThread = {
             dismiss()
-            open(.agent(agent, session: session))
-        } label: {
-            rowLabel(agent, pending: pending)
+            open(.conversation(session: session, conversation: thread.conversation, name: thread.name))
+        }
+        return Button(action: openThread) {
+            rowLabel(thread, report: report, pending: pending)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(agent.name), \(status(agent))")
+        .accessibilityLabel(spoken(thread, report: report, archived: false))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if list.canArchiveAgents {
-                Button("Archive", systemImage: "archivebox") { archive(agent, true) }
+            if list.canArchiveThreads {
+                Button("Archive", systemImage: "archivebox") { archive(thread, true) }
                     .disabled(pending)
             }
-            if agent.state == .working {
-                Button("Stop", systemImage: "stop.fill", role: .destructive) {
-                    Task { await model.change { try await $0.stop(session, agent: agent.id) } }
-                }
-                .disabled(pending)
+            if thread.isWorking {
+                Button("Stop", systemImage: "stop.fill", role: .destructive) { stop(thread) }
+                    .disabled(pending)
             }
         }
         .contextMenu {
-            if agent.state == .working {
-                Button("Stop", systemImage: "stop.fill") {
-                    Task { await model.change { try await $0.stop(session, agent: agent.id) } }
-                }
+            Button("Open \(thread.name)", systemImage: "arrow.up.forward.app", action: openThread)
+            if thread.isWorking {
+                Button("Stop", systemImage: "stop.fill") { stop(thread) }
             }
-            if list.canArchiveAgents {
-                Button("Archive", systemImage: "archivebox") { archive(agent, true) }
+            if list.canArchiveThreads {
+                Button("Archive", systemImage: "archivebox") { archive(thread, true) }
             }
+            Button("Copy name", systemImage: "doc.on.doc") { UIPasteboard.general.string = thread.name }
         }
     }
 
-    /// The archived subagents behind a fold that starts closed, with how many there are on its line.
+    /// The archived threads behind a fold that starts closed, with how many there are on its line.
     private var archivedSection: some View {
         Section {
             Button {
@@ -151,7 +209,7 @@ struct AgentsSheet: View {
                         .foregroundStyle(.secondary)
                     Text("Archived").fontWeight(.medium)
                     Spacer(minLength: 8)
-                    Text("\(list.archivedAgents.count)").foregroundStyle(.secondary)
+                    Text("\(list.archivedThreads.count)").foregroundStyle(.secondary)
                     Image(systemName: "chevron.right")
                         .font(.pi(.footnote).weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -163,72 +221,177 @@ struct AgentsSheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Archived")
             .accessibilityValue(showsArchived ? "Open" : "Closed")
-            .accessibilityHint(showsArchived ? "Hides archived subagents" : "Shows archived subagents")
+            .accessibilityHint(showsArchived ? "Hides archived threads" : "Shows archived threads")
             if showsArchived {
-                ForEach(list.archivedAgents) { agent in
-                    archivedRow(agent)
-                }
+                ForEach(shownArchived) { archivedRow($0) }
             }
         }
     }
 
-    /// One archived subagent: its press opens it; Restore brings it back among the active ones.
-    private func archivedRow(_ agent: Agent) -> some View {
-        let pending = busy.contains(agent.id) || archivingAll
-        return Button {
+    /// One archived thread: its press opens its transcript; Restore brings it back among the active ones.
+    private func archivedRow(_ thread: AgentThread) -> some View {
+        let pending = busy.contains(thread.conversation) || archivingAll
+        let report = ThreadPreview.lastItem(for: thread.conversation, in: items)
+        let openThread = {
             dismiss()
-            open(.agent(agent, session: session))
-        } label: {
-            rowLabel(agent, pending: pending)
+            open(.conversation(session: session, conversation: thread.conversation, name: thread.name))
+        }
+        return Button(action: openThread) {
+            rowLabel(thread, report: report, pending: pending)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(agent.name), archived, \(status(agent))")
+        .accessibilityLabel(spoken(thread, report: report, archived: true))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if list.canArchiveAgents {
-                Button("Restore", systemImage: "arrow.uturn.backward") { archive(agent, false) }
+            if list.canArchiveThreads {
+                Button("Restore", systemImage: "arrow.uturn.backward") { archive(thread, false) }
                     .disabled(pending)
             }
         }
         .contextMenu {
-            if list.canArchiveAgents {
-                Button("Restore", systemImage: "arrow.uturn.backward") { archive(agent, false) }
+            Button("Open \(thread.name)", systemImage: "arrow.up.forward.app", action: openThread)
+            if list.canArchiveThreads {
+                Button("Restore", systemImage: "arrow.uturn.backward") { archive(thread, false) }
+            }
+            Button("Copy name", systemImage: "doc.on.doc") { UIPasteboard.general.string = thread.name }
+        }
+    }
+
+    /// The other senders in the chat: another session's agent (a chief, a bot) or a conversation that is no thread
+    /// the session lists. Pressing one opens its session or conversation.
+    private var otherSection: some View {
+        Section("Other agents here (\(others.count))") {
+            ForEach(others) { other in
+                Button {
+                    dismiss()
+                    switch other.target {
+                    case .session(let id):
+                        open(.session(id: id, name: other.name))
+                    case .conversation(let session, let conversation):
+                        open(.conversation(session: session, conversation: conversation, name: other.name))
+                    }
+                } label: {
+                    HStack(alignment: .top, spacing: 14) {
+                        Glyph(other.name)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(other.name).fontWeight(.semibold).lineLimit(1)
+                            if !other.preview.isEmpty {
+                                Text(other.preview)
+                                    .font(.pi(.footnote))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 6)
+                        if other.at > 0 {
+                            Text(Date(timeIntervalSince1970: other.at / 1000).ago)
+                                .font(.pi(.footnote))
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.pi(.caption).weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(other.name), other agent here\(other.preview.isEmpty ? "" : ", \(other.preview)")")
             }
         }
     }
 
-    private func rowLabel(_ agent: Agent, pending: Bool) -> some View {
-        HStack(spacing: 14) {
-            Glyph(agent.name)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(agent.name).fontWeight(.semibold).lineLimit(1)
-                Text(status(agent)).font(.pi(.subheadline)).foregroundStyle(agent.state == .failed ? .red : .secondary)
+    private func rowLabel(_ thread: AgentThread, report: Item?, pending: Bool) -> some View {
+        let preview = ThreadPreview.text(report?.text ?? "")
+        return HStack(alignment: .top, spacing: 14) {
+            Glyph(thread.name)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(thread.name).fontWeight(.semibold).lineLimit(1)
+                    if thread.forked == true {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.pi(.caption))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Forked from the main conversation")
+                    }
+                    if let model = thread.modelLabel(main: list.mainModel) {
+                        Text(model)
+                            .font(.pi(.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    time(thread)
+                }
+                Text(status(thread, report: report))
+                    .font(.pi(.subheadline))
+                    .foregroundStyle(thread.state == .failed ? .red : .secondary)
+                    .lineLimit(2)
+                if !preview.isEmpty {
+                    Text(preview)
+                        .font(.pi(.footnote))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
-            Spacer(minLength: 8)
-            if pending || agent.state == .working { ProgressView().controlSize(.small) }
+            if pending { ProgressView().controlSize(.small) }
         }
         .frame(minHeight: 44)
         .contentShape(.rect)
     }
 
-    /// The subagent's state in words: what it does now, or how it ended.
-    private func status(_ agent: Agent) -> String {
-        switch agent.state {
-        case .working: agent.doing?.words ?? "Working"
-        case .failed: "Failed"
-        case .stopped: "Stopped"
-        case .idle: "Done \(Date(timeIntervalSince1970: agent.touchedAt / 1000).ago)"
+    /// While it works, the working mark and how long it has run; else how long since its last activity.
+    @ViewBuilder private func time(_ thread: AgentThread) -> some View {
+        if thread.isWorking {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                if let since = thread.doing?.since, since > 0 {
+                    Text(ThreadCopy.elapsed(since: since))
+                        .font(.pi(.footnote).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else if thread.touchedAt > 0 {
+            Text(Date(timeIntervalSince1970: thread.touchedAt / 1000).ago)
+                .font(.pi(.footnote))
+                .foregroundStyle(.secondary)
         }
     }
 
-    /// Archives (`archived`) or restores subagent `agent`, then reads the list again; a refusal (a name another
+    /// The thread's state in words: what it does now, or how it ended (its failed reason, stopped or done).
+    private func status(_ thread: AgentThread, report: Item?) -> String {
+        switch thread.state {
+        case .working:
+            return thread.doing?.words ?? "Working"
+        case .failed:
+            if let why = thread.failedReason, !why.isEmpty { return "Failed · \(why)" }
+            return "Failed"
+        case .stopped:
+            return "Stopped"
+        case .idle:
+            if thread.touchedAt == 0 { return "Starting" }
+            return report?.outcome == .stopped ? "Stopped" : "Done"
+        }
+    }
+
+    private func spoken(_ thread: AgentThread, report: Item?, archived: Bool) -> String {
+        var parts = [thread.name]
+        if archived { parts.append("archived") }
+        parts.append(status(thread, report: report))
+        if thread.forked == true { parts.append("forked") }
+        let preview = ThreadPreview.text(report?.text ?? "")
+        if !preview.isEmpty { parts.append(preview) }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Archives (`archived`) or restores thread `thread`, then reads the list again; a refusal (a name another
     /// subagent took meanwhile, say) shows in the sheet.
-    private func archive(_ agent: Agent, _ archived: Bool) {
-        guard !busy.contains(agent.id), !archivingAll else { return }
-        busy.insert(agent.id)
+    private func archive(_ thread: AgentThread, _ archived: Bool) {
+        guard !busy.contains(thread.conversation), !archivingAll else { return }
+        busy.insert(thread.conversation)
         Task {
-            defer { busy.remove(agent.id) }
+            defer { busy.remove(thread.conversation) }
             do {
-                try await model.client.archive(agent: agent.id, of: session, archived: archived)
+                try await model.client.archive(agent: thread.conversation, of: session, archived: archived)
                 error = nil
             } catch {
                 self.error = error.localizedDescription
@@ -238,7 +401,7 @@ struct AgentsSheet: View {
         }
     }
 
-    /// Archives every finished subagent (done or failed), in one call of the plugin's route.
+    /// Archives every finished thread (done or failed), in one call of the plugin's route.
     private func archiveAll() {
         guard !archivingAll else { return }
         archivingAll = true
@@ -255,10 +418,19 @@ struct AgentsSheet: View {
         }
     }
 
-    /// Reads the agent list again; a failure keeps the one shown.
+    /// Stops a working thread.
+    private func stop(_ thread: AgentThread) {
+        Task {
+            await model.change { try await $0.stop(session, agent: thread.conversation) }
+            await reload()
+        }
+    }
+
+    /// Reads the thread list again; a failure keeps the one shown.
     private func reload() async {
-        if let now = try? await model.client.agents(of: session), now != list {
+        if let now = try? await model.client.threads(of: session), now != list {
             withAnimation(.snappy) { list = now }
+            onChange?(now)
         }
     }
 }

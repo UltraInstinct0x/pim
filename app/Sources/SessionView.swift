@@ -20,8 +20,8 @@ struct SessionView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
     @State private var finished = 0
-    @State private var agentList = AgentList()
-    @State private var showsAgents = false
+    @State private var threads = ThreadList()
+    @State private var showsThreads = false
 
     /// The composer's draft for this session (or subagent): where a Quote writes and what is typed stays while the
     /// app runs.
@@ -96,8 +96,8 @@ struct SessionView: View {
                         .glassEffect(.regular, in: .circle)
                         .transition(.scale.combined(with: .opacity))
                 }
-                if agent == nil, !agentList.agents.isEmpty || !agentList.archivedAgents.isEmpty {
-                    AgentsBar(agents: agentList.agents, archived: agentList.archivedAgents) { showsAgents = true }
+                if agent == nil, !threads.threads.isEmpty {
+                    ThreadsCapsule(list: threads) { showsThreads = true }
                 }
                 Composer(
                     prompt: agent == nil ? "Message Pi" : "Message \(name)",
@@ -121,7 +121,9 @@ struct SessionView: View {
         .navigationTitle(agent == nil ? transcript?.name ?? name : name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if agent == nil, let row = model.session(id) { SessionToolbarMenu(session: row) }
+            if agent == nil, let row = model.session(id) {
+                SessionToolbarMenu(session: row, onThreads: { showsThreads = true })
+            }
         }
         .toolbarVisibility(.hidden, for: .tabBar)
         .sensoryFeedback(.impact(weight: .light), trigger: sender.sent)
@@ -134,11 +136,16 @@ struct SessionView: View {
         .task(id: phase) {
             // A subagent has none of its own.
             while phase == .active && agent == nil && !Task.isCancelled {
-                if let now = try? await model.client.agents(of: id), now != agentList { withAnimation(.snappy) { agentList = now } }
-                try? await Task.sleep(for: .seconds(transcript?.working == true ? 2 : 10))
+                await refreshThreads()
+                let working = transcript?.working == true || !threads.working.isEmpty
+                try? await Task.sleep(for: .seconds(working ? 2 : 10))
             }
         }
-        .sheet(isPresented: $showsAgents) { AgentsSheet(list: agentList, session: id) }
+        .sheet(isPresented: $showsThreads) {
+            ThreadsSheet(list: threads, items: shown, session: id) { now in
+                withAnimation(.snappy) { threads = now }
+            }
+        }
         .onDisappear { model.saveDrafts() }
     }
 
@@ -153,7 +160,9 @@ struct SessionView: View {
         case .item(let item):
             ItemView(item: item, session: id, agent: agent, agentName: agent == nil ? nil : name, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "", onGenuiAction: genuiHandler)
         case .reports(let reports):
-            SubagentReportsRow(reports: reports, session: id, draftKey: draftKey, agent: agent)
+            SubagentReportsRow(reports: reports, session: id, draftKey: draftKey, agent: agent) {
+                Task { await refreshThreads() }
+            }
         case .notices(let notices):
             BotNoticesRow(notices: notices)
         }
@@ -235,6 +244,13 @@ struct SessionView: View {
                 seen = nil
                 try? await Task.sleep(for: .seconds(3))
             }
+        }
+    }
+
+    /// Reads the thread list again; a failure keeps the one shown.
+    private func refreshThreads() async {
+        if let now = try? await model.client.threads(of: id), now != threads {
+            withAnimation(.snappy) { threads = now }
         }
     }
 

@@ -362,6 +362,17 @@ nonisolated struct PiClient: Sendable {
         try await ask("GET", "sessions/\(id)/agents")
     }
 
+    /// Session `id`'s threads for the Threads sheet: its main model, the active and archived subagent threads
+    /// (each with its fork, model and failure reason when the plugin sends them) and whether the person may archive
+    /// them. An older plugin has no `/threads` route: its `/agents` list fills the same shape without the extras.
+    func threads(of id: String) async throws -> ThreadList {
+        do {
+            return try await ask("GET", "sessions/\(id)/threads")
+        } catch PiError.noPlugin {
+            return ThreadList(legacy: try await agents(of: id))
+        }
+    }
+
     /// Archives subagent `agent` of session `id`, or restores it (`archived: false`).
     func archive(agent: String, of id: String, archived: Bool) async throws {
         struct Body: Encodable { let archived: Bool }
