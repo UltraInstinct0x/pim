@@ -15,6 +15,7 @@ enum Notifier {
     static func forget(_ account: Account, remaining: [Account]) {
         UserDefaults.standard.removeObject(forKey: key(account.id))
         SessionWidgetStore.shared.forget(host: account.id)
+        WidgetSnapshotStore.shared.forget(host: account.id)
         UNUserNotificationCenter.current().setBadgeCount(badge(remaining))
     }
 

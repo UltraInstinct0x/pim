@@ -175,6 +175,7 @@ struct MainView: View {
             }
         }
         .onChange(of: phase) { _, now in
+            if now != .active { WidgetSnapshotRenderer.shared.cancel() }
             if now == .background {
                 Notifier.schedule()
                 for host in model.hosts {

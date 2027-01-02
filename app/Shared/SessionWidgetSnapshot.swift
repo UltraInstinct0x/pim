@@ -23,6 +23,10 @@ nonisolated struct WidgetSource: Codable, Equatable, Sendable, Identifiable {
     let title: String
     /// The widget families the manifest supports: `small`, `medium`, `large`.
     let families: [String]
+    /// How the Home Screen draws this source: `snapshot` (the default: the app renders the widget's HTML at the
+    /// family's size and the widget shows that PNG) or `native` (the manifest opted out; the resolved Genui spec
+    /// is drawn by the widget extension). Catalogs from older plugins lack it and read as `snapshot`.
+    let mode: String
     let version: Int
     let revision: Int
     /// The resolved Genui root (bindings already filled from the widget's state).
@@ -30,16 +34,73 @@ nonisolated struct WidgetSource: Codable, Equatable, Sendable, Identifiable {
     /// When the plugin resolved it, milliseconds since 1970 (the header's "saved" age).
     let savedAt: Double
 
+    /// The mode of a widget drawn from a snapshot of its HTML (the default).
+    static let snapshotMode = "snapshot"
+    /// The mode of a widget whose manifest opted out of snapshots: the Genui spec draws it natively.
+    static let nativeMode = "native"
+
+    init(
+        host: String,
+        id: String,
+        session: String,
+        sessionName: String,
+        name: String,
+        title: String,
+        families: [String],
+        version: Int,
+        revision: Int,
+        spec: GenuiWidgetValue,
+        savedAt: Double,
+        mode: String = WidgetSource.snapshotMode
+    ) {
+        self.host = host
+        self.id = id
+        self.session = session
+        self.sessionName = sessionName
+        self.name = name
+        self.title = title
+        self.families = families
+        self.version = version
+        self.revision = revision
+        self.spec = spec
+        self.savedAt = savedAt
+        self.mode = mode
+    }
+
     /// The source's identity across hosts and widgets, as AppIntents entities use it.
     var key: String { "\(host)/\(id)" }
     var saved: Date { Date(timeIntervalSince1970: savedAt / 1000) }
+
+    /// Whether the Home Screen draws a snapshot of the widget's HTML rather than the resolved Genui spec.
+    var usesSnapshot: Bool { mode != WidgetSource.nativeMode }
 
     /// Everything a widget draws or a picker shows; a difference in this alone is worth a reload. `savedAt` is left
     /// out: the header's relative age updates when a real change reloads, not on every refresh.
     func drawsSame(as other: WidgetSource) -> Bool {
         host == other.host && id == other.id && session == other.session && sessionName == other.sessionName
-            && name == other.name && title == other.title && families == other.families
+            && name == other.name && title == other.title && families == other.families && mode == other.mode
             && version == other.version && revision == other.revision && spec == other.spec
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case host, id, session, sessionName, name, title, families, version, revision, spec, savedAt, mode
+    }
+
+    /// Catalogs written before `mode` existed lack the key: they read as snapshot mode, the default.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        host = try container.decode(String.self, forKey: .host)
+        id = try container.decode(String.self, forKey: .id)
+        session = try container.decode(String.self, forKey: .session)
+        sessionName = try container.decode(String.self, forKey: .sessionName)
+        name = try container.decode(String.self, forKey: .name)
+        title = try container.decode(String.self, forKey: .title)
+        families = try container.decode([String].self, forKey: .families)
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? WidgetSource.snapshotMode
+        version = try container.decode(Int.self, forKey: .version)
+        revision = try container.decode(Int.self, forKey: .revision)
+        spec = try container.decode(GenuiWidgetValue.self, forKey: .spec)
+        savedAt = try container.decode(Double.self, forKey: .savedAt)
     }
 
     var supportsSmall: Bool { families.contains("small") }
@@ -55,6 +116,8 @@ nonisolated struct WidgetSourcePayload: Decodable, Equatable, Sendable {
     let name: String
     let title: String
     let families: [String]
+    /// Absent from an older plugin's answer: snapshot mode, the default.
+    let mode: String?
     let version: Int
     let revision: Int
     let spec: GenuiWidgetValue
@@ -72,7 +135,8 @@ nonisolated struct WidgetSourcePayload: Decodable, Equatable, Sendable {
             version: version,
             revision: revision,
             spec: spec,
-            savedAt: updatedAt
+            savedAt: updatedAt,
+            mode: mode ?? WidgetSource.snapshotMode
         )
     }
 }

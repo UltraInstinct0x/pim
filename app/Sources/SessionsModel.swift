@@ -206,6 +206,8 @@ final class SessionsModel {
         cache.clear()
         WidgetStore.shared.forget(client.account)
         SessionWidgetStore.shared.forget(host: client.account.id)
+        WidgetSnapshotRenderer.shared.cancel(host: client.account.id)
+        WidgetSnapshotStore.shared.forget(host: client.account.id)
         sources = []
         lastSourcesAt = .distantPast
         sourcesSessionKey = []
@@ -252,6 +254,9 @@ final class SessionsModel {
             guard !signedOut, !Task.isCancelled else { return }
             sources = next
             SessionWidgetStore.shared.replaceSources(host: client.account.id, with: next)
+            // Snapshots follow the catalog: stale ones go, and the renderer (foreground only) captures what changed.
+            WidgetSnapshotStore.shared.keep(host: client.account.id, sources: next)
+            WidgetSnapshotRenderer.shared.update(sources: next, client: client)
         } catch PiError.signedOut {
             signedOut = true
         } catch {
@@ -271,6 +276,8 @@ final class SessionsModel {
             let merged = existing.filter { $0.session != session } + found
             sources = merged
             SessionWidgetStore.shared.replaceSources(host: client.account.id, with: merged)
+            WidgetSnapshotStore.shared.keep(host: client.account.id, sources: merged)
+            WidgetSnapshotRenderer.shared.update(sources: merged, client: client)
         } catch PiError.signedOut {
             signedOut = true
         } catch {

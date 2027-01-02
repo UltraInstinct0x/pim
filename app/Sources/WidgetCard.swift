@@ -615,15 +615,6 @@ private struct WidgetWebView: UIViewRepresentable {
             if abs(next - height.wrappedValue) > 0.5 { height.wrappedValue = next }
         }
 
-        /// Whether `url` is a frame of the widgets plugin's route on the same Pi as `loaded`: the only subframe a
-        /// host page loads (its iframe).
-        static func isFrameAddress(_ url: URL, like loaded: URL?) -> Bool {
-            guard let loaded,
-                  let ac = URLComponents(url: url.absoluteURL, resolvingAgainstBaseURL: true),
-                  let bc = URLComponents(url: loaded.absoluteURL, resolvingAgainstBaseURL: true) else { return false }
-            return WidgetCardRules.sameOrigin(ac, bc) && ac.percentEncodedPath.hasPrefix("/x/pi.html-widgets/frame/")
-        }
-
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
             // Hosted: the host page stays on the one address its token was signed for, and its iframe may load only
@@ -635,7 +626,7 @@ private struct WidgetWebView: UIViewRepresentable {
                 }
                 // A frame's initial empty document before its route loads is fine; anything else must be the route.
                 if url.absoluteString == "about:blank" { return .allow }
-                return Self.isFrameAddress(url, like: loaded) ? .allow : .cancel
+                return WidgetCardRules.isFrameAddress(url, like: loaded) ? .allow : .cancel
             }
             guard WidgetCardRules.sameAddress(url, loaded) else { return .cancel }
             return .allow
