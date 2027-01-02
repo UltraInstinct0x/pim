@@ -203,6 +203,7 @@ it("scopes generated paths to the session's uploads folder and drops malformed r
 	assert.equal(scopedUploadPath("/home/ubuntu/.local/share/pi/uploads/s1/a.jpg", "s1"), true);
 	assert.equal(scopedUploadPath("/home/ubuntu/.local/share/pi/uploads/s2/a.jpg", "s1"), false);
 	assert.equal(scopedUploadPath("/home/ubuntu/.local/share/pi/uploads/s1/../s1/a.jpg", "s1"), false);
+	assert.equal(scopedUploadPath("/home/ubuntu/.local/share/pi/uploads/s1/nested/a.jpg", "s1"), false);
 	assert.equal(scopedUploadPath("/home/ubuntu/Developer/pima/a.jpg", "s1"), false);
 	assert.equal(scopedUploadPath("/etc/passwd", "s1"), false);
 
@@ -316,6 +317,61 @@ it("does not show generated pictures twice: their raw blocks stay out of the ste
 	assert.equal(steps.steps[0]?.imageCount, undefined);
 	assert.equal(ordinaryResultImages(settled, CODEMODE_TOOL).length, 0);
 	assert.equal(detailOf([script, settled], "call_script")?.images, undefined);
-	// The raw codemode block is not an askable part either (already shown as its generated file).
-	assert.deepEqual(displayableEntryImages(settled), []);
+	// The raw block is still an askable part of that exact entry (ref-matched): a read that couldn't resolve the
+	// machine falls back to showing it, so the route must serve it.
+	assert.deepEqual(displayableEntryImages(settled).map((image) => image.id), ["e-61-0-1"]);
+});
+
+it("falls back to a codemode result's own image blocks when no saved file can be addressed", () => {
+	const path = "/home/ubuntu/.local/share/pi/uploads/s1/made.png";
+	const script = call(70, "call_script", CODEMODE_TOOL, { code: "image(block)" });
+	const settled = result(
+		71,
+		"call_script",
+		CODEMODE_TOOL,
+		[{ type: "text", text: "Script completed" }, picture(71, 1)],
+		{
+			calls: [
+				{ id: 1, name: GENERATE_TOOL, args: "{}", status: "ok", subject: { images: [{ path, mimeType: "image/png" }] } },
+			],
+		},
+	);
+	// Without a machine (its lookup failed or timed out) the saved file can't be addressed: the raw block shows.
+	const unmachined = itemsOf([script, settled], undefined, { session: SESSION });
+	const bare = unmachined.find((item) => item.kind === "steps");
+	assert.ok(bare?.kind === "steps");
+	if (bare?.kind !== "steps") return;
+	assert.deepEqual(bare.featuredImages?.map((image) => image.id), ["e-71-0-1"]);
+	assert.equal(bare.steps[0]?.imageCount, undefined);
+	// It is not repeated in the step's detail, and stays askable through the checked entry route.
+	assert.equal(ordinaryResultImages(settled, CODEMODE_TOOL).length, 0);
+	assert.equal(detailOf([script, settled], "call_script")?.images, undefined);
+	assert.deepEqual(displayableEntryImages(settled).map((image) => image.id), ["e-71-0-1"]);
+
+	// With the machine known the saved file is featured instead, as before.
+	const machined = itemsOf([script, settled], undefined, { session: SESSION, machine: MACHINE });
+	const steps = machined.find((item) => item.kind === "steps");
+	assert.ok(steps?.kind === "steps");
+	if (steps?.kind !== "steps") return;
+	assert.deepEqual(steps.featuredImages?.map((image) => image.name), ["made.png"]);
+	assert.equal(steps.featuredImages?.some((image) => image.id === "e-71-0-1"), false);
+
+	// A malformed saved record also falls back to the raw block rather than hiding the produced picture.
+	const bad = result(72, "call_bad", CODEMODE_TOOL, [{ type: "text", text: "Script completed" }, picture(72, 1)], {
+		calls: [
+			{
+				id: 1,
+				name: GENERATE_TOOL,
+				status: "ok",
+				subject: { images: [{ path: "/home/ubuntu/.local/share/pi/uploads/s2/other.png", mimeType: "image/png" }] },
+			},
+		],
+	});
+	const badSteps = itemsOf([call(73, "call_bad", CODEMODE_TOOL, { code: "..." }), bad], undefined, {
+		session: SESSION,
+		machine: MACHINE,
+	}).find((item) => item.kind === "steps");
+	assert.ok(badSteps?.kind === "steps");
+	if (badSteps?.kind !== "steps") return;
+	assert.deepEqual(badSteps.featuredImages?.map((image) => image.id), ["e-72-0-1"]);
 });

@@ -180,15 +180,15 @@ function mimeFromPath(path: string): string | undefined {
 
 /**
  * Whether `path` is a file in session `session`'s own folder directly below an uploads folder: the one place
- * `generate_images` writes its pictures (`<uploads>/<session>/<file>`). No dot segments, no traversal.
+ * `generate_images` writes its pictures (`<uploads>/<session>/<file>`, a single file segment). No dot segments,
+ * no traversal, no nested folders.
  */
 export function scopedUploadPath(path: string, session: string): boolean {
 	if (path === "" || path.length > PATH_MAX || path.includes("\u0000") || session === "") return false;
 	const raw = path.split(/[\\/]+/).filter((segment) => segment !== "");
 	if (raw.some((segment) => segment === "." || segment === "..")) return false;
 	const at = raw.lastIndexOf("uploads");
-	if (at < 0 || raw.length < at + 3) return false;
-	return raw[at + 1] === session && raw.slice(at + 2).every((segment) => segment !== "");
+	return at >= 0 && raw.length === at + 3 && raw[at + 1] === session;
 }
 
 type SavedCandidate = { readonly path: string; readonly mimeType?: string };
@@ -290,8 +290,10 @@ export function generatedImagesOf(
 			if (images.length >= IMAGES_MAX) return images;
 		}
 	}
-	if (images.length === 0 && toolName === GENERATE_TOOL) {
-		// A direct result with no saved files recorded carries its image blocks themselves.
+	if (images.length === 0 && (toolName === GENERATE_TOOL || candidates.length > 0)) {
+		// No saved file can be addressed (none recorded for a direct call, a malformed record, or no machine to read
+		// the file from): the result's own image blocks still show what it produced. A script that never called
+		// generate_images keeps its image blocks ordinary, shown in the step's detail.
 		for (const image of imagesOfContent(entry.id, 0, (entry.model?.[0] as { content?: unknown } | undefined)?.content)) {
 			if (!seen.has(image.id)) {
 				seen.add(image.id);
@@ -313,17 +315,19 @@ export function hasGeneratedImageRecords(entries: readonly EntryRecord[]): boole
 	return false;
 }
 
-/** A tool result's ordinary pictures (shown opened in the step's detail). Generated files aren't repeated there. */
+/** A tool result's ordinary pictures (shown opened in the step's detail). Generated pictures aren't repeated there. */
 export function ordinaryResultImages(entry: EntryRecord, toolName: string): TranscriptImage[] {
-	if (toolName === GENERATE_TOOL) return [];
-	if (toolName === CODEMODE_TOOL && generatedSavedCandidates(entry, CODEMODE_TOOL).length > 0) return [];
+	// A generate_images call's pictures are featured on the steps item, whether saved files or the raw blocks it falls
+	// back to when no file can be addressed; they stay out of the step's detail so none is shown twice.
+	if (generatedImagesOf(entry, toolName, undefined).length > 0) return [];
 	return imagesOfContent(entry.id, 0, (entry.model?.[0] as { content?: unknown } | undefined)?.content);
 }
 
 /**
  * The displayable image parts of exactly `entry`, as the binary route validates them: an assistant message's, a tool
- * result's (never codemode blocks already shown as generated files), or an input's visible said parts only (never its
- * hidden mention expansions).
+ * result's (its raw image blocks stay askable: when a saved generated file can't be addressed for lack of a machine,
+ * the steps item falls back to showing them), or an input's visible said parts only (never its hidden mention
+ * expansions). Every part must carry a ref naming exactly this entry, message and part.
  */
 export function displayableEntryImages(entry: EntryRecord): TranscriptImage[] {
 	const message = entry.model?.[0] as
@@ -333,8 +337,6 @@ export function displayableEntryImages(entry: EntryRecord): TranscriptImage[] {
 	const parts = partsArray(message.content);
 	if (message.role === "assistant") return imagesOfParts(entry.id, 0, parts, allIndices(parts.length));
 	if (message.role === "toolResult") {
-		const toolName = typeof message.toolName === "string" ? message.toolName : "";
-		if (toolName === CODEMODE_TOOL && generatedSavedCandidates(entry, CODEMODE_TOOL).length > 0) return [];
 		return imagesOfParts(entry.id, 0, parts, allIndices(parts.length));
 	}
 	if (message.role === "user") {

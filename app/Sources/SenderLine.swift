@@ -78,6 +78,8 @@ struct SubagentReportsRow: View {
     let session: String
     /// The composer draft a Quote from a message in a conversation writes into.
     var draftKey = ""
+    /// The agent whose transcript these reports came from (their own pictures load through it).
+    var agent: String? = nil
     @Environment(SessionsModel.self) private var model
     @Environment(\.open) private var open
     @State private var groupOpen = false
@@ -206,9 +208,11 @@ struct SubagentReportsRow: View {
     @ViewBuilder private func reportFallback(_ report: Item) -> some View {
         let text = report.text ?? ""
         let files = report.files ?? []
-        if !text.isEmpty || !files.isEmpty {
+        let images = report.images ?? []
+        if !text.isEmpty || !files.isEmpty || !images.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 if !text.isEmpty { Text(text).textSelection(.enabled) }
+                if !images.isEmpty { ChatImageGrid(images: images, session: session, agent: agent) }
                 ForEach(files, id: \.path) { SentFileView(file: $0, session: session) }
             }
         }
