@@ -360,25 +360,23 @@ import WebKit
             sawState = true
             statePending += 1
             Task { @MainActor in
-                var ok = true
-                var payload: String?
                 do {
                     let json = try await client.widgetStateJSON(source.id, in: source.session)
-                    if let js = Self.jsJSON(json) {
-                        payload = js
-                    } else {
-                        ok = false
-                        payload = Self.jsLiteral(["error": "The widget's state wasn't valid."])
+                    guard let js = Self.jsJSON(json) else {
+                        Self.settle(request, ok: false, payload: Self.jsLiteral(["error": "The widget's state wasn't valid."]), in: webView)
+                        self.fail(Failure.notReady)
+                        return
+                    }
+                    Self.settle(request, ok: true, payload: js, in: webView)
+                    self.statePending -= 1
+                    if self.statePending == 0 && self.sawState {
+                        self.stateDone = true
+                        self.checkReady()
                     }
                 } catch {
-                    ok = false
-                    payload = Self.jsLiteral(["error": error.localizedDescription])
-                }
-                Self.settle(request, ok: ok, payload: payload, in: webView)
-                self.statePending -= 1
-                if self.statePending == 0 && self.sawState {
-                    self.stateDone = true
-                    self.checkReady()
+                    // No state, no trustworthy picture: keep the Genui fallback instead of capturing a blank frame.
+                    Self.settle(request, ok: false, payload: Self.jsLiteral(["error": error.localizedDescription]), in: webView)
+                    self.fail(error)
                 }
             }
         case "send", "change":
