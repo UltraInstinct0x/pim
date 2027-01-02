@@ -57,15 +57,17 @@ final class ChatImageTests: XCTestCase {
         XCTAssertFalse(AnswerFoot.hasWords(""))
         XCTAssertFalse(AnswerFoot.hasWords("  \n "))
         XCTAssertTrue(AnswerFoot.hasWords("Here it is"))
+        let (model, cache) = makeModel()
+        defer { cache.clear() }
         let at = 1_700_000_000_000.0
-        let withWords = draw(AnswerFoot(text: "An answer", at: at, draftKey: "s1", source: "Pi · 14:05").padding(16))
-        let pictureOnly = draw(AnswerFoot(text: "", at: at, draftKey: "s1", source: "Pi · 14:05").padding(16))
+        let withWords = draw(AnswerFoot(text: "An answer", at: at, draftKey: "s1", source: "Pi · 14:05").environment(model).padding(16))
+        let pictureOnly = draw(AnswerFoot(text: "", at: at, draftKey: "s1", source: "Pi · 14:05").environment(model).padding(16))
         // Copy and Quote are two 32 pt buttons: an image-only answer keeps its time without them.
         XCTAssertNotNil(withWords)
         XCTAssertNotNil(pictureOnly)
         XCTAssertGreaterThan(withWords?.size.width ?? 0, (pictureOnly?.size.width ?? 0) + 50)
         // An answer with neither words nor a time draws nothing to fail on.
-        let empty = ImageRenderer(content: AnswerFoot(text: "", draftKey: "s1").padding(16))
+        let empty = ImageRenderer(content: AnswerFoot(text: "", draftKey: "s1").environment(model).padding(16))
         empty.scale = 2
         XCTAssertTrue(empty.uiImage == nil || (empty.uiImage?.size.height ?? 0) < (pictureOnly?.size.height ?? 0))
     }
