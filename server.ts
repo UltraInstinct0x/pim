@@ -20,7 +20,7 @@ import { LocationChoiceInput } from "@earendil-works/pi-roam/v1/sessions";
 import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
 import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
-import { agentsOf, answer, answerForm, archiveAgent, archiveAllAgents, decline, type Waiting, waiting, workOf } from "./board.ts";
+import { agentsOf, answer, answerForm, archiveAgent, archiveAllAgents, decline, threadsOf, type Waiting, waiting, workOf } from "./board.ts";
 import { cancelBotJob, jobIdOf, listBotJobs } from "./bots.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, renameDocument, setStep } from "./documents.ts";
@@ -123,6 +123,9 @@ export default defineFacet((host) => {
 				}),
 				[`GET ${iosPlugin.route("sessions/:session/agents")}`]: route((request, ctx) =>
 					agentsOf(request.params.session!, ctx),
+				),
+				[`GET ${iosPlugin.route("sessions/:session/threads")}`]: route((request, ctx) =>
+					threadsOf(request.params.session!, ctx),
 				),
 				[`POST ${iosPlugin.route("sessions/:session/agents/archive-all")}`]: route((request, ctx) =>
 					archiveAllAgents(request.params.session!, ctx),

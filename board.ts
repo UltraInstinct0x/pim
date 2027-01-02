@@ -17,7 +17,7 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { AgentKind, type RunState, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { type FormAnswer, formOf, rawAnswerOf, type WaitingForm } from "./forms.ts";
 
@@ -65,6 +65,24 @@ export async function workOf(session: string, ctx: Caller): Promise<Work | null>
 	return { ...(doingOf(own?.run) ?? { tools: [], since: 0, rounds: 0 }), agents };
 }
 
+/** A subagent thread as the Threads sheet lists it: its conversation, its run, and what the sheet adds (fork, model, why it failed). */
+export type Thread = Agent & {
+	readonly conversation: string;
+	readonly forked: boolean;
+	readonly model: ModelChoice | null;
+	/** A failed run's reason in words; never its raw detail, which may quote the transcript. */
+	readonly failedReason?: string;
+};
+
+/** A session's threads as the Threads sheet lists them: the main conversation's model, the active and archived subagent threads, and whether the person may archive them. */
+export type Threads = {
+	readonly main: string | null;
+	readonly mainModel: ModelChoice | null;
+	readonly threads: Thread[];
+	readonly archived: Thread[];
+	readonly canArchive: boolean;
+};
+
 /** A session's subagents as the app lists them: those not archived, the archived ones, and whether the person may archive them. */
 export type Agents = {
 	readonly agents: Agent[];
@@ -88,11 +106,82 @@ export async function agentsOf(session: string, ctx: Caller): Promise<Agents> {
 	return { agents: active, archived, canArchive: withTicks(held, "archive") !== undefined };
 }
 
+/**
+ * Session `session`'s subagent threads (the ones not archived, and the archived ones) and its main conversation with
+ * the model it runs on. Read from the session's agent thing with the read tick, never waking its worker.
+ */
+export async function threadsOf(session: string, ctx: Caller): Promise<Threads> {
+	const held = await agentContract(session, ctx);
+	const agent = withTicks(held, "read");
+	if (agent === undefined) throw forbidden("ios: you may not read this session");
+	const [main, { rows: conversations }, { rows }, { rows: archivedRows }] = await Promise.all([
+		until(agent.main, (key) => key !== null, ctx),
+		until(agent.conversations, () => true, ctx),
+		until(agent.subagents, () => true, ctx),
+		until(agent.archivedSubagents, () => true, ctx),
+	]);
+	const mainRow = conversations.find((row) => row.conversation === main);
+	const mainModel = mainRow?.model ?? held.model.value ?? null;
+	const busy = (it: Thread) => (it.state === "working" ? 1 : 0);
+	const active = rowsOfThreads(rows).sort((a, b) => busy(b) - busy(a) || b.touchedAt - a.touchedAt);
+	const archived = rowsOfThreads(archivedRows).sort((a, b) => b.touchedAt - a.touchedAt);
+	return {
+		main,
+		mainModel,
+		threads: active,
+		archived,
+		canArchive: withTicks(held, "archive") !== undefined,
+	};
+}
+
 function rowsOf(rows: readonly SubagentRow[]): Agent[] {
 	return rows.map((row): Agent => {
-		const state = row.run.kind === "busy" ? "working" : row.run.kind;
+		const state = stateOf(row);
 		return { id: row.conversation, name: row.name, state, doing: doingOf(row.run), touchedAt: row.lastActivityAt };
 	});
+}
+
+function rowsOfThreads(rows: readonly SubagentRow[]): Thread[] {
+	return rows.map((row): Thread => {
+		const failedReason = failedReasonOf(row.run);
+		return {
+			id: row.conversation,
+			conversation: row.conversation,
+			name: row.name,
+			state: stateOf(row),
+			doing: doingOf(row.run),
+			touchedAt: row.lastActivityAt,
+			forked: row.forked,
+			model: row.model,
+			...(failedReason === undefined ? {} : { failedReason }),
+		};
+	});
+}
+
+function stateOf(row: SubagentRow): Agent["state"] {
+	return row.run.kind === "busy" ? "working" : row.run.kind;
+}
+
+/** Each of Durable's failure reasons in words, as Pi Roam's page writes them under a failed subagent. */
+const FAILED_WORDS: Readonly<Record<string, string>> = {
+	model_error: "The model's answer failed",
+	no_model: "No model available",
+	reset: "Its context was cleared before it answered",
+	faulted: "An internal error ended it",
+	orphaned: "Couldn't be continued",
+	interrupted: "Interrupted while the model answered",
+	restart_limit: "Interrupted too often",
+	nothing_to_answer: "Nothing to answer",
+	turn_limit: "Reached its turn limit",
+};
+
+/**
+ * Why a subagent's run failed, in short words: Durable's reason mapped as Pi Roam's page does, and a plain word for
+ * a reason this plugin doesn't know. Its `detail` is never sent: it is raw text that may quote the transcript.
+ */
+export function failedReasonOf(run: RunState): string | undefined {
+	if (run.kind !== "failed") return undefined;
+	return FAILED_WORDS[run.reason] ?? "Ended without an answer";
 }
 
 /**

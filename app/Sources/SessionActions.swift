@@ -47,6 +47,8 @@ struct PinButton: View {
 /// The session screen's menu.
 struct SessionToolbarMenu: View {
     let session: SessionRow
+    /// Opens the session's Threads sheet, the one its capsule opens too.
+    let onThreads: () -> Void
     @Environment(\.open) private var open
     @State private var renames = false
     @State private var picksModel = false
@@ -60,6 +62,7 @@ struct SessionToolbarMenu: View {
             Button("Session things", systemImage: "square.grid.2x2") { showsThings = true }
             // What the bots took on, from the bots plugin's own jobs: this bot's and every bot's.
             Button("Jobs", systemImage: "checklist") { showsJobs = true }
+            Button("Threads…", systemImage: "bubble.left.and.bubble.right", action: onThreads)
             Divider()
             SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { open(.page(path: PiPage.sessionPath(session.id))) }, onPlace: { moves = true })
         }

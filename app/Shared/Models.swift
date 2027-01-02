@@ -174,6 +174,220 @@ nonisolated struct AgentList: Codable, Hashable, Sendable {
     var finished: [Agent] { agents.filter(\.isFinished) }
 }
 
+/// One of a session's subagent threads as the Threads sheet lists it: its conversation, its run's state and what
+/// the plugin adds for the sheet (a fork, its own model, why it failed). An older plugin sends none of those last
+/// three; the sheet hides what they would show.
+nonisolated struct AgentThread: Codable, Hashable, Identifiable, Sendable {
+    enum State: String, Codable, Sendable { case working, failed, stopped, idle }
+    /// The sheet's groups, in the order Pi Roam's page shows them: what needs the reader first.
+    enum Group: String, Sendable { case failed, running, done }
+
+    let conversation: String
+    let name: String
+    let state: State
+    let doing: Work?
+    let touchedAt: Double
+    var forked: Bool? = nil
+    var model: ModelChoice? = nil
+    var failedReason: String? = nil
+
+    var id: String { conversation }
+
+    /// Idle before its worker first reported it: still starting, counted among the running ones as Pi Roam's page does.
+    var isStarting: Bool { state == .idle && touchedAt == 0 }
+    /// Running or starting: what the capsule counts as working.
+    var isWorking: Bool { state == .working || isStarting }
+    /// Finished: failed, stopped, or idle after it did something. Never a working one nor one still starting.
+    var isFinished: Bool {
+        switch state {
+        case .working: false
+        case .failed, .stopped: true
+        case .idle: touchedAt > 0
+        }
+    }
+
+    var group: Group {
+        switch state {
+        case .failed: .failed
+        case .working: .running
+        case .stopped: .done
+        case .idle: touchedAt == 0 ? .running : .done
+        }
+    }
+
+    /// Its model's id where it differs from the main conversation's, else nil (the common model is not repeated).
+    func modelLabel(main: ModelChoice?) -> String? {
+        guard let model else { return nil }
+        if let main, main.provider == model.provider, main.model == model.model { return nil }
+        return model.model
+    }
+
+}
+
+nonisolated extension AgentThread {
+    /// The thread an older plugin's agent list row describes: no fork, model or failed reason.
+    init(agent: Agent) {
+        self.init(
+            conversation: agent.id,
+            name: agent.name,
+            state: State(rawValue: agent.state.rawValue) ?? .idle,
+            doing: agent.doing,
+            touchedAt: agent.touchedAt,
+            forked: nil,
+            model: nil,
+            failedReason: nil
+        )
+    }
+}
+
+/// A session's threads for the Threads sheet: its main conversation with the model it runs on, the subagent
+/// threads not archived, the archived ones, and whether the person may archive them. An older plugin's agent list
+/// fills the same shape without the extra fields (`init(legacy:)`).
+nonisolated struct ThreadList: Codable, Hashable, Sendable {
+    var main: String? = nil
+    var mainModel: ModelChoice? = nil
+    var threads: [AgentThread] = []
+    var archived: [AgentThread]? = nil
+    var canArchive: Bool? = nil
+
+    /// The archived threads, none from an older plugin.
+    var archivedThreads: [AgentThread] { archived ?? [] }
+    /// Whether Archive and Restore are offered: the person's role in the session allows the archive, and the plugin
+    /// has the routes.
+    var canArchiveThreads: Bool { canArchive == true }
+    /// The ones Archive all would archive: finished and not archived yet.
+    var finished: [AgentThread] { threads.filter(\.isFinished) }
+    var working: [AgentThread] { threads.filter(\.isWorking) }
+    var failed: [AgentThread] { threads.filter { $0.state == .failed } }
+
+    /// "3 threads · 1 working · 1 failed": the capsule's words; parts with nothing to count are left out.
+    var summary: String {
+        var parts = ["\(threads.count) thread\(threads.count == 1 ? "" : "s")"]
+        let workingCount = working.count
+        let failedCount = failed.count
+        if workingCount > 0 { parts.append("\(workingCount) working") }
+        if failedCount > 0 { parts.append("\(failedCount) failed") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+nonisolated extension ThreadList {
+    /// What an older plugin's `/agents` answer holds, in the sheet's shape: no main model, fork, model or failed
+    /// reason, and no archive actions when it has no archive flag.
+    init(legacy: AgentList) {
+        self.init()
+        threads = legacy.agents.map(AgentThread.init(agent:))
+        archived = legacy.archived.map { $0.map(AgentThread.init(agent:)) }
+        canArchive = legacy.canArchive
+    }
+}
+
+/// Somebody else writing in the session's chat who is not one of its subagent threads: another session's agent (a
+/// chief, a bot) or a conversation that is no thread the session lists. Built from the loaded transcript alone.
+nonisolated struct OtherAgent: Identifiable, Hashable, Sendable {
+    enum Target: Hashable, Sendable {
+        case session(id: String)
+        case conversation(session: String, conversation: String)
+    }
+    let id: String
+    let name: String
+    let preview: String
+    let at: Double
+    let target: Target
+}
+
+nonisolated enum OtherAgents {
+    /// The other senders in `items` (oldest first), newest first: each other session's agent once, and each
+    /// conversation not among `threads` (active or archived) once, with its latest message as its preview.
+    static func derive(items: [Item], session: String, threads: [AgentThread]) -> [OtherAgent] {
+        let known = Set(threads.map(\.conversation))
+        var found: [String: (agent: OtherAgent, order: Int)] = [:]
+        for (index, item) in items.enumerated() {
+            guard item.kind == .input, item.mine != true, !item.isPluginThing else { continue }
+            let target: OtherAgent.Target
+            let key: String
+            switch item.authorKind {
+            case .agent:
+                guard let from = item.session, !from.isEmpty, from != session else { continue }
+                key = "session:\(from)"
+                target = .session(id: from)
+            case .conversation, .subagent:
+                guard let conversation = item.conversation, !conversation.isEmpty, !known.contains(conversation) else { continue }
+                key = "conversation:\(conversation)"
+                target = .conversation(session: session, conversation: conversation)
+            case .person, .plugin, nil:
+                continue
+            }
+            found[key] = (
+                OtherAgent(
+                    id: key,
+                    name: item.senderName,
+                    preview: ThreadPreview.text(item.text ?? ""),
+                    at: item.at ?? 0,
+                    target: target
+                ),
+                index
+            )
+        }
+        return found.values.sorted { a, b in
+            if a.agent.at != b.agent.at { return a.agent.at > b.agent.at }
+            return a.order > b.order
+        }.map { $0.agent }
+    }
+}
+
+/// What a thread row shows of the thread's latest report or message in the session's chat: stored words as one
+/// plain line, Markdown markers stripped and cut at 120 characters, drawn as plain text, never Markdown or HTML.
+nonisolated enum ThreadPreview {
+    static let limit = 120
+
+    static func text(_ raw: String) -> String {
+        var kept: [String] = []
+        for line in raw.split(whereSeparator: \.isNewline) {
+            var text = String(line).trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("```") || text.hasPrefix("~~~") { continue }
+            // Strip a line's heading, list or quote markers, however many nest.
+            while true {
+                let next = text.replacingOccurrences(
+                    of: #"^(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)"#,
+                    with: "",
+                    options: .regularExpression
+                )
+                if next == text { break }
+                text = next.trimmingCharacters(in: .whitespaces)
+            }
+            if !text.isEmpty { kept.append(text) }
+        }
+        let joined = kept.joined(separator: " ")
+        let spaced = joined.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard spaced.count > limit else { return spaced }
+        return String(spaced.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// The thread's latest report or message in the loaded chat (`authorKind` subagent or conversation).
+    static func lastItem(for conversation: String, in items: [Item]) -> Item? {
+        items.last { item in
+            item.kind == .input && item.mine != true && !item.isPluginThing
+                && item.conversation == conversation
+                && (item.authorKind == .subagent || item.authorKind == .conversation)
+        }
+    }
+}
+
+/// Time as a thread row writes it: how long a run has been going ("0:42", "1:05:12").
+nonisolated enum ThreadCopy {
+    static func elapsed(since: Double, now: Date = Date()) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince1970 - since / 1000))
+        let minutes = seconds / 60
+        let rest = seconds % 60
+        if minutes >= 60 {
+            let hours = minutes / 60
+            return "\(hours):\(String(format: "%02d", minutes % 60)):\(String(format: "%02d", rest))"
+        }
+        return "\(minutes):\(String(format: "%02d", rest))"
+    }
+}
+
 nonisolated struct SessionRow: Codable, Hashable, Identifiable, Sendable {
     enum State: String, Codable, Sendable { case idle, working, needsYou = "needs-you", failed }
     let id: String

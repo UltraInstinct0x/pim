@@ -580,6 +580,18 @@ it("lists a session's subagents, and reads and writes to one", async () => {
 	await answered(token, id, 1);
 	const { agents } = (await ask(token, "GET", `sessions/${id}/agents`)).json;
 	assert.deepEqual([agents.length, agents[0].name, agents[0].state], [1, "scout", "idle"]);
+	// The Threads sheet's route: the main conversation's model, the thread's own model and fork, and the same archive flag.
+	const listedThreads = (await ask(token, "GET", `sessions/${id}/threads`)).json;
+	assert.equal(typeof listedThreads.main, "string");
+	assert.deepEqual(Object.keys(listedThreads.mainModel).sort(), ["model", "provider", "thinking"]);
+	assert.deepEqual([listedThreads.archived, listedThreads.canArchive], [[], true]);
+	assert.equal(listedThreads.threads.length, 1);
+	const [thread] = listedThreads.threads;
+	assert.deepEqual(
+		[thread.id, thread.conversation, thread.name, thread.state, thread.forked, thread.failedReason],
+		[agents[0].id, agents[0].id, "scout", "idle", false, undefined],
+	);
+	assert.deepEqual(Object.keys(thread.model).sort(), ["model", "provider", "thinking"]);
 	const scout = async () => (await ask(token, "GET", `sessions/${id}?agent=${agents[0].id}`)).json.items;
 	assert.equal((await scout()).at(-1).text, "Seen it all.");
 	const message = { text: "Again", requestId: "b", agent: agents[0].id, after: true };
@@ -606,13 +618,16 @@ it("archives subagents one at a time or all finished ones, restores them, and te
 	assert.equal(before.canArchive, true);
 	assert.deepEqual(before.archived, []);
 	assert.deepEqual(before.agents.map((it: { name: string }) => it.name).sort(), ["a", "b"]);
-	const [first] = before.agents as { id: string }[];
+	const [first] = before.agents as { id: string; name: string }[];
 
 	// Archive one: it leaves the active list and shows among the archived, with its state kept.
 	assert.deepEqual(await ask(token, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: true }), { status: 200, json: {} });
 	const one = await listed();
 	assert.deepEqual([one.agents.length, one.archived.length, one.archived[0].id], [1, 1, first.id]);
 	assert.equal(one.archived[0].state, "idle");
+	// The threads route carries the archived thread too, with its fork and model.
+	const archivedThread = (await ask(token, "GET", `sessions/${id}/threads`)).json.archived[0];
+	assert.deepEqual([archivedThread.conversation, archivedThread.name, archivedThread.forked], [first.id, first.name, false]);
 	// Restore brings it back.
 	assert.equal((await ask(token, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: false })).status, 200);
 	const restored = await listed();
@@ -636,10 +651,13 @@ it("archives subagents one at a time or all finished ones, restores them, and te
 	const viewer = t.token(await person(t, { name: "Watcher", in: [id as WorkspaceId], role: "viewer" }, context));
 	const seen = await listed(viewer);
 	assert.deepEqual([seen.canArchive, seen.agents.length, seen.archived.length], [false, 1, 1]);
+	const seenThreads = (await ask(viewer, "GET", `sessions/${id}/threads`)).json;
+	assert.deepEqual([seenThreads.canArchive, seenThreads.threads.length, seenThreads.archived.length], [false, 1, 1]);
 	assert.equal((await ask(viewer, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: true })).status, 403);
 	assert.equal((await ask(viewer, "POST", `sessions/${id}/agents/archive-all`, {})).status, 403);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "GET", `sessions/${id}/agents`)).status, 403);
+	assert.equal((await ask(stranger, "GET", `sessions/${id}/threads`)).status, 403);
 	assert.equal((await ask(stranger, "POST", `sessions/${id}/agents/${first.id}/archive`, { archived: true })).status, 403);
 	assert.equal((await ask(stranger, "POST", `sessions/${id}/agents/archive-all`, {})).status, 403);
 });

@@ -45,6 +45,8 @@ export type Item =
 			readonly session?: string;
 			/** How a subagent's run ended, when it reported. */
 			readonly outcome?: Outcome;
+			/** When it was said (milliseconds), without one for a stored entry that lacks it. */
+			readonly at?: number;
 			/** Said by the bots plugin, not a person or an agent: the app keeps it out of the chat. */
 			readonly plugin?: true;
 			readonly text: string;
@@ -206,6 +208,12 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
+/** What `entry`'s message says it was sent at (milliseconds), when it says one: a stored entry may lack it. */
+function timestampOf(entry: EntryRecord): number | undefined {
+	const timestamp = (entry.model?.[0] as { timestamp?: unknown } | undefined)?.timestamp;
+	return typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined;
+}
+
 /** A string field `value` no longer than `max`, or `undefined` when it is not one. */
 function textOfField(value: unknown, max: number): string | undefined {
 	return typeof value === "string" && value.length <= max ? value : undefined;
@@ -275,6 +283,7 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 		kind === "subagent" && typeof author?.outcome === "string" && OUTCOMES.has(author.outcome)
 			? (author.outcome as Outcome)
 			: undefined;
+	const at = timestampOf(entry);
 	return {
 		kind: "input",
 		id: `${entry.id}`,
@@ -284,6 +293,7 @@ function inputOf(entry: EntryRecord, parts: readonly Part[], me?: PersonId): Ite
 		...(conversation === undefined ? {} : { conversation }),
 		...(session === undefined ? {} : { session }),
 		...(outcome === undefined ? {} : { outcome }),
+		...(at === undefined ? {} : { at }),
 		...(plugin ? { plugin: true as const } : {}),
 		text,
 		files,

@@ -80,6 +80,8 @@ struct SubagentReportsRow: View {
     var draftKey = ""
     /// The agent whose transcript these reports came from (their own pictures load through it).
     var agent: String? = nil
+    /// Called after a report's subagent was archived, so the session's thread list and capsule stay in step.
+    var onThreadsChanged: (() -> Void)? = nil
     @Environment(SessionsModel.self) private var model
     @Environment(\.open) private var open
     @State private var groupOpen = false
@@ -264,6 +266,7 @@ struct SubagentReportsRow: View {
             do {
                 archiveError = nil
                 try await model.client.archive(agent: conversation, of: session, archived: true)
+                onThreadsChanged?()
                 await model.refresh()
             } catch {
                 archiveError = error.localizedDescription
