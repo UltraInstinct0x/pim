@@ -126,7 +126,7 @@ it("lists a session's widgets, frames a version under the widget route's policy,
 	// The session's widgets: its own, with the newest version and the errors that version reported (none yet).
 	const listed = await ask(token, "GET", `sessions/${session}/widgets`);
 	assert.equal(listed.status, 200, JSON.stringify([listed.json, t.errors]));
-	assert.deepEqual(listed.json, { widgets: [{ id: widget, name: "Beds", version: 1, errors: 0 }] });
+	assert.deepEqual(listed.json, { widgets: [{ id: widget, name: "Beds", version: 1, errors: 0, eligible: false }] });
 
 	// A version's one-time address: the widgets plugin's own frame route, signed in as the person asking.
 	const frame = await ask(token, "GET", `sessions/${session}/widgets/${widget}/frame`);

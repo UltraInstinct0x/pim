@@ -139,7 +139,10 @@ struct MainView: View {
                         await host.follow()
                     }
                     .task(id: phase) {
-                        if phase == .active { await host.refreshLayout() }
+                        if phase == .active {
+                            await host.refreshSources(force: true)
+                            await host.refreshLayout()
+                        }
                     }
                     .onChange(of: host.signedOut) { _, out in
                         if out { model.remove(host) }
@@ -160,6 +163,8 @@ struct MainView: View {
                 show(host, nil)
             case .session(let host, let id, let name):
                 show(host, .session(id: id, name: name))
+            case .widget(let host, let session, let id, let name):
+                show(host, .widget(session: session, widget: id, name: name))
             }
         }
         .onChange(of: model.hosts.map(\.id)) { before, now in
@@ -311,6 +316,8 @@ enum Route: Hashable {
     case conversation(session: String, conversation: String, name: String)
     case document(DocumentRow)
     case session(id: String, name: String)
+    /// A session widget opened from its Home Screen widget: the widget sheet for `widget` in `session`.
+    case widget(session: String, widget: String, name: String)
     /// The apps of this host, as a grid of tiles.
     case apps
     /// A page of Pi Roam, pushed like any other screen.
@@ -339,6 +346,9 @@ struct SessionStack<Root: View>: View {
                 case .document(let row): DocumentScreen(row: row)
                 case .session(let id, let name):
                     SessionView(id: id, name: name).id(id).navigationTransition(.zoom(sourceID: id, in: zoom))
+                case .widget(let session, let widget, let name):
+                    WidgetSheet(widget: widget, name: name, version: nil, session: session)
+                        .toolbar(.hidden, for: .navigationBar)
                 case .apps: AppsView()
                 case .page(let path): PiPage(path: path)
                 }

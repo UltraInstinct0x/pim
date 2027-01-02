@@ -9,6 +9,8 @@ nonisolated enum PimLink {
         case home
         /// A session, on the host that has it.
         case session(host: String, id: String, name: String)
+        /// A session widget's sheet, on the host that has it.
+        case widget(host: String, session: String, id: String, name: String)
     }
 
     /// Where a valid address opens once the app's signed-in hosts are known.
@@ -17,6 +19,8 @@ nonisolated enum PimLink {
         case home(host: String)
         /// A session, on a host the app is signed in to.
         case session(host: String, id: String, name: String)
+        /// A session widget's sheet, on a host the app is signed in to.
+        case widget(host: String, session: String, id: String, name: String)
     }
 
     /// The longest session name a link may carry; the app shows the session's own name once it is open.
@@ -48,6 +52,21 @@ nonisolated enum PimLink {
         return parts.url ?? home
     }
 
+    /// A session widget's sheet: the host, the session it lives in, the widget, and its name for the header.
+    static func widget(host: String, session: String, id: String, name: String = "") -> URL {
+        guard isToken(host), isToken(session), isToken(id) else { return home }
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = "widget"
+        parts.queryItems = [
+            URLQueryItem(name: "host", value: host),
+            URLQueryItem(name: "session", value: session),
+            URLQueryItem(name: "id", value: id),
+            URLQueryItem(name: "name", value: String(name.prefix(maxNameLength))),
+        ]
+        return parts.url ?? home
+    }
+
     static func parse(_ url: URL) -> Target? {
         guard url.scheme?.lowercased() == scheme else { return nil }
         switch url.host()?.lowercased() {
@@ -61,6 +80,15 @@ nonisolated enum PimLink {
                   let id = value("id"), isToken(id) else { return nil }
             let asked = value("name").map { String($0.prefix(maxNameLength)) } ?? ""
             return .session(host: host, id: id, name: asked.isEmpty ? id : asked)
+        case "widget":
+            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let items = components.queryItems else { return nil }
+            func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
+            guard let host = value("host"), isToken(host),
+                  let session = value("session"), isToken(session),
+                  let id = value("id"), isToken(id) else { return nil }
+            let asked = value("name").map { String($0.prefix(maxNameLength)) } ?? ""
+            return .widget(host: host, session: session, id: id, name: asked.isEmpty ? id : asked)
         default:
             return nil
         }
@@ -76,6 +104,9 @@ nonisolated enum PimLink {
         case .session(let host, let id, let name):
             guard hosts.contains(host) else { return nil }
             return .session(host: host, id: id, name: name)
+        case .widget(let host, let session, let id, let name):
+            guard hosts.contains(host) else { return nil }
+            return .widget(host: host, session: session, id: id, name: name)
         case nil:
             return nil
         }

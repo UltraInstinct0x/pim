@@ -1,0 +1,230 @@
+import SwiftUI
+import WidgetKit
+
+/// A session widget the person picked in Edit Widget → Source: the resolved Genui block the app last read, drawn with
+/// the WidgetKit-safe subset. The extension makes no network requests and holds no sign-in; it reads the App Group
+/// catalog the app writes.
+struct SessionWidget: Widget {
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(
+            kind: SessionWidgetStore.kind,
+            intent: SessionWidgetIntent.self,
+            provider: SessionWidgetProvider()
+        ) { entry in
+            SessionWidgetEntryView(entry: entry)
+                .containerBackground(for: .widget) { Look.canvas }
+        }
+        .configurationDisplayName("Session widget")
+        .description("A widget an agent made in a session, picked by source.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+/// What one Session widget draws: the picked source, or why there is nothing yet.
+nonisolated struct SessionWidgetEntry: TimelineEntry {
+    enum Status: Equatable, Sendable {
+        case source(WidgetSource)
+        case noSources
+        case missingSource
+        case sample
+    }
+
+    let date: Date
+    let status: Status
+}
+
+/// Reads the app's App Group catalog. The app reloads this kind's timelines whenever a source's resolved spec changed,
+/// so one entry stands until then; the header's relative age follows the clock on its own.
+nonisolated struct SessionWidgetProvider: AppIntentTimelineProvider {
+    func placeholder(in context: Context) -> SessionWidgetEntry {
+        SessionWidgetEntry(date: .now, status: .sample)
+    }
+
+    func snapshot(for configuration: SessionWidgetIntent, in context: Context) async -> SessionWidgetEntry {
+        if context.isPreview { return SessionWidgetEntry(date: .now, status: .sample) }
+        return SessionWidgetEntry(date: .now, status: resolve(configuration))
+    }
+
+    func timeline(for configuration: SessionWidgetIntent, in context: Context) async -> Timeline<SessionWidgetEntry> {
+        Timeline(entries: [SessionWidgetEntry(date: .now, status: resolve(configuration))], policy: .never)
+    }
+
+    /// The configured source, or the first source when none was picked yet; a configured source that left the
+    /// catalog says so instead of silently drawing another widget.
+    private func resolve(_ configuration: SessionWidgetIntent) -> SessionWidgetEntry.Status {
+        let store = SessionWidgetStore.shared
+        if let key = configuration.source?.id {
+            return store.source(key: key).map(SessionWidgetEntry.Status.source) ?? .missingSource
+        }
+        return store.sources().first.map(SessionWidgetEntry.Status.source) ?? .noSources
+    }
+}
+
+struct SessionWidgetEntryView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: SessionWidgetEntry
+
+    var body: some View {
+        Group {
+            switch entry.status {
+            case .source(let source):
+                sourceView(source)
+            case .sample:
+                sourceView(.sample)
+            case .noSources:
+                SessionEmptyView()
+            case .missingSource:
+                SessionMissingView()
+            }
+        }
+        .widgetURL(link)
+    }
+
+    private var link: URL {
+        if case .source(let source) = entry.status {
+            return PimLink.widget(host: source.host, session: source.session, id: source.id, name: source.title)
+        }
+        return PimLink.home
+    }
+
+    private var familyName: String {
+        switch family {
+        case .systemSmall: "small"
+        case .systemMedium: "medium"
+        case .systemLarge: "large"
+        default: "small"
+        }
+    }
+
+    @ViewBuilder private func sourceView(_ source: WidgetSource) -> some View {
+        if familyName == "small" || familyName == "medium" || familyName == "large" {
+            if !source.families.contains(familyName) {
+                SessionFamilyNoteView(source: source, family: familyName)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    SessionWidgetHeader(source: source)
+                    let parsed = parsed(source)
+                    if parsed.items.isEmpty {
+                        Text("Nothing to show yet")
+                            .font(.pi(.caption))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    } else {
+                        GenuiWidgetView(spec: parsed, compact: family == .systemSmall)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .privacySensitive()
+            }
+        }
+    }
+
+    private func parsed(_ source: WidgetSource) -> GenuiWidgetSpec {
+        var reader = GenuiWidgetReader()
+        return reader.spec(source.spec)
+    }
+}
+
+/// The mark, the manifest title and when the app last read the source.
+struct SessionWidgetHeader: View {
+    let source: WidgetSource
+
+    var body: some View {
+        HStack(spacing: 6) {
+            AppMark(size: 18)
+            Text(source.title)
+                .font(.pi(.caption))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            Text(source.saved, style: .relative)
+                .font(.pi(.caption2))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
+}
+
+/// Before the app has read any eligible session widget: nothing is sign-in ready, no manifest widget exists yet, or
+/// this build has no App Group container (a free Apple account).
+struct SessionEmptyView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AppMark(size: 22)
+            Text("Open Pim").font(.pi(.headline))
+            Text("Session widgets you make eligible show here once Pim has read them.")
+                .font(.pi(.caption))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// The source this widget was configured with is no longer in the catalog (removed, or its manifest changed so it is
+/// no longer eligible).
+struct SessionMissingView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AppMark(size: 22)
+            Text("Source not available").font(.pi(.headline)).lineLimit(1).minimumScaleFactor(0.8)
+            Text("Edit Widget to pick another source.")
+                .font(.pi(.caption))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// The manifest supports other families than the one this widget is placed in.
+struct SessionFamilyNoteView: View {
+    let source: WidgetSource
+    let family: String
+
+    private var supported: String {
+        source.families.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SessionWidgetHeader(source: source)
+            Spacer(minLength: 0)
+            Text("This source is for \(supported)")
+                .font(.pi(.subheadline).weight(.medium))
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+            Text("Edit Widget to change its size.")
+                .font(.pi(.caption))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+nonisolated extension WidgetSource {
+    /// The gallery's and placeholder's source: the design's budget example, so a Session widget always has something
+    /// to show before the app has written a catalog.
+    static let sample: WidgetSource = {
+        let now = Date.now.timeIntervalSince1970 * 1000
+        return WidgetSource(
+            host: "sample",
+            id: "sample-budget",
+            session: "sample-session",
+            sessionName: "Plan the garden",
+            name: "Budget",
+            title: "Budget",
+            families: ["small", "medium", "large"],
+            version: 1,
+            revision: 1,
+            spec: .object([
+                "items": .array([
+                    .object(["type": .string("stat"), "label": .string("Spent"), "value": .string("$420"), "delta": .string("-8%"), "spark": .array([.number(4), .number(6), .number(5), .number(8), .number(7)])]),
+                    .object(["type": .string("stat"), "label": .string("Left"), "value": .string("$180")]),
+                    .object(["type": .string("badge"), "label": .string("On track"), "tone": .string("success")]),
+                ]),
+            ]),
+            savedAt: now
+        )
+    }()
+}

@@ -135,6 +135,28 @@ struct WidgetTests {
         expect(PimLink.destination(for: PimLink.home, hosts: []) == nil, "home needs a first host")
         expect(PimLink.destination(for: URL(string: "https://example.com")!, hosts: ["h1"]) == nil, "destination rejects other schemes")
 
+        // A widget link opens the session widget's sheet on its host.
+        let widgetLink = PimLink.widget(host: "h1", session: uuid, id: "w-1", name: "Budget")
+        expectEqual(
+            PimLink.parse(widgetLink),
+            .widget(host: "h1", session: uuid, id: "w-1", name: "Budget"),
+            "PimLink widget round-trip"
+        )
+        expectEqual(
+            PimLink.destination(for: widgetLink, hosts: ["h1", "h2"]),
+            .widget(host: "h1", session: uuid, id: "w-1", name: "Budget"),
+            "widget destination opens on a known host"
+        )
+        expect(PimLink.destination(for: widgetLink, hosts: ["h2"]) == nil, "widget destination rejects an unknown host")
+        expectEqual(
+            PimLink.parse(URL(string: "pim://widget?host=h1&session=\(uuid)&id=w-1")!),
+            .widget(host: "h1", session: uuid, id: "w-1", name: "w-1"),
+            "widget link without a name falls back to the widget id"
+        )
+        expect(PimLink.parse(URL(string: "pim://widget?host=h1&session=\(uuid)")!) == nil, "widget link needs an id")
+        expect(PimLink.parse(URL(string: "pim://widget?host=h1&session=../x&id=w-1")!) == nil, "widget link rejects a bad session")
+        expect(PimLink.widget(host: "h1", session: "../x", id: "w-1", name: "x") == PimLink.home, "widget builder refuses a bad session")
+
         // MARK: PiClient route URLs
 
         let origin = URL(string: "https://pi.example:8443")!
@@ -663,6 +685,202 @@ struct WidgetTests {
             expectEqual(decoded?.items?.first?.detail, "Details", "notice detail")
             expectEqual(decoded?.items?.first?.tone, "warning", "notice tone")
             expectEqual(decoded?.items?.first?.isPluginThing, false, "a notice is never a plugin's hidden input")
+        }
+
+        // MARK: Widget source snapshot (SessionWidgetStore, WidgetSourcePayload, WidgetRow eligibility)
+
+        do {
+            let payloadJSON = #"{"id":"w1","session":"s1","sessionName":"Plan the garden","name":"Budget","title":"Budget","families":["small","medium"],"version":2,"revision":5,"spec":{"items":[{"type":"text","content":"Hi"}]},"updatedAt":1700000000000}"#
+            let payload = try? JSONDecoder().decode(WidgetSourcePayload.self, from: Data(payloadJSON.utf8))
+            let mapped = payload?.source(host: "h1")
+            expectEqual(mapped?.host, "h1", "payload maps the app's host")
+            expectEqual(mapped?.key, "h1/w1", "source key is host/id")
+            expectEqual(mapped?.savedAt, 1_700_000_000_000, "updatedAt becomes savedAt")
+            expectEqual(mapped?.title, "Budget", "source title")
+            expectEqual(mapped?.families, ["small", "medium"], "source families")
+            expectEqual(mapped?.spec, .object(["items": .array([.object(["type": .string("text"), "content": .string("Hi")])])]), "source spec")
+
+            let oldRow = try? JSONDecoder().decode(WidgetRow.self, from: Data(#"{"id":"w","name":"N","version":1,"errors":0}"#.utf8))
+            expectEqual(oldRow?.isEligible, false, "an old widget row decodes ineligible")
+            let newRow = try? JSONDecoder().decode(
+                WidgetRow.self,
+                from: Data(#"{"id":"w","name":"N","version":1,"errors":0,"eligible":true,"title":"Budget","families":["small"]}"#.utf8)
+            )
+            expectEqual(newRow?.isEligible, true, "a source widget row decodes eligible")
+            expectEqual(newRow?.title, "Budget", "a source widget row carries its title")
+
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pim.session-tests." + UUID().uuidString, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let reloads = Reloads()
+            let store = SessionWidgetStore(
+                container: directory,
+                now: { Date(timeIntervalSince1970: 1_000_000) },
+                reloadWidgets: { reloads.count += 1 }
+            )
+            let tiny = GenuiWidgetValue.object(["items": .array([.object(["type": .string("text"), "content": .string("Hi")])])])
+            func source(
+                _ id: String = "w1",
+                host: String = "h1",
+                revision: Int = 1,
+                savedAt: Double = 1_000,
+                spec: GenuiWidgetValue? = nil
+            ) -> WidgetSource {
+                WidgetSource(
+                    host: host, id: id, session: uuid, sessionName: "Plan the garden", name: id,
+                    title: "Budget", families: ["small", "medium"], version: 1, revision: revision,
+                    spec: spec ?? tiny, savedAt: savedAt
+                )
+            }
+
+            expectEqual(store.replaceSources(host: "h1", with: [source()]), true, "first catalog write reloads")
+            expectEqual(reloads.count, 1, "one reload after the first write")
+            expectEqual(store.sources(), [source()], "catalog round-trips through the file")
+            expectEqual(store.source(key: "h1/w1"), source(), "source by key")
+            expectEqual(store.sources(host: "h1"), [source()], "sources for one host")
+
+            // Same drawn fields (only savedAt moved) neither rewrites nor reloads.
+            expectEqual(store.replaceSources(host: "h1", with: [source(savedAt: 2_000)]), false, "same drawing does not reload")
+            expectEqual(reloads.count, 1, "no reload for unchanged drawing")
+            // A changed revision or spec does.
+            expectEqual(store.replaceSources(host: "h1", with: [source(revision: 2, savedAt: 2_000)]), true, "changed revision reloads")
+            expectEqual(reloads.count, 2, "reload after the change")
+            expectEqual(store.source(key: "h1/w1")?.revision, 2, "changed source is stored")
+
+            expectEqual(store.replaceSources(host: "h2", with: [source("w2", host: "h2")]), true, "second host writes")
+            expectEqual(store.sources().map(\.key), ["h1/w1", "h2/w2"], "hosts keep the app's order")
+            expectEqual(store.forget(host: "h1"), true, "forget a host")
+            expectEqual(store.forget(host: "h1"), false, "forgetting an absent host does nothing")
+            expectEqual(store.sources().map(\.key), ["h2/w2"], "forgotten host leaves the catalog")
+
+            // Over 128 KiB, the oldest sources drop until it fits.
+            let big = String(repeating: "x", count: 60_000)
+            let largeSpec = GenuiWidgetValue.object(["items": .array([.object(["type": .string("text"), "content": .string(big)])])])
+            let large = [
+                source("old", host: "big", savedAt: 1, spec: largeSpec),
+                source("middle", host: "big", savedAt: 2, spec: largeSpec),
+                source("new", host: "big", savedAt: 3, spec: largeSpec),
+            ]
+            expectEqual(store.replaceSources(host: "big", with: large), true, "the large catalog is accepted")
+            expectEqual(store.sources(host: "big").map(\.id), ["middle", "new"], "oldest source is dropped to fit the cap")
+            let catalogBytes = try? Data(contentsOf: directory.appendingPathComponent(SessionWidgetStore.fileName)).count
+            expect((catalogBytes ?? Int.max) <= SessionWidgetStore.maxBytes, "catalog file stays within its cap")
+
+            // The entity the Source picker lists.
+            let entity = WidgetSourceEntity(source("w9", host: "h9"))
+            expectEqual(entity.id, "h9/w9", "source entity id is the source key")
+            expectEqual(entity.title, "Budget", "source entity title")
+            expectEqual(entity.session, "Plan the garden", "source entity subtitle uses the session name")
+        }
+
+        // MARK: Widget-safe Genui model (supported subset, limits, dropped unsupported types)
+
+        do {
+            func parse(_ json: String) -> GenuiWidgetSpec {
+                var reader = GenuiWidgetReader()
+                guard let value = try? JSONDecoder().decode(GenuiWidgetValue.self, from: Data(json.utf8)) else {
+                    return GenuiWidgetSpec()
+                }
+                return reader.spec(value)
+            }
+            let spec = parse("""
+            {"title":"Budget","gap":4,"items":[
+              {"type":"stat","label":"Spent","value":"$420","delta":"-8%","spark":[1,2,3]},
+              {"type":"badge","label":"On track","tone":"success"},
+              {"type":"callout","title":"Note","content":"Hi","tone":"warning"},
+              {"type":"keyvalue","pairs":[["A","1"],["B","2"]]},
+              {"type":"list","items":["one",{"title":"Two","desc":"Desc"}]},
+              {"type":"card","title":"C","items":[{"type":"text","content":"Body","size":"caption","mono":true}]},
+              {"type":"grid","cols":2,"items":[{"type":"text","content":"a"},{"type":"text","content":"b"}]},
+              {"type":"table","columns":["a"],"rows":[["1"]]},
+              {"type":"unknown"},
+              {"type":"text","content":"after"}
+            ]}
+            """)
+            expectEqual(spec.title, "Budget", "widget spec title")
+            expectEqual(spec.gap, 4, "widget spec gap")
+            expectEqual(spec.items.count, 8, "widget model keeps supported types and drops table/unknown")
+            if case let .stat(label, value, delta, spark, _) = spec.items.first?.body {
+                expectEqual(label, "Spent", "stat label")
+                expectEqual(value, "$420", "stat value")
+                expectEqual(delta, "-8%", "stat delta")
+                expectEqual(spark, [1, 2, 3], "stat spark")
+            } else { expect(false, "first node is a stat") }
+            if case let .badge(label, tone, _) = spec.items[1].body {
+                expectEqual(label, "On track", "badge label")
+                expectEqual(tone, .success, "badge tone")
+            } else { expect(false, "second node is a badge") }
+            if case let .callout(title, content, tone) = spec.items[2].body {
+                expectEqual(title, "Note", "callout title")
+                expectEqual(content, "Hi", "callout content")
+                expectEqual(tone, .warning, "callout tone")
+            } else { expect(false, "third node is a callout") }
+            if case let .keyValue(pairs) = spec.items[3].body {
+                expectEqual(pairs.map(\.key), ["A", "B"], "keyvalue keys from cell arrays")
+                expectEqual(pairs.map(\.value), ["1", "2"], "keyvalue values")
+            } else { expect(false, "fourth node is keyvalue") }
+            if case let .list(items) = spec.items[4].body {
+                expectEqual(items.count, 2, "list items")
+                expectEqual(items.first, .text("one"), "list text item")
+                expectEqual(items.last, .entry(title: "Two", desc: "Desc"), "list entry item")
+            } else { expect(false, "fifth node is a list") }
+            if case let .card(title, _, _, items) = spec.items[5].body {
+                expectEqual(title, "C", "card title")
+                if case let .text(content, size, _, _, mono) = items.first?.body {
+                    expectEqual(content, "Body", "card text content")
+                    expectEqual(size, .caption, "card text size")
+                    expectEqual(mono, true, "card text mono")
+                } else { expect(false, "card child is text") }
+            } else { expect(false, "sixth node is a card") }
+            if case let .grid(cols, items) = spec.items[6].body {
+                expectEqual(cols, 2, "grid cols")
+                expectEqual(items.count, 2, "grid items")
+            } else { expect(false, "seventh node is a grid") }
+            if case let .text(content, _, _, _, _) = spec.items[7].body {
+                expectEqual(content, "after", "text after dropped nodes is kept")
+            } else { expect(false, "eighth node is text") }
+
+            // Limits: strings are clipped, list/keyvalue/spark entries capped, node budget 40, depth 4.
+            let long = String(repeating: "a", count: 250)
+            let clipped = parse(#"{"items":[{"type":"text","content":"\#(long)"}]}"#)
+            if case let .text(content, _, _, _, _) = clipped.items.first?.body {
+                expectEqual(content.count, 200, "widget text is clipped to 200 characters")
+            } else { expect(false, "clipped text parses") }
+
+            let many = (1...10).map { "\"item\($0)\"" }.joined(separator: ",")
+            let listed = parse("{\"items\":[{\"type\":\"list\",\"items\":[\(many)]}]}")
+            if case let .list(items) = listed.items.first?.body {
+                expectEqual(items.count, 8, "list is capped at 8 items")
+            } else { expect(false, "long list parses") }
+
+            let pairs = (1...10).map { "{\"key\":\"k\($0)\",\"value\":\"v\($0)\"}" }.joined(separator: ",")
+            let keyValues = parse("{\"items\":[{\"type\":\"keyvalue\",\"pairs\":[\(pairs)]}]}")
+            if case let .keyValue(found) = keyValues.items.first?.body {
+                expectEqual(found.count, 8, "keyvalue is capped at 8 pairs")
+            } else { expect(false, "long keyvalue parses") }
+
+            let spark = Array(repeating: "1", count: 35).joined(separator: ",")
+            let stats = parse("{\"items\":[{\"type\":\"stat\",\"label\":\"S\",\"value\":\"1\",\"spark\":[\(spark)]}]}")
+            if case let .stat(_, _, _, points, _) = stats.items.first?.body {
+                expectEqual(points?.count, 30, "spark is capped at 30 points")
+            } else { expect(false, "long spark parses") }
+
+            let manyNodes = Array(repeating: #"{"type":"text","content":"x"}"#, count: 50).joined(separator: ",")
+            let capped = parse("{\"items\":[\(manyNodes)]}")
+            expectEqual(capped.items.count, 40, "node budget is 40")
+
+            func hasText(_ nodes: [GenuiWidgetNode]) -> Bool {
+                for node in nodes {
+                    switch node.body {
+                    case .text: return true
+                    case let .row(items, _), let .col(items, _), let .card(_, _, _, items), let .grid(_, items):
+                        if hasText(items) { return true }
+                    default: break
+                    }
+                }
+                return false
+            }
+            let deep = parse(#"{"items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"col","items":[{"type":"text","content":"deep"}]}]}]}]}]}]}]}"#)
+            expectEqual(hasText(deep.items), false, "a node past depth 4 drops at parse time")
         }
 
         // MARK: Waiting forms: decode a plugin request's typed form and encode the app's answer

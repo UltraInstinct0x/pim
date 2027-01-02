@@ -658,7 +658,7 @@ private struct WidgetWebView: UIViewRepresentable {
 
 /// A widget full screen: its own header (name, version, errors, reload, Done) over the frame, which fills the rest
 /// and scrolls its page. Opening it asks for a fresh one-time address; reload does too.
-private struct WidgetSheet: View {
+struct WidgetSheet: View {
     let widget: String
     let name: String
     let version: Int?

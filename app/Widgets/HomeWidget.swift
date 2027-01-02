@@ -5,6 +5,7 @@ import WidgetKit
 struct PimWidgets: WidgetBundle {
     var body: some Widget {
         HomeWidget()
+        SessionWidget()
     }
 }
 

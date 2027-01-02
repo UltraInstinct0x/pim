@@ -513,12 +513,18 @@ nonisolated extension Item {
     }
 }
 
-/// A widget in a session, as the plugin lists it: its name, its newest version and the errors that version reported.
+/// A widget in a session, as the plugin lists it: its name, its newest version, the errors that version reported,
+/// and whether it is an iOS Home Screen source (with the manifest's title and families when it is).
 nonisolated struct WidgetRow: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let name: String
     let version: Int
     let errors: Int
+    var eligible: Bool?
+    var title: String?
+    var families: [String]?
+
+    var isEligible: Bool { eligible ?? false }
 }
 
 /// A version of a widget and the one-time address of its sandboxed frame, relative to the Pi's origin.
