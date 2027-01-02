@@ -1,7 +1,7 @@
 // howaboua.bots' `JobsPage` (version 1) as the bots plugin serves it, with a local store the test fills and reads.
 // Test-only: the names and schema match the bots plugin's contract, so Chord binds the remote object Pim's copy names.
 
-import { arr, bool, int, method, nul, nullable, obj, oneOf, plugin, Server, SessionId, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, method, nul, nullable, obj, oneOf, opt, plugin, Server, SessionId, str } from "@earendil-works/pi-roam/v1";
 
 export const testPlugin = plugin("test.jobs");
 const botsPlugin = plugin("howaboua.bots");
@@ -37,7 +37,7 @@ export const JobsPage = botsPlugin.remote("jobs", {
 	methods: { cancel: method(obj({ id: str() }), nul()) },
 });
 
-export const FixtureData = obj({ jobs: arr(Job), bots: arr(Bot), free: arr(SessionId) });
+export const FixtureData = obj({ jobs: arr(Job), bots: arr(Bot), free: arr(SessionId), delay: opt(int({ min: 0 })) });
 
 export const FixtureStore = testPlugin.local("store", {
 	version: 1,

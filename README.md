@@ -279,7 +279,7 @@ once use more of your model budget.
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET sessions/:id/things` | the session's own things: its documents with previews and progress, its questions waiting or settled, and its widgets |
 | `GET bots/jobs` | what the howaboua.bots bots took on, through the bots plugin's own jobs object: each job's bot (name and session), title, state, note, what it says and updatedAt; `available: false` when the bots plugin isn't there |
-| `POST bots/jobs/:id/cancel` | cancels a job through the bots plugin's own cancel (which checks the person may write to its bot) |
+| `POST bots/jobs/:job/cancel` | cancels a job through the bots plugin's own cancel (which checks the person may write to its bot) |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step`, `POST …/name` | documents, goals, checking a step off, and renaming a document |
 | `GET widgets/sources?session=&ids=` | the iOS Home Screen session widget catalog: up to 30 resolved sources (state manifest checked, bindings resolved; HTML never sent). `?session=` limits to one session, `?ids=` (at most 30) to named widgets |
 | `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported, and `eligible` with manifest `title`/`families` when it is a source |

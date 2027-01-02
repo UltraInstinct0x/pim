@@ -74,6 +74,21 @@ final class BotJobsTests: XCTestCase {
         XCTAssertEqual(page.botName("gone"), "Bot")
     }
 
+    func testJobBotNameFallsBackToTheBotListWhenMissingOrEmpty() throws {
+        let json = #"""
+        {"available":true,"bots":[{"session":"b1","name":"Scout"}],"free":[],"jobs":[
+          {"id":"j1","bot":"b1","title":"No name","state":"working","updatedAt":1},
+          {"id":"j2","bot":"b1","botName":"","title":"Empty name","state":"working","updatedAt":2},
+          {"id":"j3","bot":"ghost","botName":"","title":"Unknown","state":"working","updatedAt":3}
+        ]}
+        """#
+        let page = try JSONDecoder().decode(BotJobs.self, from: Data(json.utf8))
+        XCTAssertNil(page.jobs[0].botName)
+        XCTAssertEqual(page.botName(of: page.jobs[0]), "Scout")
+        XCTAssertEqual(page.botName(of: page.jobs[1]), "Scout")
+        XCTAssertEqual(page.botName(of: page.jobs[2]), "Bot")
+    }
+
     func testSectionsRunWaitingWorkingSleepingEndedNewestFirst() throws {
         let page = try decoded()
         let sections = page.sections()

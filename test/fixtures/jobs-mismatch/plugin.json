@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "test.jobs-mismatch",
+	"version": "0.0.1",
+	"title": "Test Jobs Mismatch",
+	"description": "A howaboua.bots jobs object with another contract, to test Pim's contract_mismatch handling.",
+	"icon": "checklist"
+}

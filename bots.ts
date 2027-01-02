@@ -14,6 +14,7 @@ import {
 	forbidden,
 	int,
 	invalid,
+	isChordError,
 	method,
 	nul,
 	nullable,
@@ -31,8 +32,19 @@ import {
 
 const botsPlugin = plugin("howaboua.bots");
 
-/** How long a request waits for the bots plugin's object to bind before it is reported as unavailable. */
+/**
+ * How long a request waits for the bots plugin's object to bind before it is reported as unavailable. 1.5 s also
+ * covers a cold activation (the first bind after Pi starts); binding is not retried past it.
+ */
 const READY_MS = 1_500;
+
+/**
+ * How long a bound request waits for the bots plugin's visibility to land. Its `JobsPage` starts with empty
+ * `jobs`/`bots` and fills them asynchronously (`onLive` → `visibleTo` → `personMay`), and Chord's default linger is 0,
+ * so every HTTP request holds a fresh object that answers empty at first. Bounded, together with the bind, by
+ * `READY_MS`: the wait never runs past that ceiling.
+ */
+const SETTLE_MS = 800;
 
 /** Bounds on what the route takes for a job's id: the bots plugin's own are short ids of letters, digits, `-` or `_`. */
 const JOB_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -74,7 +86,8 @@ export const JobsPage = botsPlugin.remote("jobs", {
 export type BotJobRow = {
 	readonly id: string;
 	readonly bot: string;
-	readonly botName: string;
+	/** The bot's name, omitted when the plugin did not list that bot so the app falls back to its own lookup. */
+	readonly botName?: string;
 	readonly title: string;
 	readonly state: "working" | "sleeping" | "waiting" | "done" | "failed";
 	readonly note: string;
@@ -103,46 +116,96 @@ type Caller = Ctx<PiRoamPrincipal>;
 
 const UNAVAILABLE: BotJobList = { available: false, bots: [], free: [], jobs: [] };
 
+/** Chord refusals that mean the bots plugin cannot answer: not installed/off, denied, or another contract. */
+function absent(error: unknown): boolean {
+	return (
+		isChordError(error) &&
+		(error.code === "unavailable" || error.code === "forbidden" || error.code === "contract_mismatch")
+	);
+}
+
+/** Why the bots plugin cannot cancel, as the route's refusal; `undefined` when the error is not one of those. */
+function refusal(error: unknown): Error | undefined {
+	if (!isChordError(error)) return undefined;
+	if (error.code === "unavailable")
+		return forbidden("ios: the Bots plugin isn’t installed or running on this Pi");
+	if (error.code === "contract_mismatch")
+		return forbidden("ios: the Bots plugin on this Pi serves a different jobs contract than this app expects");
+	if (error.code === "forbidden") return error;
+	return undefined;
+}
+
+/** What tells a page's `jobs`/`bots` apart before and after the plugin's visibility lands. */
+function pageKey(ref: Reference<typeof JobsPage>): string {
+	return JSON.stringify([ref.jobs.value, ref.bots.value]);
+}
+
+/**
+ * Lets a freshly bound `JobsPage` fill its visibility (`onLive` → `visibleTo` is async): a page that is already
+ * populated is taken as is, an empty one waits for its `jobs`/`bots` to change, bounded by `SETTLE_MS` and the
+ * request's `READY_MS` ceiling. If nothing lands in time, whatever the page holds then is used.
+ */
+async function settle(ref: Reference<typeof JobsPage>, ctx: Caller, started: number): Promise<void> {
+	if (ref.jobs.value.length > 0 || ref.bots.value.length > 0) return;
+	const budget = Math.min(SETTLE_MS, READY_MS - (Date.now() - started));
+	if (budget <= 0) return;
+	const before = pageKey(ref);
+	const stop = new AbortController();
+	const timer = setTimeout(() => stop.abort(), budget);
+	try {
+		const wait = withAbortSignal(stop.signal, ctx);
+		await Promise.race([
+			until(ref.jobs, () => pageKey(ref) !== before, wait),
+			until(ref.bots, () => pageKey(ref) !== before, wait),
+		]);
+	} catch (error) {
+		if (!stop.signal.aborted) throw error;
+	} finally {
+		clearTimeout(timer);
+		stop.abort();
+	}
+}
+
 /** The jobs of the bots the person may write to; `available: false` when the bots plugin isn't there to answer. */
 export async function listBotJobs(ctx: Caller): Promise<BotJobList> {
-	let ref: Reference<typeof JobsPage>;
+	const started = Date.now();
 	try {
-		ref = await ctx.get(JobsPage, {}, { readyTimeout: READY_MS });
-	} catch {
-		return UNAVAILABLE;
-	}
-	// The member's first outcome: immediate on this host, and bounded like the hold itself.
-	const wait = withAbortSignal(AbortSignal.timeout(READY_MS), ctx);
-	try {
-		const [jobs, bots, free] = await Promise.all([
-			until(ref.jobs, (rows) => Array.isArray(rows), wait),
-			until(ref.bots, (rows) => Array.isArray(rows), wait),
-			until(ref.free, (rows) => Array.isArray(rows), wait),
-		]);
+		const ref = await ctx.get(JobsPage, {}, { readyTimeout: READY_MS });
+		await settle(ref, ctx, started);
+		const jobs = ref.jobs.value;
+		const bots = ref.bots.value;
+		const visible = new Set(bots.map((bot) => bot.session as string));
+		// `free` comes from the plugin's whole store, not from what this person may see: keep only the listed bots.
+		const free = ref.free.value.map((session) => session as string).filter((session) => visible.has(session));
 		const names = new Map(bots.map((bot) => [bot.session as string, bot.name]));
 		return {
 			available: true,
 			bots: bots.map((bot) => ({ session: bot.session as string, name: bot.name, about: bot.about })),
-			free: free.map((session) => session as string),
-			jobs: jobs.map((job) => ({
-				id: job.id,
-				bot: job.bot as string,
-				botName: names.get(job.bot as string) ?? "",
-				title: job.title,
-				state: job.state,
-				note: job.note,
-				says: job.says,
-				until: job.until,
-				from: (job.from as string | null) ?? null,
-				request: job.request,
-				own: job.own,
-				paused: job.own && job.state === "working" && !free.includes(job.bot),
-				made: job.made,
-				updatedAt: job.at,
-			})),
+			free,
+			jobs: jobs.map((job): BotJobRow => {
+				const bot = job.bot as string;
+				const name = names.get(bot);
+				return {
+					id: job.id,
+					bot,
+					...(name === undefined ? {} : { botName: name }),
+					title: job.title,
+					state: job.state,
+					note: job.note,
+					says: job.says,
+					until: job.until,
+					from: (job.from as string | null) ?? null,
+					request: job.request,
+					own: job.own,
+					paused: job.own && job.state === "working" && !free.includes(bot),
+					made: job.made,
+					updatedAt: job.at,
+				};
+			}),
 		};
-	} catch {
-		return UNAVAILABLE;
+	} catch (error) {
+		if (absent(error)) return UNAVAILABLE;
+		throw error;
 	}
 }
 
@@ -154,11 +217,14 @@ export function jobIdOf(value: string): string {
 
 /** Cancels job `id` through the bots plugin's `JobsPage.cancel`, which checks the person may write to its bot. */
 export async function cancelBotJob(id: string, ctx: Caller): Promise<void> {
+	const started = Date.now();
 	let ref: Reference<typeof JobsPage>;
 	try {
 		ref = await ctx.get(JobsPage, {}, { readyTimeout: READY_MS });
-	} catch {
-		throw forbidden("ios: the Bots plugin isn’t installed or running on this Pi");
+		await settle(ref, ctx, started);
+	} catch (error) {
+		throw refusal(error) ?? error;
 	}
+	// The plugin's cancel checks `shown` (the async visibility); settling above is what lets a fresh page see the job.
 	await ref.cancel({ id }, ctx);
 }
