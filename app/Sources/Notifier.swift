@@ -14,6 +14,7 @@ enum Notifier {
 
     static func forget(_ account: Account, remaining: [Account]) {
         UserDefaults.standard.removeObject(forKey: key(account.id))
+        SessionWidgetStore.shared.forget(host: account.id)
         UNUserNotificationCenter.current().setBadgeCount(badge(remaining))
     }
 
@@ -44,6 +45,15 @@ enum Notifier {
         // Off screen the app still reads Home for a while: widgets follow along, reloaded only when it changed, and the
         // app's own cache does too, so a cold start does not open on an older Home.
         WidgetStore.shared.save(home, account: account)
+        // The session widgets follow only the sources already in the catalog, at most 12 in a background look: the
+        // plugin reads those widgets' states and the app writes back what changed.
+        let known = SessionWidgetStore.shared.sources(host: account.id)
+        if !known.isEmpty {
+            let ids = Array(known.prefix(12).map(\.id))
+            if let next = try? await client.sources(ids: ids) {
+                SessionWidgetStore.shared.replaceSources(host: account.id, with: next)
+            }
+        }
         Cache(account: account).write(home, "home")
         for session in home.sessions where session.waits && before[session.id] != session.touchedAt {
             let content = UNMutableNotificationContent()

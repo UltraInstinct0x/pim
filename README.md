@@ -147,6 +147,24 @@ Paste this into a Pi Roam session on your Mac:
   places, state marks, times) is hidden, leaving only the app mark and, with no card yet, "Open Pim". An App Group
   needs a paid Apple Developer account: with a free account `install.sh` builds without one and the widget only says to open Pim. After upgrading to
   a paid account, run `./app/install.sh` again: it retries the App Group each time.
+- **Session widgets on the Home Screen.** A session HTML widget can opt in to the Home Screen by keeping a small manifest in its shared state at `state.pim.manifest` (set with the widget's state, e.g. `change_state` or its own `pi.state.change`):
+
+  ```json
+  {
+    "schema": 1,
+    "title": "Budget",
+    "families": ["small", "medium"],
+    "state": "summary",
+    "view": {
+      "items": [
+        { "type": "stat", "label": "Spent", "value": { "$": "spent" }, "delta": { "$": "delta" } },
+        { "type": "badge", "label": { "$": "status" }, "tone": { "$": "tone" } }
+      ]
+    }
+  }
+  ```
+
+  `schema` must be 1, `title` is 1–80 characters, `families` is any of `small`, `medium`, `large` (default `small`, `medium`), `state` optionally names a path inside the widget's state (dot-separated keys and array indexes), and `view` is a Genui tree (at most 32 KiB, 12 levels deep). A value written `{"$":"path"}` is a binding, resolved by the plugin from the selected state as a scalar: numbers in text become short text, booleans become `"true"/"false"`, and missing/null values drop the field. The plugin checks it, resolves it on the server (the phone never receives the widget's HTML or the rest of its state), and lists it in `GET /x/khosla.ios/widgets/sources`. In the app, the source catalog is refreshed from that route and left in the App Group; add a **Session widget** on the Home Screen, long-press it → **Edit Widget** → **Source** to pick one. Tapping it opens the widget's sheet in Pim (`pim://widget?host=…&session=…&id=…`). The Home Screen widget draws only the WidgetKit-safe Genui subset — `text`, `row`, `col`, `grid`, `card`, `stat` (with `delta` and static `spark`), `badge`, `callout`, `keyvalue`, `list`, `divider`, `spacer` — with widget limits (40 nodes, depth 4, 200-character strings, 8 list/key-value entries, 30 spark points); `table`, charts, interactions and unknown types are dropped there (use the Pim card or HTML frame for those). A widget without a valid manifest, or whose resolved view has no nodes or is over 64 KiB, is not a source; the source picker simply omits it.
 - **To update:** `git pull`, then `./app/install.sh`, and update the plugin on Pi's Plugins page.
 - **Diagrams in answers** (a `mermaid` code block) are drawn in the app, the way Pi Roam's page draws them. One that
   can't be drawn shows its code instead.
@@ -193,7 +211,9 @@ The root of the repository is the plugin, [`app/`](app) the SwiftUI app. The plu
 `/x/khosla.ios/`; every request is signed in and acts as that person through the objects Pi's own pages use, so Pi's
 roles decide what it may see and do. Spaces are Pi's projects. A goal is a Pi document with checkboxes. Files travel over
 Pi's own upload and download. A widget's send is drawn as the widget itself, in a web view of its own: the app loads
-the one-time address of the widgets plugin's sandboxed frame, never a widget's HTML in a page of Pi's.
+the one-time address of a host page that shows the widgets plugin's sandboxed frame in an iframe and relays its bridge
+(`pi.send`, `pi.state`, `pi.presence`) to the app, never a widget's HTML in a page of Pi's. The app makes the bridge's
+requests (`send`, `state`) itself as the person, with its own sign-in; the page holds no bearer token.
 
 The chief is an ordinary session with instructions of its own (change them in its Settings) and the Editor role in the
 spaces you pick, so it can start, write to, move and archive sessions there. It is told to ask before it sends, buys,
@@ -222,8 +242,14 @@ once use more of your model budget.
 | `GET archived` | archived sessions |
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
-| `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported |
+| `GET widgets/sources?session=&ids=` | the iOS Home Screen session widget catalog: up to 30 resolved sources (state manifest checked, bindings resolved; HTML never sent). `?session=` limits to one session, `?ids=` (at most 30) to named widgets |
+| `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported, and `eligible` with manifest `title`/`families` when it is a source |
+| `GET sessions/:id/widgets/:widget/source` | one widget's resolved source, or `{ source: null }` when it is not iOS-eligible |
 | `GET sessions/:id/widgets/:widget/frame?version=` | one version's one-time address in the widgets plugin's sandboxed frame, with the widget's newest version and its errors |
+| `GET sessions/:id/widgets/:widget/view-url?version=` | one-time signed address of the widget's host page (the wrapper the app opens, which frames the widget and carries its bridge) |
+| `POST sessions/:id/widgets/:widget/send` `{ version, json, requestId }` | a frame's `pi.send`: the value delivered to the session's agent |
+| `GET sessions/:id/widgets/:widget/state`, `POST …/state` `{ ops }` | the widget's state and revision, and a frame's `pi.state.change` applied (answers `{ revision }`) |
+| `GET widget-host/:session/:widget/:version` | the signed host page (one use, HTML) the app's web view opens; the frame's bridge talks to the app |
 
 </details>
 
@@ -240,7 +266,9 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
 ```
 
 The shared widget and link code has unit tests that need no simulator: `./app/Tests/run.sh` (macOS, Xcode's
-`swiftc`). `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented
+`swiftc`), covering `PimLink.widget`, the `SessionWidgetStore` App Group catalog (round-trip, unchanged drawing no
+reload, host forget, 128 KiB trim), `WidgetSourcePayload`, and the widget-safe Genui reader (`GenuiWidgetModel`, limits
+and dropped types). The plugin's source tests live in `test/sources.test.ts` (`npm test`). `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented
 projects.
 
 `app/Shared` is the code the app and its widgets both compile: the models Pi answers with, the look, and
@@ -253,7 +281,12 @@ card differs (on screen in `SessionsModel.refresh`, in the background in `Notifi
 the card does not hold cost no write and no reload; the header's "last read" time refreshes at most every 15 minutes
 while the card stays the same. Widgets make no requests of their own: Pi's token stays in the app. The `PimWidgets`
 scheme in Xcode runs the widget preview; `pim://` (`PimLink`, whose host and id are checked) is how a widget opens a
-session.
+session, and `pim://widget?host=…&session=…&id=…` opens a session widget's sheet. The session widget catalog is a
+second small App Group file (`session-widgets.json`, at most 128 KiB), written by the app from `GET widgets/sources`
+(refreshed when following every 30 seconds, on foreground, when a session opens, and in the background for at most 12
+already-known source ids) and read by `app/Widgets/SessionWidget.swift`'s `AppIntentConfiguration` through
+`WidgetSourceQuery`. The extension makes no network requests; it draws `GenuiWidgetView` (the WidgetKit-safe subset in
+`app/Shared/GenuiWidgetModel.swift` + `GenuiWidgetView.swift`).
 
 Not there yet: push notifications, a share sheet, Live Activities, and scrolling back past the newest messages. Issues
 and pull requests are welcome.

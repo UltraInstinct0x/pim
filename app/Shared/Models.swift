@@ -48,6 +48,82 @@ nonisolated struct Work: Codable, Hashable, Sendable {
     var started: Date? { since > 0 ? Date(timeIntervalSince1970: since / 1000) : nil }
 }
 
+/// A typed form another plugin's request asks for (see the plugin's `forms.ts`): howaboua.ask's prompts, a bot's
+/// question, a routine or bot suggestion to confirm, or a Discord post to edit before it goes out.
+nonisolated struct WaitingForm: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable { case ask, text, confirm, edit }
+
+    struct Choice: Codable, Hashable, Sendable {
+        let label: String
+        let description: String?
+    }
+
+    struct Prompt: Codable, Hashable, Sendable {
+        let title: String
+        let body: String?
+        let multiple: Bool
+        let choices: [Choice]
+    }
+
+    struct Detail: Codable, Hashable, Sendable {
+        let label: String?
+        let text: String
+        let code: Bool?
+        var isCode: Bool { code == true }
+    }
+
+    let kind: Kind
+    let canAnswer: Bool
+    let submit: String
+    let decline: String
+    var handoff: Bool?
+    var allowOther: Bool?
+    var prompts: [Prompt]?
+    var details: [Detail]?
+    var text: String?
+    var placeholder: String?
+
+    var isHandoff: Bool { handoff == true }
+    var allowsOther: Bool { allowOther == true }
+    var shownPrompts: [Prompt] { prompts ?? [] }
+    var shownDetails: [Detail] { details ?? [] }
+}
+
+/// What the app sends back for a form it drew, mapped by the plugin to the request type's own answer.
+nonisolated enum FormAnswer: Equatable, Sendable {
+    struct Response: Codable, Equatable, Sendable {
+        var selections: [String]
+        var other: String? = nil
+        var comment: String? = nil
+    }
+
+    case ask([Response])
+    case text(String)
+    case confirm
+    case edit(String)
+}
+
+extension FormAnswer: Encodable {
+    private enum CodingKeys: String, CodingKey { case kind, responses, text }
+
+    func encode(to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ask(let responses):
+            try box.encode("ask", forKey: .kind)
+            try box.encode(responses, forKey: .responses)
+        case .text(let text):
+            try box.encode("text", forKey: .kind)
+            try box.encode(text, forKey: .text)
+        case .confirm:
+            try box.encode("confirm", forKey: .kind)
+        case .edit(let text):
+            try box.encode("edit", forKey: .kind)
+            try box.encode(text, forKey: .text)
+        }
+    }
+}
+
 /// A question or another request waiting for the person.
 nonisolated struct Question: Codable, Hashable, Identifiable, Sendable {
     let id: String
@@ -58,6 +134,8 @@ nonisolated struct Question: Codable, Hashable, Identifiable, Sendable {
     let choices: [String]?
     let answerable: Bool
     let at: Double
+    /// Another plugin's request as a typed form; missing for a built-in question or one only Pi Roam can draw.
+    var form: WaitingForm? = nil
 }
 
 /// A session's subagent; its id is its conversation's.
@@ -435,12 +513,18 @@ nonisolated extension Item {
     }
 }
 
-/// A widget in a session, as the plugin lists it: its name, its newest version and the errors that version reported.
+/// A widget in a session, as the plugin lists it: its name, its newest version, the errors that version reported,
+/// and whether it is an iOS Home Screen source (with the manifest's title and families when it is).
 nonisolated struct WidgetRow: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let name: String
     let version: Int
     let errors: Int
+    var eligible: Bool?
+    var title: String?
+    var families: [String]?
+
+    var isEligible: Bool { eligible ?? false }
 }
 
 /// A version of a widget and the one-time address of its sandboxed frame, relative to the Pi's origin.

@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "test.requests",
+	"version": "0.0.1",
+	"title": "Test Requests",
+	"description": "Request types for Pim's tests.",
+	"icon": "how_to_vote"
+}

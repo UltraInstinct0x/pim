@@ -10,23 +10,46 @@ struct MarkdownText: View {
     private let onStep: ((OpenStep, Bool) -> Void)?
     private let settled: Bool
     private let selectable: Bool
+    private let itemID: String?
+    private let onGenuiAction: GenuiActionHandler?
+    @State private var genuiLinks = GenuiLinks()
 
     /// onStep checks a step off or opens it again; without it, checkboxes tick in place. settled is false while the
     /// answer is still being written, which keeps a half-written genui fence as quiet code. selectable is false where
-    /// a long press opens the message's tools instead of selecting the text in place.
-    init(_ source: String, selectable: Bool = true, onStep: ((OpenStep, Bool) -> Void)? = nil, settled: Bool = true) {
+    /// a long press opens the message's tools instead of selecting the text in place. itemID and onGenuiAction wire
+    /// a `dsh-ui` block's controls: its items key their state by the item and fence, and a press becomes the person's
+    /// message; without a handler (a preview, a document) the blocks draw read-only.
+    init(
+        _ source: String,
+        selectable: Bool = true,
+        onStep: ((OpenStep, Bool) -> Void)? = nil,
+        settled: Bool = true,
+        itemID: String? = nil,
+        onGenuiAction: GenuiActionHandler? = nil
+    ) {
         self.onStep = onStep
         self.settled = settled
         self.selectable = selectable
+        self.itemID = itemID
+        self.onGenuiAction = onGenuiAction
         blocks = Block.parse(source)
     }
 
     var body: some View {
-        BlockStack(blocks: blocks, onStep: onStep)
+        BlockStack(blocks: blocks, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
             .environment(\.markdownSettled, settled)
             .environment(\.markdownSelectable, selectable)
             .selectableText(selectable)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .genuiOpenLink(genuiLinks.handler)
+            .alert("Can’t open this file", isPresented: Binding(
+                get: { genuiLinks.unopened != nil },
+                set: { if !$0 { genuiLinks.unopened = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(genuiLinks.unopened.map { "Pim can’t open \($0) from a block yet." } ?? "")
+            }
     }
 }
 
@@ -66,11 +89,14 @@ struct BlockStack: View {
     let blocks: [Block]
     var spacing: CGFloat = 12
     var onStep: ((OpenStep, Bool) -> Void)?
+    /// The answer item a `dsh-ui` block sits in, and where its presses go.
+    var itemID: String? = nil
+    var onGenuiAction: GenuiActionHandler? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                BlockView(block: block, onStep: onStep)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                BlockView(block: block, index: index, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
             }
         }
     }
@@ -78,7 +104,11 @@ struct BlockStack: View {
 
 private struct BlockView: View {
     let block: Block
+    /// Its place among the blocks, part of a `dsh-ui` block's state key beside its content hash.
+    var index = 0
     var onStep: ((OpenStep, Bool) -> Void)?
+    var itemID: String? = nil
+    var onGenuiAction: GenuiActionHandler? = nil
     @Environment(\.markdownSettled) private var settled
 
     var body: some View {
@@ -93,10 +123,10 @@ private struct BlockView: View {
             Divider().padding(.vertical, 2)
         case .quote(let children):
             BlockquoteView {
-                BlockStack(blocks: children, spacing: 8, onStep: onStep)
+                BlockStack(blocks: children, spacing: 8, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
             }
         case .list(let list):
-            MarkdownListView(list: list, onStep: onStep)
+            MarkdownListView(list: list, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
         case .table(let table):
             MarkdownTableView(table: table)
         case .code(let info):
@@ -104,9 +134,9 @@ private struct BlockView: View {
         case .diagram(let code):
             DiagramView(code: code)
         case .genui(let raw):
-            GenuiView(raw: raw, settled: settled, theme: .pim)
+            GenuiView(raw: raw, settled: settled, theme: .pim, itemID: itemID, fenceIndex: index, onAction: onGenuiAction)
         case .details(let summary, let blocks, let open):
-            MarkdownDetailsView(summary: summary, blocks: blocks, open: open, onStep: onStep)
+            MarkdownDetailsView(summary: summary, blocks: blocks, open: open, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
         }
     }
 
@@ -148,11 +178,13 @@ struct BlockquoteView<Content: View>: View {
 private struct MarkdownListView: View {
     let list: ListBlock
     var onStep: ((OpenStep, Bool) -> Void)?
+    var itemID: String? = nil
+    var onGenuiAction: GenuiActionHandler? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: list.loose ? 8 : 5) {
             ForEach(Array(list.items.enumerated()), id: \.offset) { index, item in
-                MarkdownListItemView(item: item, marker: marker(index), loose: list.loose, onStep: onStep)
+                MarkdownListItemView(item: item, marker: marker(index), loose: list.loose, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
             }
         }
     }
@@ -167,6 +199,8 @@ private struct MarkdownListItemView: View {
     let marker: String
     let loose: Bool
     var onStep: ((OpenStep, Bool) -> Void)?
+    var itemID: String? = nil
+    var onGenuiAction: GenuiActionHandler? = nil
 
     var body: some View {
         if let task = item.task {
@@ -187,7 +221,7 @@ private struct MarkdownListItemView: View {
     }
 
     private var itemBlocks: some View {
-        BlockStack(blocks: item.blocks, spacing: loose ? 8 : 4, onStep: onStep)
+        BlockStack(blocks: item.blocks, spacing: loose ? 8 : 4, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -285,18 +319,22 @@ private struct MarkdownDetailsView: View {
     let summary: String?
     let blocks: [Block]
     let onStep: ((OpenStep, Bool) -> Void)?
+    let itemID: String?
+    let onGenuiAction: GenuiActionHandler?
     @State private var expanded: Bool
 
-    init(summary: String?, blocks: [Block], open: Bool, onStep: ((OpenStep, Bool) -> Void)?) {
+    init(summary: String?, blocks: [Block], open: Bool, onStep: ((OpenStep, Bool) -> Void)?, itemID: String? = nil, onGenuiAction: GenuiActionHandler? = nil) {
         self.summary = summary
         self.blocks = blocks
         self.onStep = onStep
+        self.itemID = itemID
+        self.onGenuiAction = onGenuiAction
         _expanded = State(initialValue: open)
     }
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            BlockStack(blocks: blocks, spacing: 8, onStep: onStep)
+            BlockStack(blocks: blocks, spacing: 8, onStep: onStep, itemID: itemID, onGenuiAction: onGenuiAction)
                 .padding(.top, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } label: {

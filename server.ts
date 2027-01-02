@@ -20,17 +20,28 @@ import { LocationChoiceInput } from "@earendil-works/pi-roam/v1/sessions";
 import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
 import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
-import { agentsOf, answer, decline, type Waiting, waiting, workOf } from "./board.ts";
+import { agentsOf, answer, answerForm, decline, type Waiting, waiting, workOf } from "./board.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
+import { parseFormAnswer } from "./forms.ts";
 import { layout } from "./layout.ts";
 import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readImage, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
-import { widgetFrame, widgetsOf } from "./widgets.ts";
+import { SOURCE_IDS_MAX, sourceOfWidget, sourcesOf } from "./sources.ts";
+import {
+	widgetChange,
+	widgetFrame,
+	widgetHost,
+	widgetSend,
+	widgetState,
+	widgetViewUrl,
+	widgetsOf,
+	WIDGET_HOST_PATH,
+} from "./widgets.ts";
 
 type Answer = Extract<HttpResponse, { readonly kind: "json" }>["value"];
 type Handler = (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>) => Promise<Answer>;
@@ -99,7 +110,9 @@ export default defineFacet((host) => {
 					return setChief(spaces as string[], (session) => sessions.some(({ id }) => id === session), ctx);
 				}),
 				[`POST ${iosPlugin.route("questions/:question/answer")}`]: route(async (request, ctx) => {
-					await answer(request.params.question!, text(await fields(request), "text", 4000), ctx);
+					const body = await fields(request);
+					if (body.form !== undefined) await answerForm(request.params.question!, parseFormAnswer(body.form), ctx);
+					else await answer(request.params.question!, text(body, "text", 4000), ctx);
 					return {};
 				}),
 				[`POST ${iosPlugin.route("questions/:question/decline")}`]: route(async (request, ctx) => {
@@ -128,10 +141,33 @@ export default defineFacet((host) => {
 					await moveWork(request.params.session!, text(body, "machine", 200), text(body, "folder", 4096), ctx);
 					return {};
 				}),
+				[`GET ${iosPlugin.route("widgets/sources")}`]: route((request, ctx) =>
+					sourcesOf({ session: sessionQuery(request), ids: sourceIds(request) }, ctx),
+				),
 				[`GET ${iosPlugin.route("sessions/:session/widgets")}`]: route((request, ctx) => widgetsOf(request.params.session!, ctx)),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/source")}`]: route(async (request, ctx) => ({
+					source: await sourceOfWidget(request.params.session!, request.params.widget!, ctx),
+				})),
 				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/frame")}`]: route((request, ctx) =>
 					widgetFrame(request.params.session!, request.params.widget!, versionOf(request.query.get("version")), ctx),
 				),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/view-url")}`]: route((request, ctx) =>
+					widgetViewUrl(request.params.session!, request.params.widget!, versionOf(request.query.get("version")), ctx),
+				),
+				[`POST ${iosPlugin.route("sessions/:session/widgets/:widget/send")}`]: route(async (request, ctx) =>
+					widgetSend(request.params.session!, request.params.widget!, await fields(request), ctx),
+				),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/state")}`]: route((request, ctx) =>
+					widgetState(request.params.session!, request.params.widget!, ctx),
+				),
+				[`POST ${iosPlugin.route("sessions/:session/widgets/:widget/state")}`]: route(async (request, ctx) =>
+					widgetChange(request.params.session!, request.params.widget!, await fields(request), ctx),
+				),
+				// The host page a widget's frame is shown in (a signed, one-time URL; the frame's bridge talks to the app).
+				[`GET ${WIDGET_HOST_PATH}/:session/:widget/:version`]: {
+					page: true,
+					handler: (request, ctx) => widgetHost(request, ctx as Ctx<PiRoamPrincipal>),
+				},
 				[`GET ${iosPlugin.route("sessions/:session/steps/:entry")}`]: route((request, ctx) => {
 					const entry = Number(request.params.entry);
 					if (!Number.isSafeInteger(entry) || entry < 1) throw invalid("args", "ios: no such step");
@@ -184,7 +220,8 @@ export default defineFacet((host) => {
 					const name = body.name === undefined ? {} : { name: text(body, "name", 200).trim() };
 					const said = { ...first, ...name, requestId: text(body, "requestId", 100) };
 					const at = body.location === undefined ? {} : { location: locationOf(body.location) };
-					return startSession({ place, ...said, ...model, ...at }, ctx);
+					const profile = body.profile === undefined ? {} : { profile: text(body, "profile", 64).trim() };
+					return startSession({ place, ...said, ...model, ...at, ...profile, runtime: runtime.value }, ctx);
 				}),
 				[`GET ${iosPlugin.route("sessions/:session")}`]: route((request, ctx) =>
 					readSession(request.params.session!, request.query.get("agent") ?? undefined, seenOf(request), ctx),
@@ -287,6 +324,31 @@ function route(handler: Handler): (request: HttpRequest, ctx: Ctx) => Promise<Ht
 			return { kind: "json", status, value: { error: error.message } };
 		}
 	};
+}
+
+/** A widget source query's `session` (`?session=…`): only that session, checked as a bounded id. */
+function sessionQuery({ query }: HttpRequest): string | undefined {
+	const raw = query.get("session");
+	if (raw === null) return undefined;
+	if (raw.length === 0 || raw.length > 200) throw invalid("args", "ios: `session` is a session id");
+	return raw;
+}
+
+/** A widget source query's `ids` (`?ids=a,b,c`, at most 30 widget ids): only those widgets. */
+function sourceIds({ query }: HttpRequest): string[] | undefined {
+	const raw = query.get("ids");
+	if (raw === null) return undefined;
+	if (raw === "") return [];
+	const ids = raw.split(",").map((id) => id.trim());
+	if (ids.length === 0 || ids.length > SOURCE_IDS_MAX) {
+		throw invalid("args", `ios: \`ids\` takes at most ${SOURCE_IDS_MAX} widget ids`);
+	}
+	const unique = new Set<string>();
+	for (const id of ids) {
+		if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw invalid("args", "ios: `ids` takes widget ids");
+		unique.add(id);
+	}
+	return [...unique];
 }
 
 /** The versions the app has already (`?items=…&live=…`), if it names any. */
