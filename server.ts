@@ -30,7 +30,16 @@ import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
 import { archiveSession, home, makeSpace, markRead, readImage, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
-import { widgetFrame, widgetsOf } from "./widgets.ts";
+import {
+	widgetChange,
+	widgetFrame,
+	widgetHost,
+	widgetSend,
+	widgetState,
+	widgetViewUrl,
+	widgetsOf,
+	WIDGET_HOST_PATH,
+} from "./widgets.ts";
 
 type Answer = Extract<HttpResponse, { readonly kind: "json" }>["value"];
 type Handler = (request: HttpRequest, ctx: Ctx<PiRoamPrincipal>) => Promise<Answer>;
@@ -132,6 +141,23 @@ export default defineFacet((host) => {
 				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/frame")}`]: route((request, ctx) =>
 					widgetFrame(request.params.session!, request.params.widget!, versionOf(request.query.get("version")), ctx),
 				),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/view-url")}`]: route((request, ctx) =>
+					widgetViewUrl(request.params.session!, request.params.widget!, versionOf(request.query.get("version")), ctx),
+				),
+				[`POST ${iosPlugin.route("sessions/:session/widgets/:widget/send")}`]: route(async (request, ctx) =>
+					widgetSend(request.params.session!, request.params.widget!, await fields(request), ctx),
+				),
+				[`GET ${iosPlugin.route("sessions/:session/widgets/:widget/state")}`]: route((request, ctx) =>
+					widgetState(request.params.session!, request.params.widget!, ctx),
+				),
+				[`POST ${iosPlugin.route("sessions/:session/widgets/:widget/state")}`]: route(async (request, ctx) =>
+					widgetChange(request.params.session!, request.params.widget!, await fields(request), ctx),
+				),
+				// The host page a widget's frame is shown in (a signed, one-time URL; the frame's bridge talks to the app).
+				[`GET ${WIDGET_HOST_PATH}/:session/:widget/:version`]: {
+					page: true,
+					handler: (request, ctx) => widgetHost(request, ctx as Ctx<PiRoamPrincipal>),
+				},
 				[`GET ${iosPlugin.route("sessions/:session/steps/:entry")}`]: route((request, ctx) => {
 					const entry = Number(request.params.entry);
 					if (!Number.isSafeInteger(entry) || entry < 1) throw invalid("args", "ios: no such step");

@@ -265,6 +265,46 @@ nonisolated struct PiClient: Sendable {
         return try await ask("GET", "sessions/\(id)/widgets/\(widget)/frame", query: query)
     }
 
+    /// A version of widget `widget`'s signed host page address (the newest when `version` is `nil`): the page that
+    /// shows the widget in its sandboxed frame and relays its bridge to the app. A one-time address, good for a minute.
+    func widgetView(_ widget: String, in id: String, version: Int? = nil) async throws -> WidgetFrame {
+        var query: [URLQueryItem] = []
+        if let version { query.append(URLQueryItem(name: "version", value: String(version))) }
+        return try await ask("GET", "sessions/\(id)/widgets/\(widget)/view-url", query: query)
+    }
+
+    /// Delivers a widget frame's value (`pi.send`) to the agent of session `id`.
+    func widgetSend(
+        _ widget: String, in id: String, version: Int, json: String, requestId: String
+    ) async throws {
+        struct Body: Encodable { let version: Int; let json: String; let requestId: String }
+        let _: Nothing = try await ask(
+            "POST", "sessions/\(id)/widgets/\(widget)/send",
+            Body(version: version, json: json, requestId: requestId)
+        )
+    }
+
+    /// The widget's state as Pi answered it, JSON text: `{ "value": {…}, "revision": n }`.
+    func widgetStateJSON(_ widget: String, in id: String) async throws -> String {
+        let data = try await request("GET", "sessions/\(id)/widgets/\(widget)/state", body: nil)
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["value"] is [String: Any], object["revision"] is NSNumber,
+              let text = String(data: data, encoding: .utf8) else {
+            throw PiError.refused("Pi’s answer for the widget’s state wasn’t valid.")
+        }
+        return text
+    }
+
+    /// Applies a widget frame's change (`pi.state.change`'s ops, already JSON) and answers the revision that holds it.
+    func widgetChange(_ widget: String, in id: String, ops: Data) async throws -> Int {
+        struct Changed: Decodable { let revision: Int }
+        let array = try JSONSerialization.jsonObject(with: ops, options: [.fragmentsAllowed])
+        guard array is [Any] else { throw PiError.refused("The widget’s change wasn’t valid.") }
+        let body = try JSONSerialization.data(withJSONObject: ["ops": array])
+        let data = try await request("POST", "sessions/\(id)/widgets/\(widget)/state", body: body)
+        return try JSONDecoder().decode(Changed.self, from: data).revision
+    }
+
     func step(_ call: String, entry: Int, in id: String, agent: String?) async throws -> StepDetail {
         var query = [URLQueryItem(name: "call", value: call)]
         if let agent { query.append(URLQueryItem(name: "agent", value: agent)) }
@@ -536,6 +576,13 @@ nonisolated struct PiClient: Sendable {
     }
 
     private func ask<Answer: Decodable>(_ method: String, _ path: String, _ body: (some Encodable)?, query: [URLQueryItem] = []) async throws -> Answer {
+        let encoded = try body.map { try JSONEncoder().encode($0) }
+        let data = try await request(method, path, body: encoded, query: query)
+        return try JSONDecoder().decode(Answer.self, from: data)
+    }
+
+    /// A route's answer body, with Pi's refusals as the errors the app shows.
+    private func request(_ method: String, _ path: String, body: Data?, query: [URLQueryItem] = []) async throws -> Data {
         guard let base = Self.route(origin: account.origin, path: path) else {
             throw PiError.refused("The address isn’t valid.")
         }
@@ -548,11 +595,11 @@ nonisolated struct PiClient: Sendable {
         request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = body
         }
         let (data, response) = try await Self.http.data(for: request)
         switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
-        case 200: return try JSONDecoder().decode(Answer.self, from: data)
+        case 200: return data
         case 401: throw PiError.signedOut
         case 404: throw PiError.noPlugin
         case let status:
