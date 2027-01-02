@@ -16,6 +16,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type Ctx,
 	type PiRoamPrincipal,
+	Question,
 	until,
 	Workspace,
 	type WorkspaceId,
@@ -293,6 +294,90 @@ it("lists goals from documents with checkboxes, and checks a step off", async ()
 	assert.equal((await step({ line: 0, text: "Book", done: true })).status, 400);
 	const stranger = t.token(await person(t, { name: "Stranger" }, context));
 	assert.equal((await ask(stranger, "GET", `documents/${space}/${document}`)).status, 403);
+});
+
+it("lists a session's things: documents with previews, questions waiting or answered, and renames a document", async () => {
+	const ask1 = 'return await tools.pi__things__workspace__ask({ question: "Which wood?", choices: ["Larch", "Oak"], why: "For the beds" });';
+	await script([callAnswer("codemode", { code: ask1 }), "I asked you.", "Larch it is."]);
+	const token = t.token(owner);
+	const made = await ask(token, "POST", "sessions", { text: "Beds", requestId: "a" });
+	assert.equal(made.status, 200, JSON.stringify([made.json, t.errors]));
+	const id = made.json.id as string;
+	await answered(token, id, 1);
+	const made_ = await as(owner, async (ctx) => {
+		const make = withTicks(await ctx.get(Workspace, { workspace: id as WorkspaceId }), "make")!;
+		const one = await make.makeThing(
+			{ kind: DocumentKind.name, name: "Beds", input: { markdown: "# Beds\n\nThree beds along the wall.\n\n- [x] Measure\n- [ ] Order timber\n" } },
+			ctx,
+		);
+		const two = await make.makeThing({ kind: DocumentKind.name, name: "Note", input: { markdown: "Garlic by the wall.\nBeans on the fence." } }, ctx);
+		return [one.thing, two.thing];
+	});
+	const [beds, note] = made_;
+	const things = async (who = token) => {
+		const { status, json } = await ask(who, "GET", `sessions/${id}/things`);
+		assert.equal(status, 200, JSON.stringify([json, t.errors]));
+		return json;
+	};
+	const first = await things();
+	assert.equal(first.session, id);
+	assert.deepEqual(first.documents, [
+		{
+			id: beds,
+			workspace: id,
+			session: id,
+			name: "Beds",
+			place: null,
+			done: 1,
+			total: 2,
+			next: { line: 5, text: "Order timber" },
+			preview: "Three beds along the wall.",
+		},
+		{ id: note, workspace: id, session: id, name: "Note", place: null, done: 0, total: 0, next: null, preview: "Garlic by the wall. Beans on the fence." },
+	]);
+	assert.deepEqual(first.widgets, []);
+	const waiting = first.questions[0];
+	assert.equal(waiting.session, id);
+	assert.equal(typeof waiting.place, "string");
+	assert.equal(waiting.question, "Which wood?");
+	assert.equal(waiting.why, "For the beds");
+	assert.deepEqual(waiting.choices, ["Larch", "Oak"]);
+	assert.equal(waiting.answerable, true);
+	assert.equal(waiting.status, "open");
+	assert.equal((await ask(token, "POST", `questions/${waiting.id}/answer`, { text: "Larch" })).status, 200);
+	await answered(token, id, 2);
+	const after = await things();
+	assert.equal(after.questions.length, 1);
+	assert.equal(after.questions[0].id, waiting.id);
+	assert.equal(after.questions[0].status, "answered");
+	assert.equal(after.questions[0].answer, "Larch");
+	assert.equal(after.questions[0].answerable, false);
+	// A request raised at the session's place, not in a transcript (the way a bot asks): it is the session's too.
+	await as(owner, async (ctx) => {
+		const ref = await ctx.get(Workspace, { workspace: id as WorkspaceId });
+		await withTicks(ref, "request")!.raise(
+			{ type: Question.name, input: { question: "Which hotel?", choices: ["Grand", "Pension"] }, why: "Trip" },
+			ctx,
+		);
+	});
+	const asked = await things();
+	assert.deepEqual(
+		asked.questions.map((it: { question: string; status: string }) => [it.question, it.status]),
+		[
+			["Which hotel?", "open"],
+			["Which wood?", "answered"],
+		],
+	);
+	const renamed = await ask(token, "POST", `documents/${id}/${beds}/name`, { name: "Garden beds" });
+	assert.equal(renamed.status, 200, JSON.stringify([renamed.json, t.errors]));
+	assert.deepEqual(
+		(await things()).documents.map((it: { name: string }) => it.name),
+		["Garden beds", "Note"],
+	);
+	assert.equal((await ask(token, "POST", `documents/${id}/${beds}/name`, { name: " " })).status, 400);
+	const stranger = t.token(await person(t, { name: "Stranger" }, context));
+	assert.equal((await ask(stranger, "GET", `sessions/${id}/things`)).status, 403);
+	assert.equal((await ask(stranger, "POST", `documents/${id}/${beds}/name`, { name: "Mine" })).status, 403);
 });
 
 it("renames, pins, moves, archives and restores a session, and renames a space", async () => {

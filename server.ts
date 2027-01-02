@@ -22,7 +22,7 @@ import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
 import { agentsOf, answer, answerForm, archiveAgent, archiveAllAgents, decline, type Waiting, waiting, workOf } from "./board.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
-import { documents, readDocument, setStep } from "./documents.ts";
+import { documents, readDocument, renameDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
 import { archived, models, move, newModels, pin, rename, restore, setModel } from "./manage.ts";
 import { parseFormAnswer } from "./forms.ts";
@@ -30,6 +30,7 @@ import { layout } from "./layout.ts";
 import { servePhone } from "./phone.ts";
 import { servePim } from "./pim.ts";
 import { iosPlugin } from "./plugin.ts";
+import { sessionThings } from "./things.ts";
 import { archiveSession, home, makeSpace, markRead, readImage, readSession, readStep, type Seen, sendTo, startSession, stopSession } from "./sessions.ts";
 import { SOURCE_IDS_MAX, sourceOfWidget, sourcesOf } from "./sources.ts";
 import {
@@ -209,10 +210,15 @@ export default defineFacet((host) => {
 					await setModel(request.params.session!, modelOf(await fields(request)), ctx);
 					return {};
 				}),
+				[`GET ${iosPlugin.route("sessions/:session/things")}`]: route((request, ctx) => sessionThings(request.params.session!, ctx)),
 				[`GET ${iosPlugin.route("documents")}`]: route((_request, ctx) => documents(ctx)),
 				[`GET ${iosPlugin.route("documents/:workspace/:document")}`]: route((request, ctx) =>
 					readDocument(request.params.workspace!, request.params.document!, ctx),
 				),
+				[`POST ${iosPlugin.route("documents/:workspace/:document/name")}`]: route(async (request, ctx) => {
+					await renameDocument(request.params.workspace!, request.params.document!, text(await fields(request), "name", 200).trim(), ctx);
+					return {};
+				}),
 				[`POST ${iosPlugin.route("documents/:workspace/:document/step")}`]: route(async (request, ctx) => {
 					const body = await fields(request);
 					const { line, done } = body;

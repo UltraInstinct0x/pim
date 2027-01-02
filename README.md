@@ -273,7 +273,8 @@ once use more of your model budget.
 | `GET machines`, `POST machines/scan`, `POST machines` | the machines, a server's keys to compare, and adding it |
 | `GET archived` | archived sessions |
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
-| `GET documents`, `GET documents/:workspace/:id`, `POST …/step` | documents, goals, and checking a step off |
+| `GET sessions/:id/things` | the session's own things: its documents with previews and progress, its questions waiting or settled, and its widgets |
+| `GET documents`, `GET documents/:workspace/:id`, `POST …/step`, `POST …/name` | documents, goals, checking a step off, and renaming a document |
 | `GET widgets/sources?session=&ids=` | the iOS Home Screen session widget catalog: up to 30 resolved sources (state manifest checked, bindings resolved; HTML never sent). `?session=` limits to one session, `?ids=` (at most 30) to named widgets |
 | `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported, and `eligible` with manifest `title`/`families` when it is a source |
 | `GET sessions/:id/widgets/:widget/source` | one widget's resolved source, or `{ source: null }` when it is not iOS-eligible |

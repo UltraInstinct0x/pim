@@ -398,6 +398,15 @@ nonisolated struct PiClient: Sendable {
         return found.documents
     }
 
+    /// A session's own things: its documents (with a preview), its questions (open or settled) and its widgets.
+    func things(of session: String) async throws -> SessionThings {
+        try await ask("GET", "sessions/\(session)/things")
+    }
+
+    func renameDocument(_ document: String, in workspace: String, to name: String) async throws {
+        let _: Nothing = try await ask("POST", "documents/\(workspace)/\(document)/name", ["name": name])
+    }
+
     func document(_ id: String, in workspace: String) async throws -> DocumentText {
         try await ask("GET", "documents/\(workspace)/\(id)")
     }

@@ -190,6 +190,40 @@ final class RoamUITests: XCTestCase {
         shot("16-server")
     }
 
+    @MainActor
+    func testShowsSessionThings() throws {
+        let app = try launch(signedIn: true)
+
+        // A session's goal and document live under its menu's pinned Session things entry.
+        app.tabBars.buttons["All"].tap()
+        let beds = app.staticTexts["Plan the raised beds"]
+        XCTAssertTrue(beds.waitForExistence(timeout: 20))
+        beds.tap()
+        app.buttons["Session"].tap()
+        let thingsButton = app.buttons["Session things"]
+        XCTAssertTrue(thingsButton.waitForExistence(timeout: 5))
+        thingsButton.tap()
+        XCTAssertTrue(app.navigationBars["Session things"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Raised beds"].firstMatch.waitForExistence(timeout: 15))
+        shot("things-documents")
+        app.staticTexts["Raised beds"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["1 of 4 done"].waitForExistence(timeout: 10))
+        back(app)
+        app.buttons["Done"].tap()
+        back(app)
+
+        // A session's question shows whether it is still open or already answered.
+        let vienna = app.staticTexts["A weekend in Vienna"]
+        XCTAssertTrue(vienna.waitForExistence(timeout: 5))
+        vienna.tap()
+        app.buttons["Session"].tap()
+        app.buttons["Session things"].tap()
+        XCTAssertTrue(app.staticTexts["Which hotel should I hold?"].firstMatch.waitForExistence(timeout: 15))
+        let status = app.staticTexts.matching(NSPredicate(format: "label == 'Open' OR label == 'Answered'")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        shot("things-questions")
+    }
+
     /// The app, signed in with the link or out. A link works once: the sign-in stays for the tests after.
     @MainActor
     private func launch(signedIn: Bool) throws -> XCUIApplication {

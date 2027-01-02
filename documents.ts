@@ -10,8 +10,10 @@ import {
 	isChordError,
 	type PiRoamPrincipal,
 	reportError,
+	type ThingId,
 	ThingsList,
 	until,
+	Workspace,
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
@@ -71,6 +73,91 @@ async function documentsIn(
 		if (!isChordError(error, "forbidden")) reportError(`ios: the documents of ${at.id} could not be read`, error, ctx);
 		return [];
 	}
+}
+
+/** A session's own document as its things list shows it: the row above and the first lines of its text. */
+export type SessionDocument = DocumentRow & { readonly preview: string };
+
+/** How much of a document's first lines a tile previews. */
+export const PREVIEW_MAX = 180;
+
+/** The first lines of `markdown` as plain words for a preview: headings, checkboxes, code and markup left out. */
+export function previewOf(markdown: string): string {
+	const parts: string[] = [];
+	let code = false;
+	for (const raw of markdown.split("\n")) {
+		const line = raw.trim();
+		if (line.startsWith("```")) {
+			code = !code;
+			continue;
+		}
+		if (code || line === "") continue;
+		if (/^#{1,6}\s/.test(line) || /^(-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
+		// Steps are the document's progress, not its words.
+		if (/^(?:[-*+]|\d+[.)])\s+\[[ xX]\]/.test(line)) continue;
+		const words = line
+			.replace(/^(?:>\s*)+/, "")
+			.replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+			.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+			.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+			.replace(/[*_`~]/g, "")
+			.replace(/\s+/g, " ")
+			.trim();
+		if (words !== "") parts.push(words);
+		if (parts.join(" ").length >= PREVIEW_MAX) break;
+	}
+	const text = parts.join(" ").trim();
+	return [...text].slice(0, PREVIEW_MAX).join("");
+}
+
+/** The documents living in session `session`, with a preview, the ones with steps first. */
+export async function sessionDocuments(session: string, ctx: Caller): Promise<SessionDocument[]> {
+	const workspace = session as WorkspaceId;
+	let rows: Awaited<ReturnType<typeof thingsRows>>;
+	try {
+		rows = await thingsRows(workspace, ctx);
+	} catch (error) {
+		if (!isChordError(error, "forbidden")) reportError(`ios: the documents of ${session} could not be read`, error, ctx);
+		return [];
+	}
+	const found = await Promise.all(
+		rows.map(async (row): Promise<SessionDocument | undefined> => {
+			const id = idOf(DocumentKind, row);
+			if (id === undefined) return undefined;
+			try {
+				const read = withTicks(await held(session, id, ctx), "read");
+				if (read === undefined) return undefined;
+				const { markdown } = await read.readText({}, ctx);
+				return {
+					id: row.thing,
+					workspace: session,
+					session,
+					name: row.name,
+					place: null,
+					...progressOf(markdown),
+					preview: previewOf(markdown),
+				};
+			} catch (error) {
+				if (!isChordError(error, "forbidden")) reportError(`ios: the document ${row.thing} of ${session} could not be read`, error, ctx);
+				return undefined;
+			}
+		}),
+	);
+	return found
+		.filter((doc): doc is SessionDocument => doc !== undefined)
+		.sort((a, b) => Number(b.total > 0) - Number(a.total > 0) || a.name.localeCompare(b.name));
+}
+
+async function thingsRows(workspace: WorkspaceId, ctx: Caller) {
+	const things = await ctx.get(ThingsList, { workspace, kind: DocumentKind.name, from: "here" });
+	return (await until(things.list, () => true, ctx)).rows;
+}
+
+/** Renames document `document` in `workspace` to `name`; Pi checks the person may rename things there. */
+export async function renameDocument(workspace: string, document: string, name: string, ctx: Caller): Promise<void> {
+	const rename = withTicks(await ctx.get(Workspace, { workspace: workspace as WorkspaceId }), "rename");
+	if (rename === undefined) throw forbidden("ios: you may not rename this document");
+	await rename.renameThing({ thing: document as ThingId, name }, ctx);
 }
 
 /** Document `document` in `workspace`, whole, and whether the person may change it. */
