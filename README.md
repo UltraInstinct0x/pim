@@ -166,7 +166,7 @@ Paste this into a Pi Roam session on your Mac:
 
   `schema` must be 1, `title` is 1–80 characters, `families` is any of `small`, `medium`, `large` (default `small`, `medium`), `state` optionally names a path inside the widget's state (dot-separated keys and array indexes), and `view` is a Genui tree (at most 32 KiB, 12 levels deep). A value written `{"$":"path"}` is a binding, resolved by the plugin from the selected state: numbers in text become short text, booleans become `"true"/"false"`, and missing/null values drop the field. Figure fields that GenuiWidget reads strictly keep their JSON type instead — a `ring`/`bar`'s `value`, `total`, `percent`, `progress` and sizes are numbers (a numeric string is read as a number), an image's `width`/`height`/`cornerRadius` too, a `toggle`'s `value`/`on`/`checked` is a boolean — and a `spark`'s `values` may bind a whole series of 2–30 numbers as well as bind each point.
 
-  The resolved spec is a GenuiWidget v2 spec (genui-swift 0.5.0): besides `items`, `view` may carry `background` (a colour, `{"type":"gradient",…}` or `{"type":"image",…}`), `containerBackground` (`true` paints the background behind the whole widget with WidgetKit's `.containerBackground(for: .widget)`) and per-family `views` (`small`/`medium`/`large`, each with its own `items`, `gap`, `background`). The same three keys are accepted at the manifest's top level too, merged under whatever `view` itself sets. A v2 example:
+  The resolved spec is a GenuiWidget v2 spec (genui-swift 0.6.0): besides `items`, `view` may carry `background` (a colour, `{"type":"gradient",…}` or `{"type":"image",…}`), `containerBackground` (`true` paints the background behind the whole widget with WidgetKit's `.containerBackground(for: .widget)`) and per-family `views` (`small`/`medium`/`large`, each with its own `items`, `gap`, `background`). The same three keys are accepted at the manifest's top level too, merged under whatever `view` itself sets. A v2 example:
 
   ```json
   {
@@ -296,7 +296,7 @@ TEST_RUNNER_ROAM_LINK="$(cat link.txt)" xcodebuild test -project Roam.xcodeproj 
 The shared widget and link code has unit tests that need no simulator: `./app/Tests/run.sh` (macOS, Xcode's
 `swiftc`), covering `PimLink.widget`, the `SessionWidgetStore` App Group catalog (round-trip, unchanged drawing no
 reload, host forget, 128 KiB trim), `WidgetSourcePayload`, the widget image-id rules (`WidgetImageRules`), and
-genui-swift's `GenuiWidget` v2 spec reader (compiled from a genui-swift 0.5.0 checkout — `GENUI_SWIFT` names one when
+genui-swift's `GenuiWidget` v2 spec reader (compiled from a genui-swift 0.6.0 checkout — `GENUI_SWIFT` names one when
 it is not under `~/Developer` or Xcode's SourcePackages). The plugin's source tests live in `test/sources.test.ts` (`npm test`). `pictures/make.sh` makes the pictures, the film and the icon anew, from the app and a Pi with invented
 projects.
 
@@ -315,7 +315,7 @@ second small App Group file (`session-widgets.json`, at most 128 KiB), written b
 (refreshed when following every 30 seconds, on foreground, when a session opens, and in the background for at most 12
 already-known source ids) and read by `app/Widgets/SessionWidget.swift`'s `AppIntentConfiguration` through
 `WidgetSourceQuery`. The extension makes no network requests; it draws genui-swift's `GenuiWidgetView` (its
-WidgetKit-safe `GenuiWidget` product, pinned at 0.5.0 in `app/project.yml`), with the widget theme in
+WidgetKit-safe `GenuiWidget` product, pinned at 0.6.0 in `app/project.yml`), with the widget theme in
 `app/Shared/Look.swift` and images from `app/Shared/WidgetImageLoader.swift`.
 
 Not there yet: push notifications, a share sheet, Live Activities, and scrolling back past the newest messages. Issues

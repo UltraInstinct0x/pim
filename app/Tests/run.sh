@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-# The GenuiWidget target's sources (genui-swift 0.5.0). The app pins the package with Swift Package Manager; here a
+# The GenuiWidget target's sources (genui-swift 0.6.0). The app pins the package with Swift Package Manager; here a
 # checkout is compiled straight in, so the tests read the same reader/limits the widget extension links. Set
-# GENUI_SWIFT to a genui-swift 0.5.0 checkout when it is not under ~/Developer or Xcode's SourcePackages.
+# GENUI_SWIFT to a genui-swift 0.6.0 checkout when it is not under ~/Developer or Xcode's SourcePackages.
 genui="${GENUI_SWIFT:-}"
 if [[ -z "$genui" ]]; then
 	for candidate in "$HOME/Developer/genui-swift" "$HOME/code/genui-swift"; do
@@ -17,7 +17,7 @@ if [[ -z "$genui" ]] && [[ -d "$HOME/Library/Developer/Xcode/DerivedData" ]]; th
 	genui="$(find "$HOME/Library/Developer/Xcode/DerivedData" -maxdepth 6 -type d -path '*SourcePackages/checkouts/genui-swift' 2>/dev/null | head -1 || true)"
 fi
 if [[ -z "$genui" ]] || [[ ! -f "$genui/Sources/GenuiWidget/GenuiWidgetValue.swift" ]]; then
-	echo "run.sh: no genui-swift checkout with Sources/GenuiWidget found; set GENUI_SWIFT=/path/to/genui-swift (0.4.1)" >&2
+	echo "run.sh: no genui-swift checkout with Sources/GenuiWidget found; set GENUI_SWIFT=/path/to/genui-swift (0.6.0)" >&2
 	exit 1
 fi
 xcrun swiftc -swift-version 6 -o "$out/tests" \

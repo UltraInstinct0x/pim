@@ -772,7 +772,7 @@ struct WidgetTests {
             expectEqual(entity.session, "Plan the garden", "source entity subtitle uses the session name")
         }
 
-        // MARK: Widget image ids and v2 specs (GenuiWidget 0.5.0 from genui-swift)
+        // MARK: Widget image ids and v2 specs (GenuiWidget 0.6.0 from genui-swift)
 
         do {
             expectEqual(WidgetImageRules.fileName("logo.png"), "logo.png", "a plain image id names a file")
