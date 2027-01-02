@@ -1,8 +1,69 @@
 import SwiftUI
 
-/// A session's things as a two-column grid of tiles: its documents and goals (with a preview and progress), its
-/// questions (waiting or settled), and its widgets. Opened from the session's menu; a tile opens the thing, and its
-/// context menu renames or checks a document, skips a question.
+/// Which of a session's things the sheet lists: everything, or only questions waiting for an answer or already settled.
+nonisolated enum SessionThingsFilter: String, CaseIterable, Identifiable, Sendable {
+    case all, open, answered
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .open: "Open"
+        case .answered: "Answered"
+        }
+    }
+
+    /// How many of a session's questions this filter lists (under "All": every question).
+    func count(in things: SessionThings) -> Int {
+        switch self {
+        case .all: things.questions.count
+        case .open: things.questions.filter { $0.status.isOpen }.count
+        case .answered: things.questions.filter { !$0.status.isOpen }.count
+        }
+    }
+}
+
+/// What the sheet lists under a filter: open questions longest waiting first, settled ones (answered, declined,
+/// expired or closed) newest settled first, and under "All" also the session's documents and widgets. "Open" and
+/// "Answered" narrow the sheet to those questions alone.
+nonisolated struct SessionThingsShown: Equatable, Sendable {
+    let open: [SessionThingQuestion]
+    let answered: [SessionThingQuestion]
+    let documents: [SessionThingDocument]
+    let widgets: [SessionThingWidget]
+
+    init(_ things: SessionThings, filter: SessionThingsFilter) {
+        let open = things.questions
+            .filter { $0.status.isOpen }
+            .sorted { $0.at < $1.at }
+        let answered = things.questions
+            .filter { !$0.status.isOpen }
+            .sorted { ($0.answeredAt ?? $0.at) > ($1.answeredAt ?? $1.at) }
+        switch filter {
+        case .all:
+            self.open = open
+            self.answered = answered
+            documents = things.documents
+            widgets = things.widgets
+        case .open:
+            self.open = open
+            self.answered = []
+            documents = []
+            widgets = []
+        case .answered:
+            self.open = []
+            self.answered = answered
+            documents = []
+            widgets = []
+        }
+    }
+}
+
+/// A session's things as a two-column grid of tiles: open questions first, settled ones folded away under "Answered
+/// (N)", then its documents and goals and its widgets, each section foldable with its count. A small All / Open /
+/// Answered filter narrows the sheet to the questions that need an answer or those already settled. Opened from the
+/// session's menu; a tile opens the thing, and its context menu renames or checks a document, skips a question.
 struct SessionThingsSheet: View {
     let session: SessionRow
     @Environment(SessionsModel.self) private var model
@@ -14,6 +75,10 @@ struct SessionThingsSheet: View {
     @State private var path: [SessionThingRoute] = []
     @State private var renaming: SessionThingDocument?
     @State private var renameDraft = ""
+    @State private var filter: SessionThingsFilter = .all
+    @State private var showsAnswered = false
+    @State private var showsDocuments = true
+    @State private var showsWidgets = true
 
     private static let columns = [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), spacing: 14, alignment: .top)]
 
@@ -73,7 +138,8 @@ struct SessionThingsSheet: View {
     }
 
     @ViewBuilder private func loaded(_ things: SessionThings) -> some View {
-        VStack(alignment: .leading, spacing: 26) {
+        let shown = SessionThingsShown(things, filter: filter)
+        VStack(alignment: .leading, spacing: 22) {
             if let error { Notice(text: error) }
             if things.documents.isEmpty, things.questions.isEmpty, things.widgets.isEmpty {
                 ContentUnavailableView {
@@ -86,18 +152,12 @@ struct SessionThingsSheet: View {
                 .accessibilityIdentifier("things.empty")
             } else {
                 if !things.questions.isEmpty {
-                    section("Questions", count: things.questions.count) {
-                        ForEach(things.questions) { question in
-                            Button { path.append(.question(question)) } label: { QuestionThingTile(question: question) }
-                                .buttonStyle(.plain)
-                                .contextMenu { questionMenu(question) }
-                                .accessibilityIdentifier("things.tile.question")
-                        }
-                    }
+                    ThingFilterBar(filter: $filter, things: things)
+                    questions(shown)
                 }
-                if !things.documents.isEmpty {
-                    section("Documents", count: things.documents.count) {
-                        ForEach(things.documents) { document in
+                if !shown.documents.isEmpty {
+                    foldable("Documents", count: shown.documents.count, isExpanded: $showsDocuments, identifier: "things.section.documents") {
+                        ForEach(shown.documents) { document in
                             Button { path.append(.document(document.row)) } label: { DocumentThingTile(document: document) }
                                 .buttonStyle(.plain)
                                 .contextMenu { documentMenu(document) }
@@ -105,9 +165,9 @@ struct SessionThingsSheet: View {
                         }
                     }
                 }
-                if !things.widgets.isEmpty {
-                    section("Widgets", count: things.widgets.count) {
-                        ForEach(things.widgets) { widget in
+                if !shown.widgets.isEmpty {
+                    foldable("Widgets", count: shown.widgets.count, isExpanded: $showsWidgets, identifier: "things.section.widgets") {
+                        ForEach(shown.widgets) { widget in
                             Button { path.append(.widget(widget)) } label: { WidgetThingTile(widget: widget) }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("things.tile.widget")
@@ -118,13 +178,93 @@ struct SessionThingsSheet: View {
         }
     }
 
+    /// The question sections for the filter: open ones first, then settled ones under a foldable "Answered (N)"
+    /// heading that starts closed.
+    @ViewBuilder private func questions(_ shown: SessionThingsShown) -> some View {
+        switch filter {
+        case .all:
+            if !shown.open.isEmpty {
+                section("Questions", count: shown.open.count) {
+                    questionTiles(shown.open)
+                }
+            }
+            if !shown.answered.isEmpty {
+                foldable("Answered", count: shown.answered.count, isExpanded: $showsAnswered, identifier: "things.section.answered") {
+                    questionTiles(shown.answered)
+                }
+            }
+        case .open:
+            if shown.open.isEmpty {
+                emptyFilter("No open questions in this session")
+            } else {
+                section("Questions", count: shown.open.count) {
+                    questionTiles(shown.open)
+                }
+            }
+        case .answered:
+            if shown.answered.isEmpty {
+                emptyFilter("No answered questions yet")
+            } else {
+                section("Answered", count: shown.answered.count) {
+                    questionTiles(shown.answered)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func questionTiles(_ questions: [SessionThingQuestion]) -> some View {
+        ForEach(questions) { question in
+            Button { path.append(.question(question)) } label: { QuestionThingTile(question: question) }
+                .buttonStyle(.plain)
+                .contextMenu { questionMenu(question) }
+                .accessibilityIdentifier("things.tile.question")
+        }
+    }
+
+    private func emptyFilter(_ words: String) -> some View {
+        Text(words)
+            .font(.pi(.subheadline))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 24)
+            .accessibilityIdentifier("things.filter.empty")
+    }
+
     private func section<Content: View>(_ title: String, count: Int, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).font(.pi(.title3).weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text("\(count)").font(.pi(.subheadline).weight(.medium)).foregroundStyle(.secondary)
-            }
+            Text("\(title) (\(count))")
+                .font(.pi(.title3).weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("things.section.\(title.lowercased())")
             LazyVGrid(columns: Self.columns, spacing: 14) { content() }
+        }
+    }
+
+    /// A section whose heading folds its tiles away; the heading always shows the count as "Title (N)".
+    private func foldable<Content: View>(_ title: String, count: Int, isExpanded: Binding<Bool>, identifier: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(.snappy) { isExpanded.wrappedValue.toggle() }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(title) (\(count))")
+                        .font(.pi(.title3).weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.pi(.subheadline).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(identifier)
+            .accessibilityLabel("\(title) (\(count))")
+            .accessibilityHint(isExpanded.wrappedValue ? "Hides the section" : "Shows the section")
+            if isExpanded.wrappedValue {
+                LazyVGrid(columns: Self.columns, spacing: 14) { content() }
+            }
         }
     }
 
@@ -227,6 +367,44 @@ struct SessionThingsSheet: View {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// The small All / Open / Answered filter over a session's questions, with how many each choice lists.
+private struct ThingFilterBar: View {
+    @Binding var filter: SessionThingsFilter
+    let things: SessionThings
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(SessionThingsFilter.allCases) { option in
+                let picked = filter == option
+                Button {
+                    withAnimation(.snappy) { filter = option }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(option.title).font(.pi(.subheadline).weight(.semibold))
+                        Text("\(option.count(in: things))")
+                            .font(.pi(.caption).weight(.semibold))
+                            .opacity(0.85)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .foregroundStyle(picked ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .background(picked ? AnyShapeStyle(Pixel.action) : AnyShapeStyle(Color(.secondarySystemBackground)), in: .capsule)
+                    .overlay {
+                        Capsule().strokeBorder(picked ? AnyShapeStyle(.clear) : AnyShapeStyle(.separator))
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("things.filter.\(option.rawValue)")
+                .accessibilityLabel(option.title)
+                .accessibilityValue("\(option.count(in: things))")
+                .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityIdentifier("things.filter")
     }
 }
 
