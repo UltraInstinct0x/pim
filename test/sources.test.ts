@@ -137,6 +137,7 @@ it("resolves a widget's state manifest into a source, and lists it without HTML 
 	assert.equal(source.name, "Budget widget");
 	assert.equal(source.title, "Budget", "title is trimmed");
 	assert.deepEqual(source.families, ["small", "medium"]);
+	assert.equal(source.mode, "snapshot", "snapshot mode is the default for an HTML widget");
 	assert.equal(source.version, 1);
 	assert.equal(source.revision, revision);
 	assert.equal(typeof source.updatedAt, "number");
@@ -284,6 +285,23 @@ it("resolves a v2 manifest: gradient background, per-family views, ring/bar numb
 	});
 });
 
+it("lets a manifest opt out of the snapshot pipeline with mode: native", async () => {
+	const session = await makeSession("sources-mode");
+	const widget = await makeWidget(session, "Native widget");
+	await setState(session, widget, {
+		pim: { manifest: { ...budgetManifest(), mode: "native" } },
+		summary: { spent: 10, delta: "+1%", left: 20, status: "Ok", tone: "success", flag: false },
+	});
+	const one = await ask(token, "GET", `sessions/${session}/widgets/${widget}/source`);
+	assert.equal(one.status, 200, JSON.stringify([one.json, t.errors]));
+	assert.equal(one.json.source.mode, "native", "the manifest's mode reaches the app");
+	// The resolved Genui spec is still carried: it is the fallback (and the native drawing).
+	assert.ok(Array.isArray(one.json.source.spec.items));
+	const listed = await ask(token, "GET", "widgets/sources");
+	const found = listed.json.sources.find((source: { id: string }) => source.id === widget);
+	assert.equal(found?.mode, "native", "the catalog carries the mode too");
+});
+
 it("keeps invalid, oversized and empty manifests out of the catalog", async () => {
 	const session = await makeSession("sources-invalid");
 	const cases: [string, Record<string, unknown>][] = [
@@ -300,6 +318,8 @@ it("keeps invalid, oversized and empty manifests out of the catalog", async () =
 		["Bad background", { pim: { manifest: { ...budgetManifest(), background: 5 } } }],
 		["Bad views", { pim: { manifest: { ...budgetManifest(), views: [] } } }],
 		["Bad containerBackground", { pim: { manifest: { ...budgetManifest(), containerBackground: "yes" } } }],
+		["Bad mode", { pim: { manifest: { ...budgetManifest(), mode: "web" } } }],
+		["Non-string mode", { pim: { manifest: { ...budgetManifest(), mode: 1 } } }],
 	];
 	const widgets: string[] = [];
 	for (const [label, state] of cases) {

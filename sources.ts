@@ -10,6 +10,10 @@
 // gradient or image), `containerBackground` and per-family `views` as well as `items`, and a manifest may put the same
 // three keys at its top level (they are merged into the resolved spec when `view` does not set them).
 //
+// Rendering mode: by default a source is drawn on the Home Screen as a snapshot of the widget's HTML at the family's
+// size (`mode: "snapshot"`, rendered by the app), so it looks exactly like the HTML widget; a manifest may set
+// `"mode": "native"` to opt out and keep the resolved Genui spec drawn by the widget extension instead.
+//
 // Security bounds: the manifest's view with its v2 fields is at most 32 KiB and 12 levels deep; the resolved JSON is
 // at most 64 KiB, 200 nodes; every scalar binding is copied alone (a missing path or a null/object/array value drops
 // the field, except a spark's numeric series: a bounded array of 2–30 numbers); and a source's catalog is bounded
@@ -43,12 +47,15 @@ export const DEFAULT_FAMILIES = ["small", "medium"];
 export const SOURCES_SESSIONS_MAX = 40;
 export const SOURCES_MAX = 30;
 export const SOURCE_IDS_MAX = 30;
+export const MODES = ["snapshot", "native"] as const;
+export type SourceMode = (typeof MODES)[number];
 
 /** A parsed, valid manifest (Plan B, from the widget's state). */
 export type Manifest = {
 	readonly schema: 1;
 	readonly title: string;
 	readonly families: string[];
+	readonly mode: SourceMode;
 	readonly state?: string;
 	readonly view: JsonValue;
 	// v2 (GenuiWidget 0.4.0): the widget schema's background, per-family views and container-background flag. A
@@ -66,6 +73,7 @@ export type WidgetSource = {
 	readonly name: string;
 	readonly title: string;
 	readonly families: string[];
+	readonly mode: SourceMode;
 	readonly version: number;
 	readonly revision: number;
 	readonly spec: JsonValue;
@@ -159,6 +167,12 @@ export function parseManifest(raw: unknown): Manifest | undefined {
 		families = [...seen];
 	}
 
+	let mode: SourceMode = "snapshot";
+	if (raw.mode !== undefined) {
+		if (typeof raw.mode !== "string" || !(MODES as readonly string[]).includes(raw.mode)) return undefined;
+		mode = raw.mode as SourceMode;
+	}
+
 	let statePath: string | undefined;
 	if (raw.state !== undefined) {
 		if (typeof raw.state !== "string" || pathParts(raw.state) === undefined) return undefined;
@@ -201,6 +215,7 @@ export function parseManifest(raw: unknown): Manifest | undefined {
 		schema: 1,
 		title,
 		families,
+		mode,
 		...(statePath === undefined ? {} : { state: statePath }),
 		view: raw.view as JsonValue,
 		...(background === undefined ? {} : { background }),
@@ -486,6 +501,7 @@ export function sourceFromRef(
 		name: meta.name,
 		title: manifest.title,
 		families: [...manifest.families],
+		mode: manifest.mode,
 		version: ref.newest.value.version,
 		revision: state.revision,
 		spec,

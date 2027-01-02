@@ -698,6 +698,20 @@ struct WidgetTests {
             expectEqual(mapped?.savedAt, 1_700_000_000_000, "updatedAt becomes savedAt")
             expectEqual(mapped?.title, "Budget", "source title")
             expectEqual(mapped?.families, ["small", "medium"], "source families")
+            expectEqual(mapped?.mode, "snapshot", "an older payload without mode reads as snapshot")
+            expectEqual(mapped?.usesSnapshot, true, "snapshot mode draws the HTML snapshot")
+            let nativeJSON = #"{"id":"w2","session":"s1","sessionName":"S","name":"N","title":"T","families":["small"],"mode":"native","version":1,"revision":1,"spec":{"items":[{"type":"text","content":"Hi"}]},"updatedAt":1700000000000}"#
+            let nativePayload = try? JSONDecoder().decode(WidgetSourcePayload.self, from: Data(nativeJSON.utf8))
+            let native = nativePayload?.source(host: "h1")
+            expectEqual(native?.mode, "native", "a payload's mode is kept")
+            expectEqual(native?.usesSnapshot, false, "native mode opts out of snapshots")
+            // A catalog written before mode existed still decodes, as snapshot mode.
+            let legacySource = #"{"host":"h1","id":"w1","session":"s1","sessionName":"Plan the garden","name":"Budget","title":"Budget","families":["small"],"version":2,"revision":5,"spec":{"items":[{"type":"text","content":"Hi"}]},"savedAt":1700000000000}"#
+            let legacy = try? JSONDecoder().decode(WidgetSource.self, from: Data(legacySource.utf8))
+            expectEqual(legacy?.mode, "snapshot", "a catalog without mode decodes as snapshot")
+            expectEqual(legacy?.key, "h1/w1", "the legacy catalog entry keeps its key")
+            // Switching mode is a drawing change (worth a reload).
+            expect(WidgetSource(host: "h1", id: "w1", session: "s1", sessionName: "Plan the garden", name: "Budget", title: "Budget", families: ["small"], version: 2, revision: 5, spec: legacy?.spec ?? .object([:]), savedAt: 1).drawsSame(as: WidgetSource(host: "h1", id: "w1", session: "s1", sessionName: "Plan the garden", name: "Budget", title: "Budget", families: ["small"], version: 2, revision: 5, spec: legacy?.spec ?? .object([:]), savedAt: 1, mode: "native")) == false, "mode is part of what draws")
             expectEqual(mapped?.spec, .object(["items": .array([.object(["type": .string("text"), "content": .string("Hi")])])]), "source spec")
 
             let oldRow = try? JSONDecoder().decode(WidgetRow.self, from: Data(#"{"id":"w","name":"N","version":1,"errors":0}"#.utf8))
@@ -770,6 +784,141 @@ struct WidgetTests {
             expectEqual(entity.id, "h9/w9", "source entity id is the source key")
             expectEqual(entity.title, "Budget", "source entity title")
             expectEqual(entity.session, "Plan the garden", "source entity subtitle uses the session name")
+        }
+
+        // MARK: HTML snapshot rules and store (WidgetSnapshotRules, WidgetSnapshotStore)
+
+        do {
+            // Family canvases and their 3x pixel sizes.
+            expectEqual(WidgetSnapshotRules.size(for: "small"), CGSize(width: 170, height: 170), "small is 170×170 pt")
+            expectEqual(WidgetSnapshotRules.size(for: "medium"), CGSize(width: 360, height: 170), "medium is 360×170 pt")
+            expectEqual(WidgetSnapshotRules.size(for: "large"), CGSize(width: 360, height: 380), "large is 360×380 pt")
+            expect(WidgetSnapshotRules.size(for: "huge") == nil, "an unknown family has no canvas")
+            expectEqual(WidgetSnapshotRules.pixelSize(for: "small"), CGSize(width: 510, height: 510), "small captures at 510 px")
+            expectEqual(WidgetSnapshotRules.pixelSize(for: "medium"), CGSize(width: 1080, height: 510), "medium captures at 1080×510 px")
+            expectEqual(WidgetSnapshotRules.pixelSize(for: "large"), CGSize(width: 1080, height: 1140), "large captures at 1080×1140 px")
+            expect(WidgetSnapshotRules.pixelSize(for: "huge") == nil, "an unknown family has no pixel size")
+
+            // Snapshot file names: plain keys read as host-id-family.png, weird keys are hashed inside the folder.
+            expectEqual(WidgetSnapshotRules.fileName(key: "h1/w1", family: "small"), "h1-w1-small.png", "a plain key names a plain file")
+            expectEqual(WidgetSnapshotRules.fileName(key: "h1/w1", family: "medium"), "h1-w1-medium.png", "the family is part of the name")
+            expect(WidgetSnapshotRules.fileName(key: "h1/w1", family: "huge") == nil, "an unknown family names no file")
+            let odd = WidgetSnapshotRules.fileName(key: "h 1/../w", family: "large")
+            expect(odd != nil && odd?.hasPrefix("snap-~") == true, "a key with odd characters is hashed")
+            expect(odd?.contains("/") == false && odd?.contains("..") == false, "a hashed name cannot leave the folder")
+            expect(WidgetSnapshotRules.fileName(key: "h1/w A", family: "small") != WidgetSnapshotRules.fileName(key: "h1/w B", family: "small"), "different keys name different files")
+            expect(WidgetSnapshotRules.fileName(key: "h1/" + String(repeating: "a", count: 80), family: "small")?.hasPrefix("snap-~") == true, "an over-long key part is hashed")
+
+            // PNG validation: the signature and the byte cap.
+            let magic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            let png = Data(magic + [0, 0, 0, 13])
+            let png2 = Data(magic + [1, 2, 3])
+            expect(WidgetSnapshotStore.validPNG(png), "a PNG signature is accepted")
+            expect(!WidgetSnapshotStore.validPNG(Data("hello".utf8)), "a non-PNG is refused")
+            expect(!WidgetSnapshotStore.validPNG(Data(magic) + Data(count: WidgetSnapshotRules.maxBytes)), "a PNG over the byte cap is refused")
+
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pim.snapshot-tests." + UUID().uuidString, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let clock = Clock(Date(timeIntervalSince1970: 1_000_000))
+            let reloads = Reloads()
+            let store = WidgetSnapshotStore(container: directory, now: { clock.date }, reloadWidgets: { reloads.count += 1 })
+            let tiny = GenuiWidgetValue.object(["items": .array([.object(["type": .string("text"), "content": .string("Hi")])])])
+            func source(
+                _ id: String = "w1",
+                host: String = "h1",
+                version: Int = 1,
+                revision: Int = 1,
+                families: [String] = ["small", "medium"],
+                mode: String = "snapshot"
+            ) -> WidgetSource {
+                WidgetSource(
+                    host: host, id: id, session: uuid, sessionName: "Plan the garden", name: id,
+                    title: "Budget", families: families, version: version, revision: revision,
+                    spec: tiny, savedAt: 1_000, mode: mode
+                )
+            }
+
+            expectEqual(store.imageURL(key: "h1/w1", family: "small")?.path, directory.appendingPathComponent("widget-snapshots/h1-w1-small.png").path, "snapshots live under widget-snapshots/<host>-<id>-<family>.png")
+            expect(store.imageURL(key: "h1/w1", family: "huge") == nil, "no file for an unknown family")
+
+            // Before any render, both supported families need one; an unsupported family never does.
+            let first = source()
+            expectEqual(store.familiesToRender(first), ["small", "medium"], "both families need a first render")
+            expectEqual(store.needsRender(first, family: "large"), false, "an unsupported family is never rendered")
+            expectEqual(store.needsRender(source(mode: "native"), family: "small"), false, "a native source is never rendered")
+
+            // Saving a PNG records version/revision and reloads; the matching source now has its image, a newer
+            // revision does not (and asks for a new render).
+            expectEqual(store.save(png: png, key: "h1/w1", family: "small", version: 1, revision: 1), true, "the first snapshot saves")
+            expectEqual(reloads.count, 1, "one timeline reload after a save")
+            expectEqual(store.needsRender(first, family: "small"), false, "the rendered family is current")
+            expectEqual(store.needsRender(first, family: "medium"), true, "the other family still needs a render")
+            expectEqual(store.imageData(for: first, family: "small"), png, "the widget reads the PNG for the matching revision")
+            expect(store.imageData(for: first, family: "medium") == nil, "a family without a PNG has no image")
+            expect(store.imageData(for: source(revision: 2), family: "small") == nil, "a stale PNG is never shown")
+            expectEqual(store.needsRender(source(revision: 2), family: "small"), true, "a new revision asks for a new render")
+            expect(store.imageData(for: source(mode: "native"), family: "small") == nil, "a native source never reads a snapshot")
+
+            expectEqual(store.save(png: png, key: "h1/w1", family: "medium", version: 1, revision: 1), true, "the second family saves")
+            expectEqual(store.needsRender(first, family: "medium"), false, "both families are current")
+            expectEqual(store.familiesToRender(first), [], "nothing left to render")
+            expectEqual(store.rendered(key: "h1/w1")?.version, 1, "the index records the version")
+            expectEqual(store.rendered(key: "h1/w1")?.revision, 1, "the index records the revision")
+
+            // A new revision's save drops the other family's PNG of the old state, so two states never mix.
+            expectEqual(store.save(png: png2, key: "h1/w1", family: "small", version: 1, revision: 2), true, "a new revision saves")
+            expect(store.imageData(key: "h1/w1", family: "medium") == nil, "the old revision's other family is removed")
+            expectEqual(store.imageData(for: source(revision: 2), family: "small"), png2, "the new revision's PNG is shown")
+            expectEqual(store.needsRender(source(revision: 2), family: "medium"), true, "the new revision needs its other family")
+            expectEqual(store.rendered(key: "h1/w1")?.families.keys.sorted(), ["small"], "only the rendered family is recorded for the new revision")
+
+            // A new version does the same.
+            expectEqual(store.save(png: png, key: "h1/w1", family: "small", version: 2, revision: 2), true, "a new version saves")
+            expect(store.imageData(for: source(version: 1, revision: 2), family: "small") == nil, "an older version's PNG is stale")
+
+            // Size caps: an invalid or oversized PNG is refused and changes nothing.
+            expectEqual(store.save(png: Data("nope".utf8), key: "h1/w9", family: "small", version: 1, revision: 1), false, "a non-PNG is refused")
+            expectEqual(store.save(png: Data(magic) + Data(count: WidgetSnapshotRules.maxBytes), key: "h1/w9", family: "small", version: 1, revision: 1), false, "an oversized PNG is refused")
+            expect(store.imageData(key: "h1/w9", family: "small") == nil, "a refused PNG leaves no file")
+
+            // keep(host:sources:) drops keys that left the catalog, revisions that moved and families no longer supported.
+            expectEqual(store.save(png: png, key: "h1/w2", family: "small", version: 1, revision: 1), true, "a second widget's snapshot saves")
+            let currentW1 = source(version: 2, revision: 2, families: ["small"])
+            expectEqual(store.keep(host: "h1", sources: [currentW1, source("w2")]), false, "keeping an unchanged catalog removes nothing")
+            // w1 still has only small at version 2/revision 2; asking for medium-only drops its small snapshot, w2 stays.
+            expectEqual(store.keep(host: "h1", sources: [source(version: 2, revision: 2, families: ["medium"]), source("w2")]), true, "keep removes stale snapshots")
+            expect(store.imageData(key: "h1/w1", family: "small") == nil, "a family no longer supported drops the PNG")
+            expect(store.rendered(key: "h1/w1") == nil, "the emptied record is dropped")
+            expectEqual(store.imageData(for: source("w2"), family: "small"), png, "a matching widget is kept")
+            // A widget that left the catalog is dropped (both its file and its index entry); w2 stays.
+            expectEqual(store.save(png: png, key: "h1/w4", family: "small", version: 1, revision: 1), true, "a third widget's snapshot saves")
+            expectEqual(store.keep(host: "h1", sources: [source("w2")]), true, "a removed widget is dropped")
+            expect(store.imageData(key: "h1/w4", family: "small") == nil, "a removed widget's PNG is gone")
+            expectEqual(store.imageData(for: source("w2"), family: "small"), png, "the kept widget stays after a removal")
+
+            // One host's forget removes its files and index entries only.
+            expectEqual(store.save(png: png, key: "h1/w3", family: "small", version: 1, revision: 1), true, "host h1 saves")
+            expectEqual(store.save(png: png, key: "h2/w3", family: "small", version: 1, revision: 1), true, "host h2 saves")
+            expectEqual(store.forget(host: "h1"), true, "forgetting h1 removes its snapshots")
+            expect(store.imageData(key: "h1/w3", family: "small") == nil, "h1's file is gone")
+            expectEqual(store.imageData(key: "h2/w3", family: "small"), png, "h2's file stays")
+            expectEqual(store.forget(host: "h1"), false, "forgetting an absent host does nothing")
+
+            // A corrupt index reads as empty (a fresh render), never crashes.
+            let indexURL = directory.appendingPathComponent("widget-snapshots/index.json")
+            try? Data("not json".utf8).write(to: indexURL)
+            expectEqual(store.index().isEmpty, true, "a corrupt index reads empty")
+            expectEqual(store.needsRender(source(), family: "small"), true, "an empty index asks for a render")
+
+            // The file cap: the oldest renders drop once over maxFiles.
+            let capStore = WidgetSnapshotStore(container: directory.appendingPathComponent("cap"), now: { clock.date }, reloadWidgets: {})
+            for index in 0..<(WidgetSnapshotRules.maxFiles + 2) {
+                clock.date = Date(timeIntervalSince1970: 2_000_000 + Double(index))
+                expectEqual(capStore.save(png: png, key: "h1/f\(index)", family: "small", version: 1, revision: 1), true, "cap save \(index)")
+            }
+            expectEqual(capStore.index().count, WidgetSnapshotRules.maxFiles, "only maxFiles snapshots are kept")
+            expect(capStore.imageData(key: "h1/f0", family: "small") == nil, "the oldest snapshot is dropped")
+            expect(capStore.imageData(key: "h1/f\(WidgetSnapshotRules.maxFiles + 1)", family: "small") != nil, "the newest snapshot is kept")
         }
 
         // MARK: Widget image ids and v2 specs (GenuiWidget 0.6.0 from genui-swift)
@@ -935,6 +1084,10 @@ struct WidgetTests {
         expect(!WidgetCardRules.sameAddress(frameURL, nil), "no loaded address matches nothing")
         expect(!WidgetCardRules.sameAddress(frameURL, URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w?token=u")), "another token does not match")
         expect(!WidgetCardRules.sameAddress(frameURL, URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/other?token=t")), "another path does not match")
+        expect(WidgetCardRules.isFrameAddress(URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w/1?token=t")!, like: frameURL), "a widgets frame on the same Pi is allowed as a subframe")
+        expect(!WidgetCardRules.isFrameAddress(URL(string: "https://evil.example/x/pi.html-widgets/frame/w/1")!, like: frameURL), "a frame on another host is refused")
+        expect(!WidgetCardRules.isFrameAddress(URL(string: "https://pi.example:8443/x/other/w")!, like: frameURL), "another route is not a frame")
+        expect(!WidgetCardRules.isFrameAddress(URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w/1")!, like: nil), "no loaded address allows no frame")
 
         if failures > 0 {
             print("\(failures) test(s) failed")

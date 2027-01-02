@@ -1,11 +1,14 @@
 import GenuiWidget
 import SwiftUI
+import UIKit
 import WidgetKit
 
-/// A session widget the person picked in Edit Widget → Source: the resolved Genui block the app last read, drawn with
-/// GenuiWidget (the WidgetKit-safe subset from genui-swift: text, cards, stats, images, rings, bars, sparks,
-/// backgrounds and per-family views). The extension makes no network requests and holds no sign-in; it reads the App
-/// Group catalog the app writes.
+/// A session widget the person picked in Edit Widget → Source. When the app has rendered a snapshot of the widget's
+/// HTML for this source's version/revision at this family's size (the default snapshot mode), the widget shows that
+/// PNG full-bleed, so it looks exactly like the HTML widget. Until then — or when the manifest opted out with
+/// mode "native" — the resolved Genui block the app last read is drawn with GenuiWidget (the WidgetKit-safe subset
+/// from genui-swift: text, cards, stats, images, rings, bars, sparks, backgrounds and per-family views). The extension
+/// makes no network requests and holds no sign-in; it reads the App Group catalog and snapshots the app writes.
 struct SessionWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(
@@ -18,6 +21,9 @@ struct SessionWidget: Widget {
         .configurationDisplayName("Session widget")
         .description("A widget an agent made in a session, picked by source.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        // Snapshots are the widget's HTML at the family's size: they fill the widget edge to edge, as the HTML does.
+        // The Genui fallback adds its own padding then.
+        .contentMarginsDisabled()
     }
 }
 
@@ -67,19 +73,41 @@ struct SessionWidgetEntryView: View {
 
     var body: some View {
         Group {
-            switch entry.status {
-            case .source(let source):
-                sourceView(source)
-            case .sample:
-                sourceView(.sample)
-            case .noSources:
-                SessionEmptyView()
-            case .missingSource:
-                SessionMissingView()
+            if let snapshot = snapshotImage {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .privacySensitive()
+            } else {
+                fallback.padding(WidgetSnapshotRules.fallbackPadding)
             }
         }
         .widgetURL(link)
         .containerBackground(for: .widget) { containerBackground }
+    }
+
+    /// The PNG the app rendered for the shown source's exact version/revision and this family, when it has one (never
+    /// a stale one: a mismatch falls back to the Genui view until the app renders the new state).
+    private var snapshotImage: UIImage? {
+        guard let source = shownSource,
+              let data = WidgetSnapshotStore.shared.imageData(for: source, family: familyName) else { return nil }
+        return UIImage(data: data)
+    }
+
+    /// The Genui drawing (or an empty/missing note): used until a snapshot exists and for native-mode sources.
+    @ViewBuilder private var fallback: some View {
+        switch entry.status {
+        case .source(let source):
+            sourceView(source)
+        case .sample:
+            sourceView(.sample)
+        case .noSources:
+            SessionEmptyView()
+        case .missingSource:
+            SessionMissingView()
+        }
     }
 
     /// The source being drawn: the picked one, or the sample in the preview.

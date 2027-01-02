@@ -49,6 +49,15 @@ nonisolated enum WidgetCardRules {
             && port(a) == port(b)
     }
 
+    /// Whether `url` is a frame of the widgets plugin's route on the same Pi as `loaded`: the only subframe a host
+    /// page loads (its iframe), and the only other page a snapshot's web view may load.
+    static func isFrameAddress(_ url: URL, like loaded: URL?) -> Bool {
+        guard let loaded,
+              let ac = URLComponents(url: url.absoluteURL, resolvingAgainstBaseURL: true),
+              let bc = URLComponents(url: loaded.absoluteURL, resolvingAgainstBaseURL: true) else { return false }
+        return sameOrigin(ac, bc) && ac.percentEncodedPath.hasPrefix("/x/pi.html-widgets/frame/")
+    }
+
     /// Whether two addresses name the same resource: scheme, host, port, path and query equal. `URL ==` is not
     /// enough here: the address built from the plugin's relative path keeps the Pi as its base URL, while WebKit's
     /// request URL is absolute without one, and Foundation counts the two unequal (the first load was cancelled).
