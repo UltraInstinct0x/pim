@@ -49,16 +49,21 @@ private struct WidgetOpening: Identifiable {
         hosted = false
     }
     guard let url = URL(string: frame.url, relativeTo: client.account.origin),
-          WidgetCard.onSamePi(url, client.account.origin) else {
+          WidgetCardRules.onSamePi(url, client.account.origin) else {
         throw PiError.refused("The widget’s address isn’t this Pi.")
     }
     var newest = frame.newestVersion
     var errors = frame.errors
-    if newest == nil || errors == nil,
-       let list = try? await client.widgets(in: session),
-       let row = list.first(where: { $0.id == widget }) {
-        newest = row.version
-        errors = row.errors
+    if newest == nil || errors == nil {
+        // The session's list only fills in the newest version and its error count: if it cannot be read (an older
+        // plugin without the list), the frame itself still loads, without the two.
+        if let list = try? await client.widgets(in: session),
+           let row = list.first(where: { $0.id == widget }) {
+            newest = row.version
+            errors = row.errors
+        }
+        // `try?` also swallows a cancelled call: a cancelled load must fail here, not go on without the two.
+        try Task.checkCancellation()
     }
     return WidgetLoadedFrame(address: url, version: frame.version, newest: newest, errors: errors, hosted: hosted)
 }
@@ -172,7 +177,7 @@ struct WidgetCard: View {
             }
             Button(action: openWidget) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").font(.pi(.footnote))
-                    .frame(width: 28, height: 28)
+                    .frame(width: 44, height: 44)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -181,7 +186,7 @@ struct WidgetCard: View {
             .accessibilityLabel("Open widget full screen")
             Button { loads += 1 } label: {
                 Image(systemName: "arrow.clockwise").font(.pi(.footnote))
-                    .frame(width: 28, height: 28)
+                    .frame(width: 44, height: 44)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -189,8 +194,7 @@ struct WidgetCard: View {
             .accessibilityLabel("Reload widget")
         }
         .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 4)
+        // The buttons' 44 pt frames supply the strip's height and its right margin.
     }
 
     /// Asks for a fresh one-time address, and with it the widget's newest version and its errors; the frame loads then.
@@ -206,6 +210,8 @@ struct WidgetCard: View {
         do {
             // The version the send came from is the one its value belongs to: the card asks for it, not the newest.
             let frame = try await loadWidgetFrame(client: model.client, widget: widget, session: session, version: item.version)
+            // A reload superseded this load: the stale answer must not overwrite the newer state.
+            guard !Task.isCancelled else { return }
             version = frame.version
             if let newestVersion = frame.newest { newest = newestVersion }
             if let reported = frame.errors { errors = reported }
@@ -225,12 +231,12 @@ struct WidgetCard: View {
     /// Opens this widget full screen in its own sheet, with a fresh one-time frame address.
     private func openWidget() {
         guard !widget.isEmpty else { return }
-        opening = WidgetOpening(widget: widget, name: item.name ?? "Widget", version: item.version, session: session)
-    }
-
-    /// Whether `url` is on `origin` (the same scheme, host and port): the sign-in token in its query goes nowhere else.
-    fileprivate static func onSamePi(_ url: URL, _ origin: URL) -> Bool {
-        url.scheme == origin.scheme && url.host() == origin.host() && url.port == origin.port
+        opening = WidgetOpening(
+            widget: widget,
+            name: item.name ?? "Widget",
+            version: WidgetCardRules.openingVersion(card: version, item: item.version),
+            session: session
+        )
     }
 }
 
@@ -258,7 +264,8 @@ private struct WidgetValuePopover: View {
 
 /// The widget's frame in a web view of its own: it keeps nothing between loads and has none of Pi's page. In a card it
 /// takes the height its page lays out at, so the transcript scrolls and not the frame (until the page is taller than
-/// the card's cap, when the card scrolls inside); full screen it fills the screen and scrolls its page.
+/// the card's cap of 2400 pt, when the card scrolls inside instead; a widget that long is meant to be read full
+/// screen, where its page scrolls); full screen it fills the screen and scrolls its page.
 private struct WidgetWebView: UIViewRepresentable {
     enum Mode {
         /// In the chat: the page measures itself into `height`.
@@ -318,7 +325,10 @@ private struct WidgetWebView: UIViewRepresentable {
         view.scrollView.contentInsetAdjustmentBehavior = .never
         if context.coordinator.tappable {
             let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
-            tap.cancelsTouchesInView = false
+            // The card is a still preview: its tap opens the full-screen sheet and cancels the touches it took, so a
+            // button or link in the widget is not pressed as well as the sheet opening. Drags (a transcript scroll)
+            // fail the tap and pass through; the sheet, with no tap recognizer, is where the widget is interactive.
+            tap.cancelsTouchesInView = true
             tap.delegate = context.coordinator
             view.addGestureRecognizer(tap)
         }
@@ -444,9 +454,6 @@ private struct WidgetWebView: UIViewRepresentable {
             forMainFrameOnly: false
         )
 
-        /// The tallest a card grows before the page scrolls inside it instead (several screens of content).
-        static let cardCap: CGFloat = 4000
-
         private let height: Binding<CGFloat>?
         private let failure: Binding<String?>
         private let onTap: (() -> Void)?
@@ -467,12 +474,12 @@ private struct WidgetWebView: UIViewRepresentable {
         var fills: Bool { height == nil }
         var tappable: Bool { onTap != nil }
 
-        /// A tap on the widget area in the chat opens the card's full-screen sheet; scrolling and the page's own
-        /// gestures are recognised alongside it.
+        /// A tap on the widget area in the chat opens the card's full-screen sheet, alone: the page does not also
+        /// receive it (first-phase cards are read-only previews, and the sheet is where the widget is used).
         @objc func tapped() { onTap?() }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
+            false
         }
 
         func load(_ address: URL, in view: WKWebView) {
@@ -594,10 +601,11 @@ private struct WidgetWebView: UIViewRepresentable {
 
         @MainActor private func resized(_ content: CGFloat) {
             guard content > 0, let height else { return }
-            let next = min(max(content, 80), Self.cardCap)
+            let next = WidgetCardRules.cardHeight(forContent: content)
             if let scroll = view?.scrollView {
-                // A page taller than the cap keeps its own scroll: none of it is clipped or out of reach.
-                if content > Self.cardCap {
+                // A page taller than the cap (~three screens) keeps its own scroll so none of it is clipped; the
+                // full-screen sheet is the place to read and interact with a widget that long, where its page scrolls.
+                if WidgetCardRules.cardScrolls(content: content) {
                     scroll.isScrollEnabled = true
                 } else {
                     scroll.setContentOffset(.zero, animated: false)
@@ -607,55 +615,29 @@ private struct WidgetWebView: UIViewRepresentable {
             if abs(next - height.wrappedValue) > 0.5 { height.wrappedValue = next }
         }
 
-        /// Whether two addresses name the same resource: scheme, host, port, path and query equal. `URL ==` is not
-        /// enough here: the address built from the plugin's relative path keeps the Pi as its base URL, while WebKit's
-        /// request URL is absolute without one, and Foundation counts the two unequal (the first load was cancelled).
-        static func port(_ c: URLComponents) -> Int? {
-            if let p = c.port { return p }
-            switch c.scheme?.lowercased() {
-            case "https": return 443
-            case "http": return 80
-            default: return nil
-            }
-        }
-
-        static func sameOrigin(_ a: URLComponents, _ b: URLComponents) -> Bool {
-            a.scheme?.lowercased() == b.scheme?.lowercased()
-                && a.host?.lowercased() == b.host?.lowercased()
-                && port(a) == port(b)
-        }
-
-        static func sameAddress(_ a: URL, _ b: URL?) -> Bool {
-            guard let b,
-                  let ac = URLComponents(url: a.absoluteURL, resolvingAgainstBaseURL: true),
-                  let bc = URLComponents(url: b.absoluteURL, resolvingAgainstBaseURL: true) else { return false }
-            return sameOrigin(ac, bc)
-                && ac.percentEncodedPath == bc.percentEncodedPath
-                && ac.percentEncodedQuery == bc.percentEncodedQuery
-        }
-
         /// Whether `url` is a frame of the widgets plugin's route on the same Pi as `loaded`: the only subframe a
         /// host page loads (its iframe).
         static func isFrameAddress(_ url: URL, like loaded: URL?) -> Bool {
             guard let loaded,
                   let ac = URLComponents(url: url.absoluteURL, resolvingAgainstBaseURL: true),
                   let bc = URLComponents(url: loaded.absoluteURL, resolvingAgainstBaseURL: true) else { return false }
-            return sameOrigin(ac, bc) && ac.percentEncodedPath.hasPrefix("/x/pi.html-widgets/frame/")
+            return WidgetCardRules.sameOrigin(ac, bc) && ac.percentEncodedPath.hasPrefix("/x/pi.html-widgets/frame/")
         }
 
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
             // Hosted: the host page stays on the one address its token was signed for, and its iframe may load only
-            // the widgets plugin's frame route on this Pi. Direct: the frame stays on its one address as before.
+            // the widgets plugin's frame route on this Pi. Direct: the frame stays on its one address as before:
+            // nothing it points at is followed here.
             if host != nil {
                 if action.targetFrame?.isMainFrame ?? true {
-                    return Self.sameAddress(url, loaded) ? .allow : .cancel
+                    return WidgetCardRules.sameAddress(url, loaded) ? .allow : .cancel
                 }
                 // A frame's initial empty document before its route loads is fine; anything else must be the route.
                 if url.absoluteString == "about:blank" { return .allow }
                 return Self.isFrameAddress(url, like: loaded) ? .allow : .cancel
             }
-            guard Self.sameAddress(url, loaded) else { return .cancel }
+            guard WidgetCardRules.sameAddress(url, loaded) else { return .cancel }
             return .allow
         }
 
@@ -739,7 +721,7 @@ struct WidgetSheet: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).ignoresSafeArea())
         .task(id: loads) { await load() }
     }
 
@@ -766,18 +748,22 @@ struct WidgetSheet: View {
             Spacer(minLength: 4)
             Button { loads += 1 } label: {
                 Image(systemName: "arrow.clockwise").font(.pi(.footnote))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .accessibilityLabel("Reload widget")
-            Button("Done") { dismiss() }
-                .font(.pi(.body).weight(.medium))
+            Button { dismiss() } label: {
+                Text("Done")
+                    .font(.pi(.body).weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
         }
         .padding(.leading, 16)
         .padding(.trailing, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
     }
 
     /// A fresh one-time address on every open and every reload.
@@ -792,6 +778,8 @@ struct WidgetSheet: View {
         do {
             // The version the send came from is the one the card shows; the sheet opens that same version.
             let frame = try await loadWidgetFrame(client: model.client, widget: widget, session: session, version: version)
+            // A reload superseded this load: the stale answer must not overwrite the newer state.
+            guard !Task.isCancelled else { return }
             shown = frame.version
             if let newestVersion = frame.newest { newest = newestVersion }
             if let reported = frame.errors { errors = reported }

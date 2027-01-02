@@ -930,6 +930,36 @@ struct WidgetTests {
             expectEqual(edited["text"] as? String, "Thanks", "edit answer text")
         }
 
+        // MARK: Widget card rules: height clamp and cap, sheet version, same-Pi and same-address checks
+
+        expectEqual(WidgetCardRules.cardCap, 2400, "card cap is back to a modest 2400 pt")
+        expectEqual(WidgetCardRules.cardHeight(forContent: 10), 80, "a tiny widget keeps the 80 pt floor")
+        expectEqual(WidgetCardRules.cardHeight(forContent: 80), 80, "the floor itself is kept")
+        expectEqual(WidgetCardRules.cardHeight(forContent: 640), 640, "normal content is its own height")
+        expectEqual(WidgetCardRules.cardHeight(forContent: 2400), 2400, "the cap itself is kept")
+        expectEqual(WidgetCardRules.cardHeight(forContent: 5000), 2400, "taller content is clamped to the cap")
+        expect(!WidgetCardRules.cardScrolls(content: 2400), "content at the cap does not scroll inside the card")
+        expect(WidgetCardRules.cardScrolls(content: 2401), "content past the cap scrolls inside the card")
+
+        expectEqual(WidgetCardRules.openingVersion(card: 3, item: 4), 3, "the sheet opens the version the card resolved, not the send's")
+        expectEqual(WidgetCardRules.openingVersion(card: 3, item: nil), 3, "a card's resolved version opens when the send names none")
+        expectEqual(WidgetCardRules.openingVersion(card: nil, item: 2), 2, "before the card loads, the send's version opens")
+        expect(WidgetCardRules.openingVersion(card: nil, item: nil) == nil, "with neither, the sheet asks for the newest")
+
+        let pi = URL(string: "https://pi.example:8443")!
+        expect(WidgetCardRules.onSamePi(URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w?token=t")!, pi), "a frame on the Pi's origin is accepted")
+        expect(WidgetCardRules.onSamePi(URL(string: "https://pi.example:443/x")!, URL(string: "https://pi.example:443")!), "the same host and explicit port is the same Pi")
+        expect(!WidgetCardRules.onSamePi(URL(string: "http://pi.example:8443/x")!, pi), "another scheme is refused")
+        expect(!WidgetCardRules.onSamePi(URL(string: "https://evil.example:8443/x")!, pi), "another host is refused")
+        expect(!WidgetCardRules.onSamePi(URL(string: "https://pi.example:9443/x")!, pi), "another port is refused")
+
+        let frameURL = URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w?token=t", relativeTo: pi)!
+        expect(WidgetCardRules.sameAddress(frameURL, URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w?token=t")), "relative and absolute addresses naming the same resource match")
+        expect(WidgetCardRules.sameAddress(URL(string: "https://pi.example/X?token=t")!, URL(string: "https://pi.example/X?token=t")!), "identical addresses match")
+        expect(!WidgetCardRules.sameAddress(frameURL, nil), "no loaded address matches nothing")
+        expect(!WidgetCardRules.sameAddress(frameURL, URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/w?token=u")), "another token does not match")
+        expect(!WidgetCardRules.sameAddress(frameURL, URL(string: "https://pi.example:8443/x/pi.html-widgets/frame/other?token=t")), "another path does not match")
+
         if failures > 0 {
             print("\(failures) test(s) failed")
             exit(1)
