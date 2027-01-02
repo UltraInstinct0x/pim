@@ -174,7 +174,6 @@ struct SessionView: View {
     private func hasTail(_ transcript: Transcript) -> Bool {
         if !sender.pending.isEmpty || !transcript.writing.isEmpty || !transcript.failure.isEmpty { return true }
         if transcript.working, transcript.writing.isEmpty, liveSteps == nil { return true }
-        if agent == nil, !model.documents.filter({ $0.session == id }).isEmpty || !model.questions(in: id).isEmpty { return true }
         return false
     }
 
@@ -195,10 +194,6 @@ struct SessionView: View {
             if !transcript.writing.isEmpty { MarkdownText(transcript.writing, settled: false) }
             if transcript.working || !sender.pending.isEmpty, transcript.writing.isEmpty, liveSteps == nil { Working() }
             if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
-            if agent == nil {
-                ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
-                ForEach(model.questions(in: id)) { QuestionCard(question: $0, inSession: true) }
-            }
         }
     }
 

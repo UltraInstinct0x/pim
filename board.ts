@@ -197,6 +197,11 @@ async function readable(session: string, ctx: Caller) {
 	return withTicks(await agentContract(session, ctx), "read");
 }
 
+/** The same read, for the session things route. */
+export async function readableSession(session: string, ctx: Caller) {
+	return readable(session, ctx);
+}
+
 /** Session `session`'s agent thing's contract, for its ticks' checks; reading it starts nothing. */
 async function agentContract(session: string, ctx: Caller) {
 	const workspace = session as WorkspaceId;

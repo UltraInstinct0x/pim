@@ -51,13 +51,18 @@ struct SessionToolbarMenu: View {
     @State private var renames = false
     @State private var picksModel = false
     @State private var moves = false
+    @State private var showsThings = false
 
     var body: some View {
         Menu("Session", systemImage: "ellipsis") {
+            // Pinned at the top of every session's menu: its documents, questions and widgets on one sheet.
+            Button("Session things", systemImage: "square.grid.2x2") { showsThings = true }
+            Divider()
             SessionActions(session: session, onRename: { renames = true }, onModel: { picksModel = true }, onPage: { open(.page(path: PiPage.sessionPath(session.id))) }, onPlace: { moves = true })
         }
         .sessionSheets(session, renames: $renames, picksModel: $picksModel)
             .sheet(isPresented: $moves) { LocationSheet(session: session) }
+            .sheet(isPresented: $showsThings) { SessionThingsSheet(session: session) }
     }
 }
 

@@ -642,3 +642,91 @@ nonisolated struct DocumentText: Codable, Equatable, Sendable {
     let done: Int
     let total: Int
 }
+
+/// A session's own document as its things sheet lists it: the document row plus the first lines of its text.
+nonisolated struct SessionThingDocument: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let workspace: String
+    let session: String?
+    let name: String
+    let preview: String
+    let done: Int
+    let total: Int
+    let next: OpenStep?
+
+    var isGoal: Bool { total > 0 }
+
+    /// The same document as the rest of the app's lists and `DocumentScreen` take it.
+    var row: DocumentRow {
+        DocumentRow(id: id, workspace: workspace, session: session, name: name, place: nil, done: done, total: total, next: next)
+    }
+}
+
+/// A question asked in a session, waiting for an answer or settled.
+nonisolated struct SessionThingQuestion: Codable, Hashable, Identifiable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case open, answered, declined, expired, closed
+
+        var word: String {
+            switch self {
+            case .open: "Open"
+            case .answered: "Answered"
+            case .declined: "Declined"
+            case .expired: "Expired"
+            case .closed: "Closed"
+            }
+        }
+
+        var isOpen: Bool { self == .open }
+    }
+
+    let id: String
+    let session: String?
+    let place: String
+    let question: String
+    let why: String
+    let choices: [String]?
+    let answerable: Bool
+    let at: Double
+    let status: Status
+    var form: WaitingForm?
+    var answer: String?
+    var answeredAt: Double?
+
+    /// The same question as Home's and a session's cards take it, for answering an open one in place.
+    var asking: Question {
+        Question(
+            id: id, session: session, place: place, question: question, why: why, choices: choices,
+            answerable: answerable, at: at, form: form
+        )
+    }
+}
+
+/// A widget a session holds, as its things sheet lists it.
+nonisolated struct SessionThingWidget: Codable, Hashable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let version: Int
+    let errors: Int
+}
+
+/// All of a session's things: its documents, questions and widgets, as the plugin lists them.
+nonisolated struct SessionThings: Codable, Equatable, Sendable {
+    var session: String = ""
+    var documents: [SessionThingDocument] = []
+    var questions: [SessionThingQuestion] = []
+    var widgets: [SessionThingWidget] = []
+
+    private enum CodingKeys: String, CodingKey { case session, documents, questions, widgets }
+
+    init() {}
+
+    /// Decodes each array and item on its own: one unknown thing is left out, never the rest of the sheet.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        session = try fields.decodeIfPresent(String.self, forKey: .session) ?? ""
+        documents = (try? fields.decodeIfPresent([Lenient<SessionThingDocument>].self, forKey: .documents))?.compactMap(\.value) ?? []
+        questions = (try? fields.decodeIfPresent([Lenient<SessionThingQuestion>].self, forKey: .questions))?.compactMap(\.value) ?? []
+        widgets = (try? fields.decodeIfPresent([Lenient<SessionThingWidget>].self, forKey: .widgets))?.compactMap(\.value) ?? []
+    }
+}
