@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-# The GenuiWidget target's sources (genui-swift 0.4.1). The app pins the package with Swift Package Manager; here a
+# The GenuiWidget target's sources (genui-swift 0.5.0). The app pins the package with Swift Package Manager; here a
 # checkout is compiled straight in, so the tests read the same reader/limits the widget extension links. Set
-# GENUI_SWIFT to a genui-swift 0.4.1 checkout when it is not under ~/Developer or Xcode's SourcePackages.
+# GENUI_SWIFT to a genui-swift 0.5.0 checkout when it is not under ~/Developer or Xcode's SourcePackages.
 genui="${GENUI_SWIFT:-}"
 if [[ -z "$genui" ]]; then
 	for candidate in "$HOME/Developer/genui-swift" "$HOME/code/genui-swift"; do
