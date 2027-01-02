@@ -883,14 +883,18 @@ struct WidgetTests {
 
             // keep(host:sources:) drops keys that left the catalog, revisions that moved and families no longer supported.
             expectEqual(store.save(png: png, key: "h1/w2", family: "small", version: 1, revision: 1), true, "a second widget's snapshot saves")
-            expectEqual(store.keep(host: "h1", sources: [source(), source("w2")]), false, "keeping an unchanged catalog removes nothing")
-            // w1 is at version 2/revision 2 now, and small was dropped from its families; w2 stays.
+            let currentW1 = source(version: 2, revision: 2, families: ["small"])
+            expectEqual(store.keep(host: "h1", sources: [currentW1, source("w2")]), false, "keeping an unchanged catalog removes nothing")
+            // w1 still has only small at version 2/revision 2; asking for medium-only drops its small snapshot, w2 stays.
             expectEqual(store.keep(host: "h1", sources: [source(version: 2, revision: 2, families: ["medium"]), source("w2")]), true, "keep removes stale snapshots")
-            expect(store.imageData(key: "h1/w1", family: "small") == nil, "a version mismatch drops the PNG")
-            expect(store.rendered(key: "h1/w1") == nil, "the version-mismatched record is dropped")
+            expect(store.imageData(key: "h1/w1", family: "small") == nil, "a family no longer supported drops the PNG")
+            expect(store.rendered(key: "h1/w1") == nil, "the emptied record is dropped")
             expectEqual(store.imageData(for: source("w2"), family: "small"), png, "a matching widget is kept")
-            expectEqual(store.keep(host: "h1", sources: [source("w2")]) == true, true, "a removed widget is dropped")
-            expect(store.imageData(key: "h1/w2", family: "small") == nil, "a removed widget's PNG is gone")
+            // A widget that left the catalog is dropped (both its file and its index entry); w2 stays.
+            expectEqual(store.save(png: png, key: "h1/w4", family: "small", version: 1, revision: 1), true, "a third widget's snapshot saves")
+            expectEqual(store.keep(host: "h1", sources: [source("w2")]), true, "a removed widget is dropped")
+            expect(store.imageData(key: "h1/w4", family: "small") == nil, "a removed widget's PNG is gone")
+            expectEqual(store.imageData(for: source("w2"), family: "small"), png, "the kept widget stays after a removal")
 
             // One host's forget removes its files and index entries only.
             expectEqual(store.save(png: png, key: "h1/w3", family: "small", version: 1, revision: 1), true, "host h1 saves")
