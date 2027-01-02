@@ -1,5 +1,43 @@
 import SwiftUI
+import UIKit
 import WebKit
+
+/// The one-time frame address of a widget version, with the newest version and its error count when the plugin gives
+/// them (an older plugin sends only the address; the session's widget list is read then).
+private struct WidgetLoadedFrame {
+    let address: URL
+    let version: Int
+    let newest: Int?
+    let errors: Int?
+}
+
+/// A widget opening: what the card's full-screen sheet needs, one fresh value for each time it opens.
+private struct WidgetOpening: Identifiable {
+    let id = UUID()
+    let widget: String
+    let name: String
+    let version: Int?
+    let session: String
+}
+
+/// Asks the plugin for a fresh one-time frame address of `widget` in `session` (version `version`, or the newest when
+/// left out), resolves it on the Pi and checks it stays there: the token in its query goes nowhere else.
+@MainActor private func loadWidgetFrame(client: PiClient, widget: String, session: String, version: Int?) async throws -> WidgetLoadedFrame {
+    let frame = try await client.widgetFrame(widget, in: session, version: version)
+    guard let url = URL(string: frame.url, relativeTo: client.account.origin),
+          WidgetCard.onSamePi(url, client.account.origin) else {
+        throw PiError.refused("The widget’s address isn’t this Pi.")
+    }
+    var newest = frame.newestVersion
+    var errors = frame.errors
+    if newest == nil || errors == nil,
+       let list = try? await client.widgets(in: session),
+       let row = list.first(where: { $0.id == widget }) {
+        newest = row.version
+        errors = row.errors
+    }
+    return WidgetLoadedFrame(address: url, version: frame.version, newest: newest, errors: errors)
+}
 
 /// A widget's send on a session's screen: the widget itself, in a web view of its own, with the value it sent.
 ///
@@ -24,6 +62,8 @@ struct WidgetCard: View {
     @State private var height: CGFloat = 180
     /// Counts the loads asked for: a new count asks the plugin for a fresh address.
     @State private var loads = 0
+    /// The widget opened full screen, freshly made each time: a new one asks for its own frame address.
+    @State private var opening: WidgetOpening?
 
     private var widget: String { item.widget ?? "" }
     private var shown: Int { version ?? item.version ?? 1 }
@@ -36,7 +76,7 @@ struct WidgetCard: View {
             if let failure {
                 Notice(text: failure).padding(14)
             } else if let address {
-                WidgetWebView(address: address, height: $height, failure: $failure)
+                WidgetWebView(address: address, mode: .card(height: $height), failure: $failure, onTap: openWidget)
                     .frame(height: height)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
@@ -58,6 +98,10 @@ struct WidgetCard: View {
         .clipShape(.rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator, lineWidth: 0.5) }
         .task(id: loads) { await load() }
+        .fullScreenCover(item: $opening) { opening in
+            WidgetSheet(widget: opening.widget, name: opening.name, version: opening.version, session: opening.session)
+                .id(opening.id)
+        }
     }
 
     private var strip: some View {
@@ -74,6 +118,15 @@ struct WidgetCard: View {
                     .foregroundStyle(.red)
                     .accessibilityLabel(errors == 1 ? "1 error" : "\(errors) errors")
             }
+            Button(action: openWidget) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.pi(.footnote))
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .disabled(widget.isEmpty)
+            .accessibilityLabel("Open widget full screen")
             Button { loads += 1 } label: {
                 Image(systemName: "arrow.clockwise").font(.pi(.footnote))
                     .frame(width: 28, height: 28)
@@ -99,21 +152,11 @@ struct WidgetCard: View {
         height = 180
         do {
             // The version the send came from is the one its value belongs to: the card asks for it, not the newest.
-            let frame = try await model.client.widgetFrame(widget, in: session, version: item.version)
-            guard let url = URL(string: frame.url, relativeTo: model.client.account.origin),
-                  Self.onSamePi(url, model.client.account.origin) else {
-                throw PiError.refused("The widget’s address isn’t this Pi.")
-            }
+            let frame = try await loadWidgetFrame(client: model.client, widget: widget, session: session, version: item.version)
             version = frame.version
-            if let newestVersion = frame.newestVersion, let reported = frame.errors {
-                newest = newestVersion
-                errors = reported
-            } else if let list = try? await model.client.widgets(in: session), let row = list.first(where: { $0.id == widget }) {
-                // An older plugin sends only the address: the session's list is where its errors are.
-                newest = row.version
-                errors = row.errors
-            }
-            address = url
+            if let newestVersion = frame.newest { newest = newestVersion }
+            if let reported = frame.errors { errors = reported }
+            address = frame.address
         } catch is CancellationError {
             return
         } catch let error as URLError where error.code == .cancelled {
@@ -123,40 +166,72 @@ struct WidgetCard: View {
         }
     }
 
+    /// Opens this widget full screen in its own sheet, with a fresh one-time frame address.
+    private func openWidget() {
+        guard !widget.isEmpty else { return }
+        opening = WidgetOpening(widget: widget, name: item.name ?? "Widget", version: item.version, session: session)
+    }
+
     /// Whether `url` is on `origin` (the same scheme, host and port): the sign-in token in its query goes nowhere else.
-    private static func onSamePi(_ url: URL, _ origin: URL) -> Bool {
+    fileprivate static func onSamePi(_ url: URL, _ origin: URL) -> Bool {
         url.scheme == origin.scheme && url.host() == origin.host() && url.port == origin.port
     }
 }
 
-/// The widget's frame in a web view of its own: it keeps nothing between loads, has none of Pi's page, and takes the
-/// height its page lays out at, so the transcript scrolls and not the frame.
+/// The widget's frame in a web view of its own: it keeps nothing between loads and has none of Pi's page. In a card it
+/// takes the height its page lays out at, so the transcript scrolls and not the frame (until the page is taller than
+/// the card's cap, when the card scrolls inside); full screen it fills the screen and scrolls its page.
 private struct WidgetWebView: UIViewRepresentable {
-    let address: URL
-    @Binding var height: CGFloat
-    @Binding var failure: String?
+    enum Mode {
+        /// In the chat: the page measures itself into `height`.
+        case card(height: Binding<CGFloat>)
+        /// Full screen: fills the given space and the page scrolls inside it.
+        case full
+    }
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height, failure: $failure) }
+    let address: URL
+    let mode: Mode
+    @Binding var failure: String?
+    /// Called when the widget area is tapped (the card opens its full-screen sheet), if set.
+    var onTap: (() -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator {
+        switch mode {
+        case .card(let height):
+            Coordinator(height: height, failure: $failure, onTap: onTap)
+        case .full:
+            Coordinator(height: nil, failure: $failure, onTap: nil)
+        }
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // In memory alone and empty: the frame keeps nothing, and nothing of Pi's page is here for it to see.
         configuration.websiteDataStore = .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
-        // The page's own height comes to the card as a message from the script below: a widget grows and shrinks as it
-        // draws, and the web view's scroll view does not report its page's height here (it scales it with its layout).
-        configuration.userContentController.add(context.coordinator, name: Coordinator.heightMessage)
         configuration.userContentController.addUserScript(Coordinator.viewport)
-        configuration.userContentController.addUserScript(Coordinator.measure)
+        if !context.coordinator.fills {
+            // The page's own height comes to the card as a message from the script below: a widget grows and shrinks
+            // as it draws, and the web view's scroll view does not report its page's height here (it scales it with
+            // its layout). Full screen fills its space already; the page scrolls there instead.
+            configuration.userContentController.add(context.coordinator, name: Coordinator.heightMessage)
+            configuration.userContentController.addUserScript(Coordinator.measure)
+        }
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         // Opaque white, as a browser's page: a widget's HTML assumes the default page canvas (it sets no background of
         // its own), and a non-opaque, clear web view drew nothing at all of the frame — its page stayed blank.
         view.isOpaque = true
         view.backgroundColor = .white
-        view.scrollView.isScrollEnabled = false
-        view.scrollView.bounces = false
+        view.scrollView.isScrollEnabled = context.coordinator.fills
+        view.scrollView.bounces = context.coordinator.fills
         view.scrollView.contentInsetAdjustmentBehavior = .never
+        if context.coordinator.tappable {
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+            tap.cancelsTouchesInView = false
+            tap.delegate = context.coordinator
+            view.addGestureRecognizer(tap)
+        }
         context.coordinator.load(address, in: view)
         return view
     }
@@ -170,7 +245,7 @@ private struct WidgetWebView: UIViewRepresentable {
         view.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.heightMessage)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
         /// The script message the page posts its height in.
         static let heightMessage = "pimWidgetHeight"
 
@@ -239,16 +314,33 @@ private struct WidgetWebView: UIViewRepresentable {
             forMainFrameOnly: true
         )
 
-        private let height: Binding<CGFloat>
+        /// The tallest a card grows before the page scrolls inside it instead (several screens of content).
+        static let cardCap: CGFloat = 4000
+
+        private let height: Binding<CGFloat>?
         private let failure: Binding<String?>
+        private let onTap: (() -> Void)?
         /// The address the view holds now: a new one (a reload's fresh token) loads, the same one is left alone.
         private var loaded: URL?
         /// The view whose page is measured, to let a page taller than the card's cap scroll inside it.
         private weak var view: WKWebView?
 
-        init(height: Binding<CGFloat>, failure: Binding<String?>) {
+        init(height: Binding<CGFloat>?, failure: Binding<String?>, onTap: (() -> Void)?) {
             self.height = height
             self.failure = failure
+            self.onTap = onTap
+        }
+
+        /// Full screen: the web view fills its space and scrolls the page itself.
+        var fills: Bool { height == nil }
+        var tappable: Bool { onTap != nil }
+
+        /// A tap on the widget area in the chat opens the card's full-screen sheet; scrolling and the page's own
+        /// gestures are recognised alongside it.
+        @objc func tapped() { onTap?() }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
         }
 
         func load(_ address: URL, in view: WKWebView) {
@@ -267,11 +359,17 @@ private struct WidgetWebView: UIViewRepresentable {
         }
 
         @MainActor private func resized(_ content: CGFloat) {
-            guard content > 0 else { return }
-            let cap: CGFloat = 2400
-            let next = min(max(content, 80), cap)
-            // A page taller than the cap keeps its own scroll: none of it is out of reach.
-            view?.scrollView.isScrollEnabled = content > cap
+            guard content > 0, let height else { return }
+            let next = min(max(content, 80), Self.cardCap)
+            if let scroll = view?.scrollView {
+                // A page taller than the cap keeps its own scroll: none of it is clipped or out of reach.
+                if content > Self.cardCap {
+                    scroll.isScrollEnabled = true
+                } else {
+                    scroll.setContentOffset(.zero, animated: false)
+                    scroll.isScrollEnabled = false
+                }
+            }
             if abs(next - height.wrappedValue) > 0.5 { height.wrappedValue = next }
         }
 
@@ -342,6 +440,108 @@ private struct WidgetWebView: UIViewRepresentable {
         @MainActor private func show(_ message: String) {
             guard failure.wrappedValue == nil else { return }
             failure.wrappedValue = message
+        }
+    }
+}
+
+/// A widget full screen: its own header (name, version, errors, reload, Done) over the frame, which fills the rest
+/// and scrolls its page. Opening it asks for a fresh one-time address; reload does too.
+private struct WidgetSheet: View {
+    let widget: String
+    let name: String
+    let version: Int?
+    let session: String
+    @Environment(SessionsModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var address: URL?
+    @State private var shown: Int?
+    @State private var newest: Int?
+    @State private var errors = 0
+    @State private var failure: String?
+    @State private var loads = 0
+
+    private var shownVersion: Int { shown ?? version ?? 1 }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if let failure {
+                ScrollView {
+                    Notice(text: failure).padding(16)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else if let address {
+                WidgetWebView(address: address, mode: .full, failure: $failure)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color(.systemBackground))
+        .task(id: loads) { await load() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.grid.2x2")
+                .font(.pi(.subheadline))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(.pi(.subheadline).weight(.semibold))
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text("Version \(shownVersion)")
+                    if errors > 0, newest == nil || newest == shownVersion {
+                        Label("\(errors)", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                            .accessibilityLabel(errors == 1 ? "1 error" : "\(errors) errors")
+                    }
+                }
+                .font(.pi(.caption))
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button { loads += 1 } label: {
+                Image(systemName: "arrow.clockwise").font(.pi(.footnote))
+                    .frame(width: 32, height: 32)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Reload widget")
+            Button("Done") { dismiss() }
+                .font(.pi(.body).weight(.medium))
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .padding(.vertical, 8)
+    }
+
+    /// A fresh one-time address on every open and every reload.
+    private func load() async {
+        guard !widget.isEmpty else {
+            failure = "This widget’s send doesn’t say which widget it came from."
+            return
+        }
+        failure = nil
+        address = nil
+        do {
+            // The version the send came from is the one the card shows; the sheet opens that same version.
+            let frame = try await loadWidgetFrame(client: model.client, widget: widget, session: session, version: version)
+            shown = frame.version
+            if let newestVersion = frame.newest { newest = newestVersion }
+            if let reported = frame.errors { errors = reported }
+            address = frame.address
+        } catch is CancellationError {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }
