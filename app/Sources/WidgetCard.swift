@@ -90,9 +90,17 @@ struct WidgetCard: View {
     @State private var loads = 0
     /// The widget opened full screen, freshly made each time: a new one asks for its own frame address.
     @State private var opening: WidgetOpening?
+    /// Set while the value the widget sent is shown in the strip's details popover.
+    @State private var showValue = false
 
     private var widget: String { item.widget ?? "" }
     private var shown: Int { version ?? item.version ?? 1 }
+
+    /// Whether the value the widget sent is drawn under the frame: only while there is no widget to see (the send
+    /// names no widget, or the frame failed). A live card shows the widget alone.
+    private var showsValueInline: Bool {
+        widget.isEmpty || failure != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -109,7 +117,10 @@ struct WidgetCard: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
-            if let json = item.json, !json.isEmpty {
+            // A live card is its strip and the widget: the value the widget sent lives behind the strip's details
+            // button instead of as a metadata line under the web view. With no widget to see (its send names none,
+            // or its frame failed) the value stays on the card, the one thing there is to read.
+            if showsValueInline, let json = item.json, !json.isEmpty {
                 Text(json)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -121,7 +132,7 @@ struct WidgetCard: View {
             }
         }
         .background(.fill.quaternary, in: .rect(cornerRadius: 16))
-        // The web view, an opaque white rectangle, is the card's last child when there is no JSON line: without
+        // The web view, an opaque white rectangle, is the card's last child when no value line follows it: without
         // the clip its square bottom corners would sit outside the rounded card and its border.
         .clipShape(.rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator, lineWidth: 0.5) }
@@ -145,6 +156,19 @@ struct WidgetCard: View {
                     .font(.pi(.caption))
                     .foregroundStyle(.red)
                     .accessibilityLabel(errors == 1 ? "1 error" : "\(errors) errors")
+            }
+            if let json = item.json, !json.isEmpty {
+                Button { showValue = true } label: {
+                    Image(systemName: "curlybraces").font(.pi(.footnote))
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Value the widget sent")
+                .popover(isPresented: $showValue) {
+                    WidgetValuePopover(json: json)
+                }
             }
             Button(action: openWidget) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").font(.pi(.footnote))
@@ -207,6 +231,28 @@ struct WidgetCard: View {
     /// Whether `url` is on `origin` (the same scheme, host and port): the sign-in token in its query goes nowhere else.
     fileprivate static func onSamePi(_ url: URL, _ origin: URL) -> Bool {
         url.scheme == origin.scheme && url.host() == origin.host() && url.port == origin.port
+    }
+}
+
+/// The value a widget sent, shown from the card's strip: kept off the card's face, there for debugging.
+private struct WidgetValuePopover: View {
+    let json: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Value sent")
+                .font(.pi(.footnote).weight(.semibold))
+            ScrollView {
+                Text(json)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(14)
+        .frame(width: 300, height: 200)
+        .presentationCompactAdaptation(.popover)
     }
 }
 
