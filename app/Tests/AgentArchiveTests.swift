@@ -66,8 +66,8 @@ final class AgentArchiveTests: XCTestCase {
             PiClient.route(origin: origin, path: "sessions/s1/agents/archive-all")?.absoluteString,
             "http://127.0.0.1:9/x/khosla.ios/sessions/s1/agents/archive-all"
         )
-        // A conversation id that is not one path part never builds an address.
+        // A path part that is a way up or empty never builds an address.
         XCTAssertNil(PiClient.route(origin: origin, path: "sessions/s1/agents/../archive"))
-        XCTAssertNil(PiClient.route(origin: origin, path: "sessions/s1/agents/a/b/archive"))
+        XCTAssertNil(PiClient.route(origin: origin, path: "sessions/s1/agents//archive"))
     }
 }
