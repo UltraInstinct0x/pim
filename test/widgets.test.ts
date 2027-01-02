@@ -277,8 +277,9 @@ it("bridges a widget to the app: state routes, send route, and a signed one-time
 	assert.match(policy, /frame-src 'self'/);
 	assert.match(policy, /frame-ancestors 'none'/);
 	const html = await page.text();
-	const frame = /<iframe id="w" src="([^"]+)"/.exec(html)?.[1]?.replaceAll("&amp;", "&") ?? "";
+	const frame = /"frame":"([^"]+)"/.exec(html)?.[1] ?? "";
 	assert.ok(frame.startsWith(`/x/pi.html-widgets/frame/${session}/${widget}/1?pi-roam-token=`), frame);
+	assert.ok(html.includes('<iframe id="w"'), "the page keeps its frame element; the script sets its one signed address");
 	assert.ok(html.includes("piWidget"), "the page's bridge talks to the app");
 	assert.ok(html.includes("__piWidgetState"), "the page carries pi.state's module");
 	assert.ok(!html.includes(token), "the page carries no bearer token");
@@ -364,6 +365,10 @@ it("relays the widget frame's bridge through the host page's script to the app a
 	};
 	runInNewContext("window = globalThis;", sandbox);
 	runInNewContext(script, sandbox);
+	const framePath = /"frame":"([^"]+)"/.exec(html)?.[1] ?? "";
+	assert.ok(framePath.startsWith(`/x/pi.html-widgets/frame/${session}/${widget}/`), framePath);
+	// Card/full are the host page's own hints: the frame keeps its plain signed address, no fragment.
+	assert.equal(frame.src, framePath, "a card host page does not pass its own hash to the widget frame");
 	// biome-ignore lint/suspicious/noExplicitAny: the page's piHost is what the app calls
 	const host = (sandbox as any).piHost as { settle: (request: string, ok: boolean, payload: unknown) => void };
 	const fromFrame = (data: unknown, source: unknown = frame.contentWindow) => {
@@ -441,6 +446,22 @@ it("relays the widget frame's bridge through the host page's script to the app a
 	// In card mode the frame's content height sizes the iframe.
 	fromFrame({ channel: "pim-host", kind: "height", height: 321 });
 	assert.equal(frame.style.height, "321px");
+
+	// Opened with #snapshot, the host page passes the fragment to the widget frame's address (client-side only).
+	const snapshotFrame = { contentWindow: { postMessage: () => {} }, style: {} as Record<string, string> };
+	const snapshotSandbox: Record<string, unknown> = {
+		location: { hash: "#snapshot" },
+		document: {
+			readyState: "complete",
+			documentElement: { className: "" },
+			getElementById: (id: string) => (id === "w" ? snapshotFrame : null),
+		},
+		addEventListener: () => {},
+		webkit: { messageHandlers: { piWidget: { postMessage: () => {} } } },
+	};
+	runInNewContext("window = globalThis;", snapshotSandbox);
+	runInNewContext(script, snapshotSandbox);
+	assert.equal(snapshotFrame.src, `${framePath}#snapshot`, "the snapshot fragment reaches the widget frame, and only that fragment");
 
 	// Messages from anywhere else, and malformed or oversized ones, reach nothing.
 	const before = native.length;

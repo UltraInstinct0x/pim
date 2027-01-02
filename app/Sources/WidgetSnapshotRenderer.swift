@@ -110,12 +110,15 @@ import WebKit
             guard let address = URL(string: frame.url, relativeTo: client.account.origin),
                   WidgetCardRules.onSamePi(address, client.account.origin),
                   frame.version == source.version else { continue }
+            // The fragment is client-side only: the signed URL's path and one-time token are untouched, and the host
+            // page passes it on to the widget's frame so its HTML can switch to the full-bleed snapshot stylesheet.
+            let snapshotAddress = WidgetSnapshotRules.snapshotAddress(address)
             guard !Task.isCancelled, hosts.contains(source.host),
                   UIApplication.shared.applicationState == .active else { return }
             do {
-                guard let page = SnapshotCapture(address: address, size: size, source: source, client: client) else {
-                    continue
-                }
+                guard let page = SnapshotCapture(
+                    address: snapshotAddress, size: size, source: source, client: client
+                ) else { continue }
                 let image = try await page.snapshot(settle: Self.settle, timeout: Self.timeout)
                 guard let png = Self.png(from: image, size: size), WidgetSnapshotStore.validPNG(png) else { continue }
                 guard !Task.isCancelled, hosts.contains(source.host),
