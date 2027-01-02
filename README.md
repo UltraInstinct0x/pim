@@ -259,7 +259,9 @@ once use more of your model budget.
 | `GET home` | spaces and sessions, what the working ones do, open questions, the chief |
 | `POST questions/:id/answer` `{ text }`, `decline` | answers a question |
 | `POST chief` `{ spaces }` | makes the chief, or lets it into more spaces |
-| `GET sessions/:id/agents` | its subagents; `?agent=` on a session reads one |
+| `GET sessions/:id/agents` | its subagents not archived (`agents`) and archived (`archived`), and whether the person may archive them (`canArchive`); `?agent=` on a session reads one |
+| `POST sessions/:id/agents/:conversation/archive` `{ archived }` | archives a subagent, or restores it (`archived: false`) |
+| `POST sessions/:id/agents/archive-all` | archives every finished subagent (done or failed) |
 | `POST sessions` `{ place?, text?, name?, model?, requestId }` | starts a session |
 | `GET sessions/:id?items=&live=` | the transcript; with the versions seen, waits for a change |
 | `POST sessions/:id/messages` `{ text, files?, agent?, after?, requestId }` | sends, into the run or after it; a repeated `requestId` is taken once |

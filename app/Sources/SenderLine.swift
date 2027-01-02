@@ -88,6 +88,8 @@ struct SubagentReportsRow: View {
     @State private var transcripts: [String: Transcript] = [:]
     @State private var loading: Set<String> = []
     @State private var failures: [String: String] = [:]
+    /// Why archiving a subagent from its report row failed, shown under the row.
+    @State private var archiveError: String?
 
     private var folded: Bool { reports.count > 1 }
     /// A last report arriving beside one that is already open keeps the open report in view.
@@ -107,6 +109,9 @@ struct SubagentReportsRow: View {
                 }
             } else if let report = reports.first {
                 reportRow(report)
+            }
+            if let archiveError {
+                Notice(text: archiveError).padding(.top, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,6 +144,14 @@ struct SubagentReportsRow: View {
             .accessibilityLabel(spoken(report))
             .accessibilityHint(isOpen ? "Hides its conversation" : "Shows its conversation")
             .accessibilityValue(isOpen ? "Open" : "Closed")
+            .contextMenu {
+                if let conversation = report.conversation, !conversation.isEmpty {
+                    Button("Archive \(report.senderName)", systemImage: "archivebox") { archive(report) }
+                    Button("Open \(report.senderName)", systemImage: "arrow.up.forward.app") {
+                        open(.conversation(session: session, conversation: conversation, name: report.senderName))
+                    }
+                }
+            }
             if isOpen { reportContent(report) }
         }
     }
@@ -239,6 +252,22 @@ struct SubagentReportsRow: View {
         } else {
             withAnimation(.snappy) { _ = openReports.insert(report.id) }
             load(report)
+        }
+    }
+
+    /// Archives the subagent a report came from, so it leaves the session's Agents list; a refusal says why under
+    /// the reports.
+    private func archive(_ report: Item) {
+        let conversation = report.conversation ?? ""
+        guard !conversation.isEmpty else { return }
+        Task {
+            do {
+                archiveError = nil
+                try await model.client.archive(agent: conversation, of: session, archived: true)
+                await model.refresh()
+            } catch {
+                archiveError = error.localizedDescription
+            }
         }
     }
 
