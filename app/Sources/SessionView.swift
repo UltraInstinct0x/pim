@@ -1,3 +1,4 @@
+import GenuiKit
 import SwiftUI
 
 struct SessionView: View {
@@ -9,13 +10,14 @@ struct SessionView: View {
     @Environment(\.scenePhase) private var phase
     @State private var transcript: Transcript?
     @State private var error: String?
-    /// Sent, not in the transcript yet: shown at once. `after` is how many inputs there were before it.
-    @State private var pending: (text: String, files: [Attachment], after: Int)?
+    /// The composer's and the blocks' sends: the pending bubbles, and the one way a message reaches Pi.
+    @State private var sender = SessionSender()
+    /// The `dsh-ui` blocks' fields, answers and submit state, kept for the screen's life so a recycled row keeps them.
+    @State private var genui = GenuiInteractionStore()
     /// The newest answer marked read, so each is marked once.
     @State private var readAt = 0.0
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var atEnd = true
-    @State private var sent = 0
     @State private var finished = 0
     @State private var agents: [Agent] = []
     @State private var showsAgents = false
@@ -33,6 +35,19 @@ struct SessionView: View {
     private var liveSteps: String? {
         guard transcript?.working == true, let last = shown.last, last.steps?.contains(where: { $0.state == .running }) == true else { return nil }
         return last.id
+    }
+
+    /// A block's press goes through the same send as the composer, steering into the run under way; the press id is
+    /// the request id so a retry is taken once.
+    private var genuiHandler: GenuiActionHandler {
+        let client = model.client
+        let session = id
+        let agent = self.agent
+        return sender.handler { text, files, requestId, after in
+            let landed = try await files.upload(to: session, client)
+            try await client.send(text, files: landed, to: session, agent: agent, after: after, requestId: requestId)
+            await Notifier.askOnce()
+        }
     }
 
     var body: some View {
@@ -68,7 +83,9 @@ struct SessionView: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollPosition($position)
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 120 } action: { atEnd = $1 }
+        .onChange(of: sender.sent) { _, _ in position.scrollTo(edge: .bottom) }
         .scrollDismissesKeyboard(.interactively)
+        .genuiInteractionStore(genui)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
                 if !atEnd {
@@ -86,16 +103,10 @@ struct SessionView: View {
                     modelTarget: agent == nil ? .session(id) : nil,
                     draft: draft
                 ) { text, files, requestId, after in
-                    let before = pending
-                    pending = (text, files, inputs(items))
-                    sent += 1
-                    position.scrollTo(edge: .bottom)
-                    do {
-                        let landed = try await files.upload(to: id, model.client)
-                        try await model.client.send(text, files: landed, to: id, agent: agent, after: after, requestId: requestId)
-                    } catch {
-                        pending = before
-                        throw error
+                    let client = model.client
+                    try await sender.send(text: text, files: files, requestId: requestId, after: after) { text, files, requestId, after in
+                        let landed = try await files.upload(to: id, client)
+                        try await client.send(text, files: landed, to: id, agent: agent, after: after, requestId: requestId)
                     }
                     await Notifier.askOnce()
                 } destination: { EmptyView() }
@@ -110,7 +121,7 @@ struct SessionView: View {
             if agent == nil, let row = model.session(id) { SessionToolbarMenu(session: row) }
         }
         .toolbarVisibility(.hidden, for: .tabBar)
-        .sensoryFeedback(.impact(weight: .light), trigger: sent)
+        .sensoryFeedback(.impact(weight: .light), trigger: sender.sent)
         .sensoryFeedback(.success, trigger: finished)
         .task(id: phase) {
             guard phase == .active else { return }
@@ -135,7 +146,7 @@ struct SessionView: View {
     @ViewBuilder private func chatRow(_ row: ChatRow) -> some View {
         switch row {
         case .item(let item):
-            ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "")
+            ItemView(item: item, session: id, agent: agent, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "", onGenuiAction: genuiHandler)
         case .reports(let reports):
             SubagentReportsRow(reports: reports, session: id, draftKey: draftKey)
         }
@@ -157,7 +168,7 @@ struct SessionView: View {
 
     /// The newest words, steps, notices and documents wait under the messages with the ordinary gap between them.
     private func hasTail(_ transcript: Transcript) -> Bool {
-        if pending != nil || !transcript.writing.isEmpty || !transcript.failure.isEmpty { return true }
+        if !sender.pending.isEmpty || !transcript.writing.isEmpty || !transcript.failure.isEmpty { return true }
         if transcript.working, transcript.writing.isEmpty, liveSteps == nil { return true }
         if agent == nil, !model.documents.filter({ $0.session == id }).isEmpty || !model.questions(in: id).isEmpty { return true }
         return false
@@ -165,16 +176,20 @@ struct SessionView: View {
 
     @ViewBuilder private func tail(_ transcript: Transcript) -> some View {
         VStack(alignment: .leading, spacing: 22) {
-            if let pending {
+            if !sender.pending.isEmpty {
                 VStack(alignment: .trailing, spacing: 8) {
-                    ForEach(pending.files) { AttachmentThumb(file: $0, size: 120) }
-                    if !pending.text.isEmpty { ItemView(item: Item(kind: .input, id: "pending", mine: true, text: pending.text)) }
+                    ForEach(sender.pending) { send in
+                        VStack(alignment: .trailing, spacing: 8) {
+                            ForEach(send.files) { AttachmentThumb(file: $0, size: 120) }
+                            if !send.text.isEmpty { ItemView(item: Item(kind: .input, id: "pending-\(send.id)", mine: true, text: send.text)) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .opacity(0.6)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .opacity(0.6)
             }
             if !transcript.writing.isEmpty { MarkdownText(transcript.writing, settled: false) }
-            if transcript.working || pending != nil, transcript.writing.isEmpty, liveSteps == nil { Working() }
+            if transcript.working || !sender.pending.isEmpty, transcript.writing.isEmpty, liveSteps == nil { Working() }
             if !transcript.failure.isEmpty { Notice(text: transcript.failure) }
             if agent == nil {
                 ForEach(model.documents.filter { $0.session == id }) { DocumentLine(document: $0) }
@@ -201,7 +216,7 @@ struct SessionView: View {
                     next.more = transcript?.more ?? false
                 }
                 if transcript?.working == true, !next.working, next.failure.isEmpty { finished += 1 }
-                if let pending, inputs(next.items ?? []) > pending.after { self.pending = nil }
+                sender.sawInputs(inputs(next.items ?? []))
                 let isNew = next.versions.items != seen?.items
                 seen = next.versions
                 if next != transcript { transcript = next }
@@ -312,6 +327,8 @@ struct ItemView: View {
     var tail = ""
     /// Inside a subagent's thread shown in the chat: a report there is its sender line and words, not another thread.
     var nested = false
+    /// Where a settled answer's `dsh-ui` blocks send a press; nil leaves them read-only (a subagent report, a preview).
+    var onGenuiAction: GenuiActionHandler? = nil
     @Environment(SessionsModel.self) private var model
     @State private var tools: MessageTools?
 
@@ -322,7 +339,7 @@ struct ItemView: View {
             case .answer:
                 VStack(alignment: .leading, spacing: 6) {
                     if let text = item.text, !text.isEmpty {
-                        MarkdownText(text, selectable: false)
+                        MarkdownText(text, selectable: false, itemID: item.id, onGenuiAction: onGenuiAction)
                             .onLongPressGesture(minimumDuration: 0.35) { openTools() }
                     }
                     if let images = item.images, !images.isEmpty {
