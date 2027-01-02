@@ -9,12 +9,16 @@ struct BotsJobsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var page: BotJobs?
-    @State private var error: String?
+    @State private var loadError: String?
+    @State private var actionError: String?
+    /// Counts loads so a slower, older answer never replaces a newer page or error.
+    @State private var loadCount = 0
     /// nil: this session's bot when it is one, else all bots. false: this bot; true: all bots.
     @State private var picked: Bool?
     @State private var cancelling: BotJob?
     @State private var busy: Set<String> = []
 
+    private var error: String? { actionError ?? loadError }
     private var isBot: Bool { page?.bots.contains { $0.session == session.id } ?? false }
     private var every: Bool { picked ?? !isBot }
 
@@ -109,7 +113,7 @@ struct BotsJobsSheet: View {
                 ForEach(sections) { section in
                     Section(section.group.title) {
                         ForEach(section.jobs) { job in
-                            BotJobRow(job: job, botName: job.botName ?? page.botName(job.bot), cancelling: busy.contains(job.id))
+                            BotJobRow(job: job, botName: page.botName(of: job), cancelling: busy.contains(job.id))
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     if !job.state.isEnded {
                                         Button("Cancel", systemImage: "xmark.circle", role: .destructive) { cancelling = job }
@@ -133,15 +137,18 @@ struct BotsJobsSheet: View {
     }
 
     private func load() async {
+        loadCount += 1
+        let current = loadCount
         do {
             let next = try await model.client.botJobs()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current == loadCount else { return }
             if next != page { page = next }
-            error = nil
+            // A load clears only a load failure: a cancel Notice stays through the poll.
+            loadError = nil
         } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            guard !Task.isCancelled, current == loadCount else { return }
+            loadError = error.localizedDescription
         }
     }
 
@@ -152,9 +159,10 @@ struct BotsJobsSheet: View {
         defer { busy.remove(job.id) }
         do {
             try await model.client.cancelBotJob(job.id)
+            actionError = nil
             await load()
         } catch {
-            self.error = error.localizedDescription
+            actionError = error.localizedDescription
         }
     }
 }

@@ -199,6 +199,48 @@ it("lists the bots' jobs with their bot and cancel state, and cancels one throug
 	assert.equal((await ask(t, undefined, "POST", "bots/jobs/j4/cancel", {})).status, 401);
 });
 
+it("waits for the plugin's async visibility on a fresh object: lists jobs and cancels after shown lands", async () => {
+	const token = t.token(owner);
+	await as(owner, async (ctx) => {
+		const ref = await ctx.get(Fixture, {});
+		await ref.set(
+			{
+				delay: 50,
+				bots: [bot("bot-1", "Scout", "Watches CI")],
+				// bot-2 is free in the store but not visible to this person: dropped from the answer.
+				free: ["bot-1", "bot-2"],
+				jobs: [
+					job({ id: "j8", bot: "bot-1", title: "Water the beds", at: 9_000 }),
+					job({ id: "j9", bot: "ghost", title: "Ghost job", at: 9_500 }),
+				],
+			} as never,
+			ctx,
+		);
+	});
+	const listed = await ask(t, token, "GET", "bots/jobs");
+	assert.equal(listed.status, 200, JSON.stringify([listed.json, t.errors]));
+	assert.equal(listed.json.available, true);
+	assert.deepEqual(listed.json.bots, [bot("bot-1", "Scout", "Watches CI")]);
+	assert.deepEqual(listed.json.free, ["bot-1"]);
+	assert.deepEqual(
+		listed.json.jobs.map((row: { id: string }) => row.id),
+		["j8", "j9"],
+	);
+	// A job whose bot is not listed carries no `botName`, so the app falls back to its own lookup.
+	const ghost = listed.json.jobs.find((row: { id: string }) => row.id === "j9");
+	assert.equal(ghost.bot, "ghost");
+	assert.equal(Object.hasOwn(ghost, "botName"), false);
+	// Cancel makes a fresh reference too: it must settle before the plugin's own cancel reads its shown state.
+	const cancelled = await ask(t, token, "POST", "bots/jobs/j8/cancel", {});
+	assert.equal(cancelled.status, 200, JSON.stringify([cancelled.json, t.errors]));
+	const after = await ask(t, token, "GET", "bots/jobs");
+	assert.equal(after.status, 200, JSON.stringify([after.json, t.errors]));
+	assert.deepEqual(
+		after.json.jobs.map((row: { id: string }) => row.id),
+		["j9"],
+	);
+});
+
 it("reports the bots as unavailable when the bots plugin is not there, and refuses a cancel", async () => {
 	const bare = await mkdtemp(join(tmpdir(), "ios-bots-bare-"));
 	for (const name of await readdir(ROOT))
@@ -212,12 +254,34 @@ it("reports the bots as unavailable when the bots plugin is not there, and refus
 		assert.deepEqual(listed.json, { available: false, bots: [], free: [], jobs: [] });
 		const cancelled = await ask(server, token, "POST", "bots/jobs/j1/cancel", {});
 		assert.equal(cancelled.status, 403);
-		assert.match(cancelled.json.error, /Bots plugin/);
+		assert.match(cancelled.json.error, /installed or running/);
 		// A person who is not the owner still gets the honest answer.
 		const other = await person(server, { name: "Other" }, context);
 		assert.equal((await ask(server, server.token(other), "GET", "bots/jobs")).json.available, false);
 	} finally {
 		await server.close(context);
 		await rm(bare, { recursive: true, force: true });
+	}
+});
+
+it("reports a different jobs contract as contract_mismatch: unavailable on GET, a named refusal on cancel", async () => {
+	const mismatch = fileURLToPath(new URL("./fixtures/jobs-mismatch/", import.meta.url));
+	const pluginDir = await mkdtemp(join(tmpdir(), "ios-bots-mismatch-"));
+	for (const name of await readdir(ROOT))
+		if (/\.(ts|json|md)$/.test(name) && name !== "package-lock.json") await cp(join(ROOT, name), join(pluginDir, name));
+	const server = await testServer({ plugins: [pluginDir, mismatch, TEST_MODEL_PROVIDER] }, context);
+	try {
+		const who = await machineOwner(server, context);
+		const token = server.token(who);
+		const listed = await ask(server, token, "GET", "bots/jobs");
+		assert.equal(listed.status, 200, JSON.stringify([listed.json, server.errors]));
+		assert.deepEqual(listed.json, { available: false, bots: [], free: [], jobs: [] });
+		const cancelled = await ask(server, token, "POST", "bots/jobs/j1/cancel", {});
+		assert.equal(cancelled.status, 403);
+		assert.match(cancelled.json.error, /different jobs contract/);
+		assert.doesNotMatch(cancelled.json.error, /installed or running/);
+	} finally {
+		await server.close(context);
+		await rm(pluginDir, { recursive: true, force: true });
 	}
 });

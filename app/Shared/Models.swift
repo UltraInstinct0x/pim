@@ -529,6 +529,12 @@ nonisolated struct BotJobs: Codable, Equatable, Sendable {
         bots.first { $0.session == session }?.name ?? "Bot"
     }
 
+    /// A job's bot name: the one it carried when non-empty, else the list's entry for its bot.
+    func botName(of job: BotJob) -> String {
+        if let name = job.botName, !name.isEmpty { return name }
+        return botName(job.bot)
+    }
+
     /// Jobs in the plugin's groups (waiting, working, sleeping, ended), newest updated first inside each, empty groups
     /// left out; with `session`, only its bot's jobs and those it took on in its chat.
     func sections(only session: String? = nil) -> [BotJobSection] {
