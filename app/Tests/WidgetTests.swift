@@ -1293,6 +1293,10 @@ struct WidgetTests {
             expect(WidgetTimerProbeRules.overlay(probe: probe(short), canvas: canvas) == nil, "a timer about to expire during the probe is skipped")
             let tail = [sample("00:04", index: 0), sample("00:03", index: 1), sample("00:02", index: 2)]
             expect(WidgetTimerProbeRules.overlay(probe: probe(tail), canvas: canvas) == nil, "a target within the tail margin is skipped")
+            let longMinutes = [sample("65:00", index: 0), sample("64:59", index: 1), sample("64:58", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(longMinutes), canvas: canvas) == nil, "an mm:ss countdown at 60 minutes or more keeps the full snapshot")
+            let lastMinute = [sample("59:59", index: 0), sample("59:58", index: 1), sample("59:57", index: 2)]
+            expect(WidgetTimerProbeRules.overlay(probe: probe(lastMinute), canvas: canvas) != nil, "59:59 mm:ss is lifted")
 
             // Geometry/style stability and box fit.
             let moved = [
@@ -1499,6 +1503,14 @@ struct WidgetTests {
             expectEqual(store.forget(host: "h1"), true, "forget removes a host")
             expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("widget-snapshots/h1-w6-small-mask.png").path) == false, "forget removes the masked file")
 
+            // A masked PNG write failure fails the save without recording the overlay and leaves no stale masked file
+            // (the full snapshot is what the widget draws).
+            let blockedMasked = directory.appendingPathComponent("widget-snapshots/h1-w7-small-mask.png")
+            try? FileManager.default.createDirectory(at: blockedMasked, withIntermediateDirectories: true)
+            expectEqual(store.save(png: basePNG, key: "h1/w7", family: "small", version: 1, revision: 1, overlay: overlay, maskedPNG: maskedPNG), false, "a masked PNG write failure fails the save")
+            expect(store.overlay(for: source("w7"), family: "small") == nil, "a failed masked write records no overlay")
+            expect(FileManager.default.fileExists(atPath: blockedMasked.path) == false, "a failed masked write leaves no masked path")
+
             // Old index files without overlays/probe decode as before.
             let legacyRecord = try? JSONDecoder().decode(RenderedSnapshot.self, from: Data(#"{"version":1,"revision":1,"families":{"small":1000}}"#.utf8))
             expectEqual(legacyRecord?.families["small"], 1000, "a legacy index record decodes")
@@ -1557,21 +1569,88 @@ struct WidgetTests {
                 guard CGImageDestinationFinalize(destination) else { return nil }
                 return data as Data
             }
+            // The small canvas now has an off-centre top rect whose margin cannot cover a vertical mirror, so a
+            // flipped decode would be caught here too.
             let smallCanvas = CGSize(width: 12, height: 12)
+            let smallRect = CGRect(x: 3, y: 1, width: 6, height: 3)
             let baseData = png(width: 12, height: 12) { _, _ in [255, 255, 255, 255] }
             let maskedData = png(width: 12, height: 12) { x, y in
-                (x >= 4 && x < 10 && y >= 4 && y < 10) ? [20, 20, 20, 255] : [255, 255, 255, 255]
+                (x >= 4 && x < 8 && y >= 1 && y < 4) ? [20, 20, 20, 255] : [255, 255, 255, 255]
+            }
+            let mirroredSmall = png(width: 12, height: 12) { x, y in
+                (x >= 4 && x < 8 && y >= 7 && y < 10) ? [20, 20, 20, 255] : [255, 255, 255, 255]
             }
             let wrongData = png(width: 12, height: 12) { x, y in
-                (x == 0 && y == 0) || (x >= 4 && x < 10 && y >= 4 && y < 10) ? [20, 20, 20, 255] : [255, 255, 255, 255]
+                (x == 0 && y == 0) || (x >= 4 && x < 8 && y >= 1 && y < 4) ? [20, 20, 20, 255] : [255, 255, 255, 255]
             }
-            if let baseData, let maskedData, let wrongData {
-                let auditRect = CGRect(x: 4, y: 4, width: 6, height: 6)
-                expect(WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: maskedData, canvas: smallCanvas, rect: auditRect, fontSize: 4, scale: 1), "PNG audit passes when only the timer pixels changed")
-                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: wrongData, canvas: smallCanvas, rect: auditRect, fontSize: 4, scale: 1), "PNG audit refuses a change outside the timer rect")
-                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: maskedData, canvas: CGSize(width: 12, height: 12), rect: auditRect, fontSize: 4, scale: 3), "PNG audit refuses a pixel-size mismatch")
+            if let baseData, let maskedData, let mirroredSmall, let wrongData {
+                expect(WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: maskedData, canvas: smallCanvas, rect: smallRect, fontSize: 4, scale: 1), "PNG audit passes when only the timer pixels changed")
+                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: wrongData, canvas: smallCanvas, rect: smallRect, fontSize: 4, scale: 1), "PNG audit refuses a change outside the timer rect")
+                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: mirroredSmall, canvas: smallCanvas, rect: smallRect, fontSize: 4, scale: 1), "PNG audit refuses a change at the vertically mirrored position")
+                expect(!WidgetTimerMaskAudit.localized(basePNG: baseData, maskedPNG: maskedData, canvas: CGSize(width: 12, height: 12), rect: smallRect, fontSize: 4, scale: 3), "PNG audit refuses a pixel-size mismatch")
             } else {
                 expect(false, "test PNGs could be encoded")
+            }
+
+            // decode() keeps the image's top row at buffer row 0 (top-left origin like the DOM).
+            let orderData = png(width: 2, height: 2) { x, y in
+                switch (x, y) {
+                case (0, 0): [255, 0, 0, 255]
+                case (1, 0): [0, 255, 0, 255]
+                case (0, 1): [0, 0, 255, 255]
+                default: [255, 255, 255, 255]
+                }
+            }
+            if let orderData, let pixels = WidgetTimerMaskAudit.decode(orderData) {
+                expectEqual(pixels.width, 2, "decode width")
+                expectEqual(pixels.height, 2, "decode height")
+                expectEqual(Array(pixels.bytes[0..<4]), [255, 0, 0, 255], "decode row 0 is the image's top row (top-left red)")
+                expectEqual(Array(pixels.bytes[4..<8]), [0, 255, 0, 255], "decode row 0 right is green")
+                expectEqual(Array(pixels.bytes[8..<12]), [0, 0, 255, 255], "decode row 1 left is blue (not flipped)")
+            } else {
+                expect(false, "the 2×2 PNG decodes")
+            }
+
+            // Full family canvases at 3x with the Sayaç pilot's off-centre top box: the real failure case (a
+            // 510×510 capture whose hidden digits changed rows 145...274 but were read mirrored) and the large
+            // 1080×1140 canvas. The mirror test puts the same box at height - maxY and must be refused.
+            let white: [UInt8] = [255, 255, 255, 255]
+            let ink: [UInt8] = [20, 20, 20, 255]
+            func pixelBox(_ rect: CGRect, scale: CGFloat) -> (minX: Int, maxX: Int, minY: Int, maxY: Int) {
+                (Int((rect.minX * scale).rounded(.down)), Int((rect.maxX * scale).rounded(.up)),
+                 Int((rect.minY * scale).rounded(.down)), Int((rect.maxY * scale).rounded(.up)))
+            }
+            func boxedPNG(width: Int, height: Int, box: (minX: Int, maxX: Int, minY: Int, maxY: Int)?) -> Data? {
+                png(width: width, height: height) { x, y in
+                    if let box, x >= box.minX, x < box.maxX, y >= box.minY, y < box.maxY { return ink }
+                    return white
+                }
+            }
+            let fullCanvas = CGSize(width: 170, height: 170)
+            let fullRect = CGRect(x: 10, y: 48.578125, width: 150, height: 42.75)
+            let fullBox = pixelBox(fullRect, scale: 3)
+            let fullMirror = (minX: fullBox.minX, maxX: fullBox.maxX, minY: 510 - fullBox.maxY, maxY: 510 - fullBox.minY)
+            let base510 = boxedPNG(width: 510, height: 510, box: nil)
+            let masked510 = boxedPNG(width: 510, height: 510, box: fullBox)
+            let mirrored510 = boxedPNG(width: 510, height: 510, box: fullMirror)
+            if let base510, let masked510, let mirrored510 {
+                expect(WidgetTimerMaskAudit.localized(basePNG: base510, maskedPNG: masked510, canvas: fullCanvas, rect: fullRect, fontSize: 42.75, scale: 3), "510×510 Sayaç capture passes when only the top box changed")
+                expect(!WidgetTimerMaskAudit.localized(basePNG: base510, maskedPNG: mirrored510, canvas: fullCanvas, rect: fullRect, fontSize: 42.75, scale: 3), "510×510 Sayaç capture refuses changes at the mirrored rows")
+            } else {
+                expect(false, "the 510×510 PNGs could be encoded")
+            }
+            let largeCanvas = CGSize(width: 360, height: 380)
+            let largeRect = CGRect(x: 24, y: 18.5, width: 288, height: 48)
+            let largeBox = pixelBox(largeRect, scale: 3)
+            let largeMirror = (minX: largeBox.minX, maxX: largeBox.maxX, minY: 1140 - largeBox.maxY, maxY: 1140 - largeBox.minY)
+            let baseLarge = boxedPNG(width: 1080, height: 1140, box: nil)
+            let maskedLarge = boxedPNG(width: 1080, height: 1140, box: largeBox)
+            if let baseLarge, let maskedLarge {
+                expect(WidgetTimerMaskAudit.localized(basePNG: baseLarge, maskedPNG: maskedLarge, canvas: largeCanvas, rect: largeRect, fontSize: 42.75, scale: 3), "1080×1140 capture passes when only the top box changed")
+                let mirroredLarge = boxedPNG(width: 1080, height: 1140, box: largeMirror)
+                expect(!WidgetTimerMaskAudit.localized(basePNG: baseLarge, maskedPNG: mirroredLarge ?? Data(), canvas: largeCanvas, rect: largeRect, fontSize: 42.75, scale: 3), "1080×1140 capture refuses changes at the mirrored rows")
+            } else {
+                expect(false, "the 1080×1140 PNGs could be encoded")
             }
         }
 

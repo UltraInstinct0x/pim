@@ -72,8 +72,11 @@ struct SessionWidgetEntryView: View {
     let entry: SessionWidgetEntry
 
     var body: some View {
+        // Read the snapshot once: the index, PNG and masked PNG are files, and the same content decides both the body
+        // and the container background.
+        let content = snapshotContent
         Group {
-            if let content = snapshotContent, let snapshot = UIImage(data: content.image) {
+            if let content, let snapshot = UIImage(data: content.image) {
                 // A lifted countdown: the hidden-digits PNG under a native timer text in the DOM slot. Without an
                 // overlay (or if the masked PNG/geometry is unusable) the full snapshot is drawn as before.
                 SnapshotTimerView(
@@ -89,7 +92,7 @@ struct SessionWidgetEntryView: View {
             }
         }
         .widgetURL(link)
-        .containerBackground(for: .widget) { containerBackground }
+        .containerBackground(for: .widget) { containerBackground(hasSnapshot: content != nil) }
     }
 
     /// The PNG the app rendered for the shown source's exact version/revision and this family, when it has one (never
@@ -125,8 +128,8 @@ struct SessionWidgetEntryView: View {
     /// A v2 spec that asks for `containerBackground` has its own background painted here behind the whole widget
     /// (gradient, colour or App Group image); everything else keeps Pim's canvas. A snapshot is opaque HTML rendered at
     /// the widget's size: nothing is painted behind it.
-    @ViewBuilder private var containerBackground: some View {
-        if snapshotContent != nil {
+    @ViewBuilder private func containerBackground(hasSnapshot: Bool) -> some View {
+        if hasSnapshot {
             Color.clear
         } else if let source = shownSource {
             let spec = parsed(source)

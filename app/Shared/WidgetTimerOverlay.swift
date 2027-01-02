@@ -165,6 +165,10 @@ nonisolated enum WidgetTimerProbeRules {
     static let minSeconds = 4.0
     /// The longest horizon inferred (24 hours).
     static let maxSeconds: Double = 24 * 60 * 60
+    /// The largest `mm:ss` countdown lifted: 59:59. Native `Text(timerInterval:showsHours: false)` at 60 minutes or
+    /// more (an HTML `65:00` label) is not verified to keep the same minutes format, so such a timer keeps the full
+    /// snapshot instead.
+    static let maxMinuteSeconds = 59 * 60 + 59
     /// The accepted gap between two samples (monotonic seconds): the probe sleeps ~1.05 s; a throttled timer that
     /// drifts past this is refused instead of trusted.
     static let minGap: Double = 0.75
@@ -229,6 +233,7 @@ nonisolated enum WidgetTimerProbeRules {
         let showsHours = first.showsHours
         guard parsed.allSatisfy({ $0.showsHours == showsHours }) else { return nil }
         guard Double(first.seconds) >= minSeconds, Double(first.seconds) <= maxSeconds else { return nil }
+        guard showsHours || first.seconds <= maxMinuteSeconds else { return nil }
 
         // Same element, same visible single-line leaf, same box and style across every sample.
         let ref = samples[0]

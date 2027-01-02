@@ -18,8 +18,9 @@ import WebKit
     static let batch = 8
     /// How long to wait after the widget frame has painted with its state before capturing (images, late layout).
     static let settle: Duration = .milliseconds(450)
-    /// How long one page may take to load, paint, get its state and (for a countdown) be probed before the capture
-    /// is abandoned.
+    /// How long the whole capture may take — load, paint, get its state, settle, probe for a countdown, take the
+    /// full snapshot and (when a countdown is found) hide its digits and take the masked snapshot — before it is
+    /// abandoned. The page can stop answering at any step, so the deadline covers every wait, not just the load.
     static let timeout: Duration = .seconds(16)
 
     let store: WidgetSnapshotStore
@@ -192,11 +193,12 @@ import WebKit
     private let webView: WKWebView
     private var widgetFrame: WKFrameInfo?
     private var jsContinuation: CheckedContinuation<String, Error>?
+    private var snapshotContinuation: CheckedContinuation<UIImage, Error>?
 
     private var readyWaiter: CheckedContinuation<Void, Error>?
+    private var failure: Error?
     private var started = false
     private var ready = false
-    private var failed = false
     private var mainLoaded = false
     private var painted = false
     private var sawState = false
@@ -238,57 +240,97 @@ import WebKit
 
     /// Waits for the page, its widget frame's paint and its state, sleeps `settle`, probes the widget frame's DOM
     /// for a countdown, takes the full snapshot, and — when a timer is found and hiding its ink keeps the layout —
-    /// takes the hidden-digits snapshot too. On any failure the web view is torn down and nothing is returned (the
-    /// Genui fallback stays).
+    /// takes the hidden-digits snapshot too. The deadline covers the whole run: if any WebKit wait (load, probe,
+    /// hide, snapshot) stops answering, `fail(Failure.timeout)` resumes it and the capture task is cancelled. On any
+    /// failure the web view is torn down and nothing is returned (the Genui fallback stays).
     func capture(settle: Duration, timeout: Duration) async throws -> Capture {
-        let timer = Task { @MainActor [weak self] in
+        if let failure { throw failure }
+        if Task.isCancelled { throw CancellationError() }
+        let work = Task<Capture, Error> { @MainActor [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.performCapture(settle: settle)
+        }
+        let deadline = Task<Void, Never> { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
             self?.fail(Failure.timeout)
+            work.cancel()
         }
-        defer { timer.cancel() }
+        defer { deadline.cancel() }
         do {
-            try await waitReady()
-            try? await Task.sleep(for: settle)
-            if Task.isCancelled { throw CancellationError() }
-            let probe = await probeTimer()
-            if Task.isCancelled { throw CancellationError() }
-            let image = try await takeSnapshot()
-            var overlay: WidgetTimerOverlay?
-            var maskedImage: UIImage?
-            if let candidate = probe?.overlay, let viewport = probe?.viewport, let frame = widgetFrame {
-                do {
-                    let hide = try await hideTimer(in: frame)
-                    if WidgetTimerProbeRules.geometryUnchanged(
-                        hide, expected: candidate.rect.cgRect, canvas: size, viewport: viewport
-                    ) {
-                        try? await Task.sleep(for: .milliseconds(40))
-                        maskedImage = try await takeSnapshot()
-                        overlay = candidate
-                    }
-                } catch {
-                    overlay = nil
-                    maskedImage = nil
-                }
-                await restoreTimer(in: frame)
+            let result = try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+                Task { @MainActor in self.fail(CancellationError()) }
             }
             cleanup()
-            return Capture(image: image, overlay: overlay, maskedImage: maskedImage)
+            return result
         } catch {
+            work.cancel()
             cleanup()
+            if let failure { throw failure }
             throw error
         }
+    }
+
+    private func performCapture(settle: Duration) async throws -> Capture {
+        try checkAborted()
+        try await waitReady()
+        try checkAborted()
+        try await Task.sleep(for: settle)
+        try checkAborted()
+        let probe = await probeTimer()
+        try checkAborted()
+        let image = try await takeSnapshot()
+        try checkAborted()
+        var overlay: WidgetTimerOverlay?
+        var maskedImage: UIImage?
+        if let candidate = probe?.overlay, let viewport = probe?.viewport, let frame = widgetFrame {
+            do {
+                let hide = try await hideTimer(in: frame)
+                try checkAborted()
+                if WidgetTimerProbeRules.geometryUnchanged(
+                    hide, expected: candidate.rect.cgRect, canvas: size, viewport: viewport
+                ) {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    try checkAborted()
+                    maskedImage = try await takeSnapshot()
+                    try checkAborted()
+                    overlay = candidate
+                }
+            } catch {
+                if let failure { throw failure }
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                overlay = nil
+                maskedImage = nil
+            }
+            await restoreTimer(in: frame)
+            try checkAborted()
+        }
+        return Capture(image: image, overlay: overlay, maskedImage: maskedImage)
+    }
+
+    /// Throws the first failure (a deadline or a page error) or a cancellation; checked between every async step so
+    /// a captured page never goes on to the next step after its deadline passed.
+    private func checkAborted() throws {
+        if let failure { throw failure }
+        if Task.isCancelled { throw CancellationError() }
     }
 
     private func waitReady() async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if ready {
-                    continuation.resume()
+                if let failure {
+                    continuation.resume(throwing: failure)
                     return
                 }
-                if failed {
+                if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if ready {
+                    continuation.resume()
                     return
                 }
                 readyWaiter = continuation
@@ -303,18 +345,42 @@ import WebKit
     }
 
     private func takeSnapshot() async throws -> UIImage {
+        try checkAborted()
         let configuration = WKSnapshotConfiguration()
         configuration.rect = webView.bounds
         configuration.snapshotWidth = NSNumber(value: Double(webView.bounds.width))
         configuration.afterScreenUpdates = true
-        return try await withCheckedThrowingContinuation { continuation in
-            webView.takeSnapshot(with: configuration) { image, error in
-                if let image {
-                    continuation.resume(returning: image)
-                } else {
-                    continuation.resume(throwing: error ?? Failure.snapshotFailed)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if let failure {
+                    continuation.resume(throwing: failure)
+                    return
+                }
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                guard snapshotContinuation == nil else {
+                    continuation.resume(throwing: Failure.notReady)
+                    return
+                }
+                snapshotContinuation = continuation
+                webView.takeSnapshot(with: configuration) { [weak self] image, error in
+                    self?.finishSnapshot(image: image, error: error)
                 }
             }
+        } onCancel: {
+            Task { @MainActor in self.fail(CancellationError()) }
+        }
+    }
+
+    private func finishSnapshot(image: UIImage?, error: Error?) {
+        guard let continuation = snapshotContinuation else { return }
+        snapshotContinuation = nil
+        if let image {
+            continuation.resume(returning: image)
+        } else {
+            continuation.resume(throwing: error ?? Failure.snapshotFailed)
         }
     }
 
@@ -359,10 +425,19 @@ import WebKit
     /// Runs one script in the widget frame's isolated world and returns its string result. A cancelled task resumes
     /// the waiter at once (the page may never answer a script while the web view is being torn down).
     private func callJavaScript(_ body: String, in frame: WKFrameInfo) async throws -> String {
-        try await withTaskCancellationHandler {
+        try checkAborted()
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                if let failure {
+                    continuation.resume(throwing: failure)
+                    return
+                }
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
+                    return
+                }
+                guard jsContinuation == nil else {
+                    continuation.resume(throwing: Failure.notReady)
                     return
                 }
                 jsContinuation = continuation
@@ -372,7 +447,7 @@ import WebKit
                 )
             }
         } onCancel: {
-            Task { @MainActor in self.cancelJavaScript() }
+            Task { @MainActor in self.fail(CancellationError()) }
         }
     }
 
@@ -398,17 +473,29 @@ import WebKit
     }
 
     private func checkReady() {
-        guard !ready, !failed, mainLoaded, painted, stateDone, statePending == 0 else { return }
+        guard failure == nil, !ready, mainLoaded, painted, stateDone, statePending == 0 else { return }
         ready = true
         readyWaiter?.resume()
         readyWaiter = nil
     }
 
+    /// The first failure wins and resumes every wait in flight — the load wait, a JS probe/hide/restore call and a
+    /// snapshot — so a deadline can interrupt any step of the capture, not only loading.
     private func fail(_ error: Error) {
-        guard !ready, !failed else { return }
-        failed = true
-        readyWaiter?.resume(throwing: error)
-        readyWaiter = nil
+        guard failure == nil else { return }
+        failure = error
+        if let waiter = readyWaiter {
+            readyWaiter = nil
+            waiter.resume(throwing: error)
+        }
+        if let continuation = jsContinuation {
+            jsContinuation = nil
+            continuation.resume(throwing: error)
+        }
+        if let continuation = snapshotContinuation {
+            snapshotContinuation = nil
+            continuation.resume(throwing: error)
+        }
     }
 
     // MARK: navigation
@@ -591,20 +678,45 @@ import WebKit
         };
         const parseColor = (value) => {
           const text = String(value || "").trim().toLowerCase();
+          const alphaOf = (raw) => {
+            const part = String(raw).trim();
+            if (part.endsWith("%")) {
+              const percent = parseFloat(part);
+              return Number.isFinite(percent) ? percent / 100 : NaN;
+            }
+            const n = Number(part);
+            return Number.isFinite(n) ? n : NaN;
+          };
+          const channelsOf = (tokens) => tokens.map((token) => {
+            const part = String(token).trim();
+            if (part.endsWith("%")) return NaN;
+            const n = Number(part);
+            return Number.isFinite(n) ? n : NaN;
+          });
           let match = text.match(/^rgba?\(([^)]+)\)$/);
           if (match) {
-            const parts = match[1].split(/[\s,\/]+/).filter(Boolean).map(Number);
-            if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
-              const alpha = parts.length > 3 && Number.isFinite(parts[3]) ? parts[3] : 1;
-              return [parts[0] / 255, parts[1] / 255, parts[2] / 255, alpha];
+            const tokens = match[1].split(/[\s,\/]+/).filter(Boolean);
+            if (tokens.length === 3 || tokens.length === 4) {
+              const channels = channelsOf(tokens.slice(0, 3));
+              const alpha = tokens.length === 4 ? alphaOf(tokens[3]) : 1;
+              if (channels.every(Number.isFinite) && Number.isFinite(alpha)) {
+                return [channels[0] / 255, channels[1] / 255, channels[2] / 255, alpha];
+              }
             }
+            return null;
           }
           match = text.match(/^color\(srgb\s+([^)]+)\)$/);
           if (match) {
-            const parts = match[1].split(/[\s\/]+/).filter(Boolean).map(Number);
-            if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
-              const alpha = parts.length > 3 && Number.isFinite(parts[3]) ? parts[3] : 1;
-              return [parts[0], parts[1], parts[2], alpha];
+            const tokens = match[1].split(/[\s\/]+/).filter(Boolean);
+            if (tokens.length === 3 || tokens.length === 4) {
+              const channels = tokens.slice(0, 3).map((token) => {
+                const n = Number(token);
+                return Number.isFinite(n) ? n : NaN;
+              });
+              const alpha = tokens.length === 4 ? alphaOf(tokens[3]) : 1;
+              if (channels.every(Number.isFinite) && Number.isFinite(alpha)) {
+                return [channels[0], channels[1], channels[2], alpha];
+              }
             }
           }
           return null;
@@ -648,7 +760,10 @@ import WebKit
           for (let parent = el.parentElement; parent; parent = parent.parentElement) {
             const pcs = getComputedStyle(parent);
             if (pcs.display === "none" || pcs.visibility === "hidden" || pcs.visibility === "collapse") return true;
-            if (number(pcs.opacity) <= 0.05) return true;
+            // An ancestor's opacity or filter changes the painted colour; the overlay samples only the leaf's own
+            // colour and opacity, so such a timer keeps the full snapshot instead.
+            if (number(pcs.opacity) < 0.999) return true;
+            if (pcs.filter && pcs.filter !== "none") return true;
           }
           for (let node = el; node && node !== document.documentElement; node = node.parentElement) {
             const ncs = getComputedStyle(node);
@@ -666,6 +781,16 @@ import WebKit
           const pseudo = (value) => value && value !== "none" && value !== "normal" && value !== '\"\"' && value !== "''";
           if (pseudo(getComputedStyle(el, "::before").content) || pseudo(getComputedStyle(el, "::after").content)) return null;
           if (hidden(el)) return null;
+          const computed = getComputedStyle(el);
+          // Painted marks the hide call does not suppress (glyph stroke, underline/line-through, gradient clipped to
+          // the text, or a filter that recolours it) would stay in the masked capture; keep the full snapshot then.
+          const strokeWidth = number(computed.getPropertyValue("-webkit-text-stroke-width"));
+          if (Number.isFinite(strokeWidth) && strokeWidth > 0.01) return null;
+          const decoration = String(computed.textDecorationLine || computed.getPropertyValue("text-decoration-line") || "none").trim().toLowerCase();
+          if (decoration !== "none") return null;
+          const clip = String(computed.webkitBackgroundClip || computed.backgroundClip || computed.getPropertyValue("background-clip") || "").toLowerCase();
+          if (clip.split(",").some((part) => part.trim() === "text")) return null;
+          if (computed.filter && computed.filter !== "none") return null;
           const range = textRange(el);
           if (range.lines !== 1) return null;
           const element = rectOf(el.getBoundingClientRect());

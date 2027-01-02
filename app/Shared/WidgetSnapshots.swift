@@ -268,7 +268,14 @@ nonisolated final class WidgetSnapshotStore: @unchecked Sendable {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try png.write(to: url, options: .atomic)
             if let acceptedOverlay {
-                try acceptedOverlay.data.write(to: acceptedOverlay.url, options: .atomic)
+                do {
+                    try acceptedOverlay.data.write(to: acceptedOverlay.url, options: .atomic)
+                } catch {
+                    // The index still holds the old record: drop the masked file so a reader never pairs the new
+                    // full PNG with a stale hidden-digits PNG; without it content() falls back to the full snapshot.
+                    try? FileManager.default.removeItem(at: acceptedOverlay.url)
+                    return false
+                }
             } else if let stale = maskedImageURL(key: key, family: family) {
                 try? FileManager.default.removeItem(at: stale)
             }
