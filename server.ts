@@ -21,6 +21,7 @@ import { SshAddress, SshHostKeys } from "@earendil-works/pi-roam/v1/ssh";
 import { serveAlerts } from "./alerts.ts";
 import { type Attached, attach } from "./attachments.ts";
 import { agentsOf, answer, answerForm, archiveAgent, archiveAllAgents, decline, type Waiting, waiting, workOf } from "./board.ts";
+import { cancelBotJob, jobIdOf, listBotJobs } from "./bots.ts";
 import { chiefOf, letInto, serveChiefs, setChief } from "./chief.ts";
 import { documents, readDocument, renameDocument, setStep } from "./documents.ts";
 import { type Address, addServer, addVakna, machines, moveWork, placeOfWork, scan } from "./machines.ts";
@@ -126,6 +127,11 @@ export default defineFacet((host) => {
 				[`POST ${iosPlugin.route("sessions/:session/agents/archive-all")}`]: route((request, ctx) =>
 					archiveAllAgents(request.params.session!, ctx),
 				),
+				[`GET ${iosPlugin.route("bots/jobs")}`]: route((_request, ctx) => listBotJobs(ctx)),
+				[`POST ${iosPlugin.route("bots/jobs/:job/cancel")}`]: route(async (request, ctx) => {
+					await cancelBotJob(jobIdOf(request.params.job ?? ""), ctx);
+					return {};
+				}),
 				[`POST ${iosPlugin.route("sessions/:session/agents/:conversation/archive")}`]: route(async (request, ctx) => {
 					const { archived } = await fields(request);
 					if (typeof archived !== "boolean") throw invalid("args", "ios: `archived` is needed");

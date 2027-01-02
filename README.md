@@ -30,6 +30,7 @@ Your agents, chats and files stay on your Mac. The app does nothing without Pi R
 - **Send screenshots**, photos and files
 - **Pick the model** and how hard it thinks, per session
 - **Goals** that you and your agents check off together
+- **Bots' jobs**: what each bot took on, waiting or working or sleeping or ended, with a cancel; a run of bot notices folds into one line
 - Rename, pin, move and archive sessions
 
 ## On the web, without Xcode (new, being tried out)
@@ -245,6 +246,8 @@ the one-time address of a host page that shows the widgets plugin's sandboxed fr
 (`pi.send`, `pi.state`, `pi.presence`) to the app, never a widget's HTML in a page of Pi's. The app makes the bridge's
 requests (`send`, `state`) itself as the person, with its own sign-in; the page holds no bearer token.
 
+Bots' jobs are read and cancelled through howaboua.bots' own `JobsPage` object held as the signed-in person: its admission and visibility decide what is listed and what may be cancelled. The plugin ships a copy of that remote declaration (name, version and shape — Chord binds by all three); without the bots plugin the sheet says the bots are not available.
+
 The chief is an ordinary session with instructions of its own (change them in its Settings) and the Editor role in the
 spaces you pick, so it can start, write to, move and archive sessions there. It is told to ask before it sends, buys,
 publishes or deletes anything; that is an instruction, not a lock. Archive the session to be rid of it. Several agents at
@@ -274,6 +277,8 @@ once use more of your model budget.
 | `GET archived` | archived sessions |
 | `POST spaces` `{ name }`, `POST spaces/:id/name` | makes and renames spaces |
 | `GET sessions/:id/things` | the session's own things: its documents with previews and progress, its questions waiting or settled, and its widgets |
+| `GET bots/jobs` | what the howaboua.bots bots took on, through the bots plugin's own jobs object: each job's bot (name and session), title, state, note, what it says and updatedAt; `available: false` when the bots plugin isn't there |
+| `POST bots/jobs/:id/cancel` | cancels a job through the bots plugin's own cancel (which checks the person may write to its bot) |
 | `GET documents`, `GET documents/:workspace/:id`, `POST …/step`, `POST …/name` | documents, goals, checking a step off, and renaming a document |
 | `GET widgets/sources?session=&ids=` | the iOS Home Screen session widget catalog: up to 30 resolved sources (state manifest checked, bindings resolved; HTML never sent). `?session=` limits to one session, `?ids=` (at most 30) to named widgets |
 | `GET sessions/:id/widgets` | the session's HTML widgets: their names, newest versions, errors an open frame reported, and `eligible` with manifest `title`/`families` when it is a source |

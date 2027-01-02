@@ -144,8 +144,9 @@ struct SessionView: View {
 
     private func inputs(_ items: [Item]) -> Int { items.count { $0.kind == .input && $0.mine == true } }
 
-    /// What the chat draws: consecutive subagent reports folded into one row, everything else as itself, in order.
-    private var rows: [ChatRow] { SubagentReports.rows(shown) }
+    /// What the chat draws: consecutive subagent reports and consecutive bot notices each folded into one row,
+    /// everything else as itself, in order.
+    private var rows: [ChatRow] { ChatRows.rows(shown) }
 
     @ViewBuilder private func chatRow(_ row: ChatRow) -> some View {
         switch row {
@@ -153,6 +154,8 @@ struct SessionView: View {
             ItemView(item: item, session: id, agent: agent, agentName: agent == nil ? nil : name, draftKey: draftKey, live: item.id == liveSteps, tail: transcript?.tail ?? "", onGenuiAction: genuiHandler)
         case .reports(let reports):
             SubagentReportsRow(reports: reports, session: id, draftKey: draftKey, agent: agent)
+        case .notices(let notices):
+            BotNoticesRow(notices: notices)
         }
     }
 
@@ -244,17 +247,20 @@ struct SessionView: View {
     }
 }
 
-/// One row of a session's chat: an item as it came, or a run of consecutive subagent reports folded together.
+/// One row of a session's chat: an item as it came, a run of consecutive subagent reports folded together, or a run
+/// of consecutive bot notices folded together.
 nonisolated enum ChatRow: Identifiable, Equatable {
     case item(Item)
     case reports([Item])
+    case notices([Item])
 
-    /// A report run is keyed by its first report, so a later report does not change the run's identity; an item by
-    /// its own id.
+    /// A folded run is keyed by its first item, so a later one does not change the run's identity; an item by its own
+    /// id.
     var id: String {
         switch self {
         case .item(let item): "item:\(item.id)"
         case .reports(let reports): "reports:\(reports.first?.id ?? "")"
+        case .notices(let notices): "notices:\(notices.first?.id ?? "")"
         }
     }
 
@@ -264,32 +270,102 @@ nonisolated enum ChatRow: Identifiable, Equatable {
     }
 }
 
-/// Subagent reports and how a run of them reads: grouping stays in the order they arrived; any other item breaks a
-/// run. A report with no conversation left to read still belongs here, so its own words can be opened.
-nonisolated enum SubagentReports {
-    static func isReport(_ item: Item) -> Bool {
-        item.kind == .input && item.mine == false && item.authorKind == .subagent && !item.isPluginThing
+/// Subagent reports, bot notices and how runs of them read: grouping stays in the order they arrived; any other item
+/// breaks a run. A report with no conversation left to read still belongs here, so its own words can be opened; two or
+/// more consecutive bot notices fold into one row, while one stays the quiet NoticeRow it is.
+nonisolated enum ChatRows {
+    static func isBotNotice(_ item: Item) -> Bool {
+        item.kind == .notice && item.icon == "bot"
     }
 
     static func rows(_ items: [Item]) -> [ChatRow] {
         var rows: [ChatRow] = []
-        var run: [Item] = []
-        func flush() {
-            guard !run.isEmpty else { return }
-            rows.append(.reports(run))
-            run.removeAll(keepingCapacity: true)
+        var reports: [Item] = []
+        var notices: [Item] = []
+        func flushReports() {
+            guard !reports.isEmpty else { return }
+            rows.append(.reports(reports))
+            reports.removeAll(keepingCapacity: true)
+        }
+        func flushNotices() {
+            guard !notices.isEmpty else { return }
+            if notices.count == 1, let one = notices.first {
+                rows.append(.item(one))
+            } else {
+                rows.append(.notices(notices))
+            }
+            notices.removeAll(keepingCapacity: true)
         }
         for item in items {
-            if isReport(item) {
-                run.append(item)
+            if SubagentReports.isReport(item) {
+                flushNotices()
+                reports.append(item)
+            } else if isBotNotice(item) {
+                flushReports()
+                notices.append(item)
             } else {
-                flush()
+                flushReports()
+                flushNotices()
                 rows.append(.item(item))
             }
         }
-        flush()
+        flushReports()
+        flushNotices()
         return rows
     }
+}
+
+/// Subagent reports: a report is another agent's input that came as a report or a sibling conversation's message.
+nonisolated enum SubagentReports {
+    static func isReport(_ item: Item) -> Bool {
+        item.kind == .input && item.mine == false && item.authorKind == .subagent && !item.isPluginThing
+    }
+}
+
+/// Consecutive bot notices folded into one disclosure line ("3 bot notices"), closed at first; unfolded, each is the
+/// quiet NoticeRow it is. The run is keyed by its first notice, so a notice arriving later keeps an open fold open.
+struct BotNoticesRow: View {
+    let notices: [Item]
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy) { open.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "cpu")
+                        .font(.pi(.footnote))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, alignment: .leading)
+                        .accessibilityHidden(true)
+                    Text(summary)
+                        .font(.pi(.footnote).weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.pi(.footnote).weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(summary)
+            .accessibilityValue(open ? "Open" : "Closed")
+            .accessibilityHint(open ? "Hides the bot notices" : "Shows the bot notices")
+            if open {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(notices) { NoticeRow(item: $0) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// "3 bot notices": never folded for one, but worded sensibly if it is.
+    var summary: String { notices.count == 1 ? "1 bot notice" : "\(notices.count) bot notices" }
 }
 
 nonisolated extension Collection where Element == Item {

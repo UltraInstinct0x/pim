@@ -403,6 +403,16 @@ nonisolated struct PiClient: Sendable {
         try await ask("GET", "sessions/\(session)/things")
     }
 
+    /// What the bots took on, from the bots plugin's own jobs; `available` is false when the plugin isn't there.
+    func botJobs() async throws -> BotJobs {
+        try await ask("GET", "bots/jobs")
+    }
+
+    /// Cancels job `id` through the bots plugin, which checks the person may write to its bot.
+    func cancelBotJob(_ id: String) async throws {
+        let _: Nothing = try await ask("POST", "bots/jobs/\(id)/cancel", [String: String]())
+    }
+
     func renameDocument(_ document: String, in workspace: String, to name: String) async throws {
         let _: Nothing = try await ask("POST", "documents/\(workspace)/\(document)/name", ["name": name])
     }

@@ -199,6 +199,133 @@ nonisolated struct ArchivedSession: Codable, Identifiable, Sendable {
     let archivedAt: Double
 }
 
+/// A bot a Pi knows, as the jobs list names it: its session and name.
+nonisolated struct BotSummary: Codable, Hashable, Identifiable, Sendable {
+    let session: String
+    let name: String
+    var id: String { session }
+}
+
+/// A job a bot took on, as the bots plugin lists it: its state, what it says and when it last moved. Jobs in the
+/// plugin's own states: working, sleeping until a time, waiting for a person, or ended (done or failed).
+nonisolated struct BotJob: Codable, Hashable, Identifiable, Sendable {
+    enum State: String, Codable, CaseIterable, Sendable {
+        case working, sleeping, waiting, done, failed
+
+        var word: String {
+            switch self {
+            case .working: "Working"
+            case .sleeping: "Sleeping"
+            case .waiting: "Waiting"
+            case .done: "Done"
+            case .failed: "Failed"
+            }
+        }
+
+        var isEnded: Bool { self == .done || self == .failed }
+    }
+
+    /// How the list groups them: what waits on the person first, then what works, what sleeps and what ended.
+    enum Group: String, CaseIterable, Identifiable, Sendable {
+        case waiting, working, sleeping, ended
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .waiting: "Waiting"
+            case .working: "Working"
+            case .sleeping: "Sleeping"
+            case .ended: "Ended"
+            }
+        }
+    }
+
+    let id: String
+    let bot: String
+    /// Missing when the plugin sent no name for it; the list falls back to the bot's entry.
+    var botName: String?
+    let title: String
+    let state: State
+    var note: String?
+    /// The result, the reason, the question or what it sleeps for.
+    var says: String?
+    var until: Double?
+    /// The chat it was taken on in, when that isn't its bot's own.
+    var from: String?
+    /// The Inbox request waiting for the answer, when one is.
+    var request: String?
+    /// Its own idea, taken on while people were away.
+    var own: Bool?
+    /// Its own idea, while people use the project, so it does not go on yet.
+    var paused: Bool?
+    var made: Double?
+    let updatedAt: Double
+
+    var isPaused: Bool { paused == true }
+
+    var group: Group {
+        switch state {
+        case .waiting: .waiting
+        case .working: .working
+        case .sleeping: .sleeping
+        case .done, .failed: .ended
+        }
+    }
+
+    /// The question a waiting job asks, when it has the words for it.
+    var waitingQuestion: String? {
+        guard state == .waiting, let says, !says.isEmpty else { return nil }
+        return says
+    }
+
+    var updated: Date { Date(timeIntervalSince1970: updatedAt / 1000) }
+
+    /// Whether it is this session's: its bot is the session, or it was taken on in the session's chat.
+    func belongs(to session: String) -> Bool { bot == session || from == session }
+}
+
+/// One group of jobs as the list draws them.
+nonisolated struct BotJobSection: Identifiable, Equatable, Sendable {
+    let group: BotJob.Group
+    let jobs: [BotJob]
+    var id: BotJob.Group { group }
+}
+
+/// What `GET bots/jobs` answers: the bots' jobs, the bots they belong to, and whether the bots plugin answered.
+nonisolated struct BotJobs: Codable, Equatable, Sendable {
+    /// False when the bots plugin is not installed or not running on the Pi.
+    var available = true
+    var bots: [BotSummary] = []
+    var free: [String] = []
+    var jobs: [BotJob] = []
+
+    private enum CodingKeys: String, CodingKey { case available, bots, free, jobs }
+
+    init() {}
+
+    /// Decodes each list and job on its own: one broken job is left out, never the whole page.
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        available = try fields.decodeIfPresent(Bool.self, forKey: .available) ?? true
+        bots = (try? fields.decodeIfPresent([Lenient<BotSummary>].self, forKey: .bots))?.compactMap(\.value) ?? []
+        free = (try? fields.decodeIfPresent([String].self, forKey: .free)) ?? []
+        jobs = (try? fields.decodeIfPresent([Lenient<BotJob>].self, forKey: .jobs))?.compactMap(\.value) ?? []
+    }
+
+    func botName(_ session: String) -> String {
+        bots.first { $0.session == session }?.name ?? "Bot"
+    }
+
+    /// Jobs in the plugin's groups (waiting, working, sleeping, ended), newest updated first inside each, empty groups
+    /// left out; with `session`, only its bot's jobs and those it took on in its chat.
+    func sections(only session: String? = nil) -> [BotJobSection] {
+        let shown = session.map { id in jobs.filter { $0.belongs(to: id) } } ?? jobs
+        return BotJob.Group.allCases.compactMap { group in
+            let found = shown.filter { $0.group == group }.sorted { $0.updatedAt > $1.updatedAt }
+            return found.isEmpty ? nil : BotJobSection(group: group, jobs: found)
+        }
+    }
+}
+
 /// The model a session's agent runs on, as Pi's own choice of one.
 nonisolated struct ModelChoice: Codable, Hashable, Sendable {
     var provider: String

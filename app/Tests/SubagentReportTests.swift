@@ -60,7 +60,7 @@ final class SubagentReportTests: XCTestCase {
         let a = try report("r1", outcome: "failed")
         let b = try report("r2", outcome: "answered")
         let c = try report("r3", outcome: "answered")
-        let rows = SubagentReports.rows([a, b, c])
+        let rows = ChatRows.rows([a, b, c])
 
         XCTAssertEqual(rows.count, 1)
         guard case .reports(let folded) = rows[0] else { return XCTFail("Expected one folded report row") }
@@ -70,7 +70,7 @@ final class SubagentReportTests: XCTestCase {
         XCTAssertEqual(folded.subagentReportSummary, "3 subagent reports · 1 failed")
 
         let d = try report("r4", outcome: "stopped")
-        let more = SubagentReports.rows([a, b, c, d])
+        let more = ChatRows.rows([a, b, c, d])
         XCTAssertEqual(more.count, 1)
         XCTAssertEqual(more[0].id, rows[0].id, "a report arriving later keeps the run's identity")
         guard case .reports(let all) = more[0] else { return XCTFail("Expected one folded report row") }
@@ -87,7 +87,7 @@ final class SubagentReportTests: XCTestCase {
         let other = try item(#"{"kind":"input","id":"g1","author":"Chief","mine":false,"authorKind":"agent","session":"s2","text":"From another session"}"#)
         let sibling = try item(#"{"kind":"input","id":"s1","author":"sibling","mine":false,"authorKind":"conversation","conversation":"c9","text":"From a sibling"}"#)
 
-        let rows = SubagentReports.rows([a, b, answer, c, mine, other, sibling])
+        let rows = ChatRows.rows([a, b, answer, c, mine, other, sibling])
         XCTAssertEqual(rows.map(\.id), [
             "reports:r1",
             "item:a1",
@@ -102,8 +102,8 @@ final class SubagentReportTests: XCTestCase {
         XCTAssertEqual(second.map(\.id), ["r3"])
 
         // Another session's agent and a sibling conversation are not reports; they break a run.
-        XCTAssertEqual(SubagentReports.rows([a, other, b]).count, 3)
-        XCTAssertEqual(SubagentReports.rows([a, sibling, b]).count, 3)
+        XCTAssertEqual(ChatRows.rows([a, other, b]).count, 3)
+        XCTAssertEqual(ChatRows.rows([a, sibling, b]).count, 3)
     }
 
     func testMissingTargetsAndRepeatedAgentsStayReadableAndDistinct() throws {
@@ -112,7 +112,7 @@ final class SubagentReportTests: XCTestCase {
         XCTAssertTrue(SubagentReports.isReport(a), "a report with no conversation left still belongs to a run")
         XCTAssertTrue(SubagentReports.isReport(b))
 
-        let rows = SubagentReports.rows([a, b])
+        let rows = ChatRows.rows([a, b])
         guard case .reports(let folded) = rows[0] else { return XCTFail("Expected the two reports folded") }
         XCTAssertEqual(folded.map(\.id), ["r1", "r2"], "repeated reports from one agent stay distinct")
         XCTAssertEqual(folded.subagentReportSummary, "2 subagent reports · 1 stopped")
